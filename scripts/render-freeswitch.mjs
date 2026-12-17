@@ -54,4 +54,23 @@ function walk(dir) {
 if (existsSync(target)) rmSync(target, { recursive: true, force: true });
 mkdirSync(target, { recursive: true });
 walk(source);
+
+// Copy TLS certs directory if it exists in source
+const tlsSource = join(source, 'tls');
+const tlsTarget = join(target, 'tls');
+if (existsSync(tlsSource)) {
+  mkdirSync(tlsTarget, { recursive: true });
+  for (const f of readdirSync(tlsSource)) {
+    const s = join(tlsSource, f);
+    const d = join(tlsTarget, f);
+    if (statSync(s).isDirectory()) {
+      mkdirSync(d, { recursive: true });
+      for (const ff of readdirSync(s)) {
+        copyFileSync(join(s, ff), join(d, ff));
+      }
+    } else {
+      copyFileSync(s, d);
+    }
+  }
+}
 console.log(`Rendered FreeSWITCH configuration to ${target}`);
