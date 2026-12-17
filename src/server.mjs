@@ -55,7 +55,7 @@ async function main() {
   } else {
     provider = new MockProvider();
   }
-  const worker = new CallWorker({ repo, provider, config });
+  const worker = new CallWorker({ repo, provider, config, sipupClient });
   if (eventClient) {
     eventClient.on('event', event => worker.handleEvent(event).catch(error => console.error('ESL event error', error.message)));
     eventClient.on('error', error => console.error('ESL event connection', error.message));

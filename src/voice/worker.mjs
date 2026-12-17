@@ -4,10 +4,11 @@ const UUID_RE = /^[0-9a-f-]{36}$/i;
 const secs = ms => Math.floor(Math.max(0, ms) / 1000);
 
 export class CallWorker {
-  constructor({ repo, provider, config, logger = console }) {
+  constructor({ repo, provider, config, sipupClient = null, logger = console }) {
     this.repo = repo;
     this.provider = provider;
     this.config = config;
+    this.sipupClient = sipupClient;
     this.logger = logger;
     this.running = false;
     this.timer = null;
@@ -49,6 +50,22 @@ export class CallWorker {
     const claimed = await this.repo.claimJob(call.id, this.config.workerId, 45);
     if (!claimed) return;
     try {
+      if (this.config.callProvider === 'freeswitch' && this.sipupClient) {
+        try {
+          const device = (await this.repo.pool.query(
+            'select * from carrier_devices where id=$1', [claimed.call.carrier_device_id]
+          )).rows[0];
+          if (device?.provider === 'sipup' && device.provider_device_id) {
+            await this.sipupClient.updateDeviceCallerId(
+              device.provider_device_id,
+              String(claimed.call.caller_id).replace(/^\+/, ''),
+              ''
+            );
+          }
+        } catch (error) {
+          this.logger.error?.('SIPUP caller-id update failed', claimed.call.id, error.message);
+        }
+      }
       const result = await this.provider.originate({ ...claimed.call, caller_name: claimed.call.caller_name || '' });
       const updated = await this.repo.setLeg(call.id, {
         aLegUuid: result.aLegUuid,
