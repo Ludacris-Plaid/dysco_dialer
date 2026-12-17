@@ -4,7 +4,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   COINS, COIN_META, centsToDecimal, compareDecimal, normalizeNumber, safeEqual, telegramIdentity,
-  verifyIpn, verifySessionToken, sessionToken, uuid
+  verifyIpn, verifySessionToken, sessionToken, uuid, bill
 } from './core.mjs';
 import { publicCall, httpError } from './repository.mjs';
 
@@ -163,7 +163,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     if (path === '/health' && method === 'GET') {
       const dbOk = await repo.pool.query('select 1').then(() => true).catch(() => false);
-      return sendJson(res, 200, { ok: dbOk, carrier: config.callProvider, payments: config.paymentsProvider });
+      return sendJson(res, 200, { ok: dbOk, carrier: config.callProvider, payments: config.paymentsProvider, billingProbe: bill(100000, 2) });
     }
 
     if (path.startsWith('/hooks/') === false && path !== '/freeswitch/xml' && !path.startsWith('/api/')) {

@@ -70,7 +70,7 @@ export function loadConfig(env = process.env) {
   if (!['mock', 'freeswitch'].includes(config.callProvider)) errors.push('CALL_PROVIDER must be mock or freeswitch');
   if (!['mock', 'nowpayments'].includes(config.paymentsProvider)) errors.push('PAYMENTS_PROVIDER must be mock or nowpayments');
   if (!Number.isInteger(port) || port < 1 || port > 65535) errors.push('PORT is invalid');
-  if (!Number.isInteger(maxCallSeconds) || maxCallSeconds < 1 || maxCallSeconds > 3600) errors.push('MAX_CALL_SECONDS is invalid');
+  if (!Number.isInteger(maxCallSeconds) || maxCallSeconds < 60 || maxCallSeconds > 3600) errors.push('MAX_CALL_SECONDS must be 60 to 3600');
   required(config.databaseUrl, 'DATABASE_URL', errors);
   if (production) {
     required(config.sessionSecret, 'SESSION_SECRET', errors);

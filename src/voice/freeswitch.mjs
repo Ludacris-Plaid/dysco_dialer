@@ -18,12 +18,12 @@ export function buildOriginateCommand({ gateway, destination, callerId, callerNa
   if (!UUID_RE.test(aUuid) || !UUID_RE.test(callId)) throw new Error('Invalid call UUID');
   if (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > 3600) throw new Error('Invalid call cap');
   const name = cleanName(callerName) || 'Unknown';
-  const warned = destination;
+  // SIPUP gateway dialstrings use the dialed digits; a leading + makes FreeSWITCH reject the bridge.
+  const warned = destination.replace(/^\+/, '');
   const asserted = `<sip:${callerId}@${sipupRealm}>`;
-  const fromDigits = callerId.replace(/^\+/, '');
   const exported = [
     'dysco_call_id', 'origination_caller_id_number', 'origination_caller_id_name',
-    'effective_caller_id_number', 'effective_caller_id_name', 'sip_from_user', 'sip_from_host',
+    'effective_caller_id_number', 'effective_caller_id_name',
     'sip_h_P-Asserted-Identity', 'sip_h_Remote-Party-ID'
   ].join(',');
   const vars = [
@@ -34,8 +34,6 @@ export function buildOriginateCommand({ gateway, destination, callerId, callerNa
     `origination_caller_id_name=${name}`,
     `effective_caller_id_number=${callerId}`,
     `effective_caller_id_name=${name}`,
-    `sip_from_user=${fromDigits}`,
-    `sip_from_host=${sipupRealm}`,
     `sip_h_P-Asserted-Identity=${asserted}`,
     `sip_h_Remote-Party-ID=<sip:${callerId}@${sipupRealm};party=calling>`,
     'ignore_early_media=true',

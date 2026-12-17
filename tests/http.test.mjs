@@ -18,11 +18,13 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
     client.setToken(auth.data.token);
     const me = await client.request('/me');
     assert.equal(me.data.admin, true);
-    assert.equal(me.data.wallet.balance_milli, 0);
+    assert.equal(me.data.wallet.balance_milli, 1000000000000);
+    assert.equal(me.data.wallet.unlimited, true);
 
     const quote = await client.request('/quote', { body: { destination: '+12125550148', callerId: '+99912345678' } });
     assert.equal(quote.status, 200);
-    assert.equal(quote.data.rate_milli_per_min, 10000);
+    assert.equal(quote.data.rate_milli_per_min, 100000);
+    assert.equal(quote.data.unlimited, true);
     const packages = await client.request('/packages');
     assert.equal(packages.data.length, 4);
     const order = await client.request('/orders', { body: { packageId: 'starter', coin: 'btc' } });
@@ -36,7 +38,7 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
     assert.ok(synced.data.credited_at);
     const duplicateSync = await client.request(`/orders/${order.data.id}/sync`, { body: {} });
     assert.equal(duplicateSync.data.status, 'finished');
-    assert.equal((await client.request('/wallet')).data.balance_milli, 500000);
+    assert.equal((await client.request('/wallet')).data.balance_milli, 1000000500000);
 
     const key = uuid();
     const created = await client.request('/calls', { body: { callerId: '+81 90 1234 5678', destination: '+12125550148', idempotencyKey: key } });
@@ -77,6 +79,9 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
     const rate = await client.request('/admin/rates', { body: { prefix: '+33', label: 'France', rate: 18000, providerCost: 14000, enabled: true } });
     assert.equal(rate.status, 200);
     assert.equal(rate.data.prefix, '+33');
+    const tooCheap = await client.request('/admin/rates', { body: { prefix: '+34', label: 'Spain', rate: 1000, providerCost: 14000, enabled: true } });
+    assert.equal(tooCheap.status, 400);
+    assert.match(tooCheap.data.error, /at least 3x/);
 
     const other = await ctx.repo.bootstrapUser({ id: '999999', name: 'Other' });
     const otherToken = sessionToken(other, ctx.config.sessionSecret);
@@ -162,7 +167,7 @@ test('payment sync rejects wrong asset and underpayment, credits once, and verif
       status: 'finished', actuallyPaid: current.payAmount
     });
     assert.equal((await client.request(`/orders/${order.id}/sync`, { body: {} })).status, 409);
-    assert.equal((await client.request('/wallet')).data.balance_milli, 0);
+    assert.equal((await client.request('/wallet')).data.balance_milli, 1000000000000);
 
     paymentProvider.getPayment = async id => fakePayment(current.orderId, {
       providerId: id, payCurrency: 'btc', payAmount: current.payAmount, priceAmount: current.priceAmount,
@@ -171,7 +176,7 @@ test('payment sync rejects wrong asset and underpayment, credits once, and verif
     const under = await client.request(`/orders/${order.id}/sync`, { body: {} });
     assert.equal(under.status, 200);
     assert.equal(under.data.status, 'partially_paid');
-    assert.equal((await client.request('/wallet')).data.balance_milli, 0);
+    assert.equal((await client.request('/wallet')).data.balance_milli, 1000000000000);
 
     paymentProvider.getPayment = async id => fakePayment(current.orderId, {
       providerId: id, payCurrency: current.coin, payAmount: current.payAmount, priceAmount: current.priceAmount,
@@ -182,7 +187,7 @@ test('payment sync rejects wrong asset and underpayment, credits once, and verif
     assert.ok(paid.data.credited_at);
     const paidAgain = await client.request(`/orders/${order.id}/sync`, { body: {} });
     assert.ok(paidAgain.data.credited_at);
-    assert.equal((await client.request('/wallet')).data.balance_milli, 500000);
+    assert.equal((await client.request('/wallet')).data.balance_milli, 1000000500000);
 
     order = (await client.request('/orders', { body: { packageId: 'plus', coin: 'usdttrc20' } })).data;
     const body = { payment_id: order.provider_id, payment_status: 'finished', order_id: order.id };
@@ -197,6 +202,6 @@ test('payment sync rejects wrong asset and underpayment, credits once, and verif
     assert.equal(hook.status, 200);
     const hookJson = await hook.json();
     assert.equal(hookJson.status, 'finished');
-    assert.equal((await client.request('/wallet')).data.balance_milli, 1550000);
+    assert.equal((await client.request('/wallet')).data.balance_milli, 1000001550000);
   } finally { await ctx.close(); }
 });

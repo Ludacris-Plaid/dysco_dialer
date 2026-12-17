@@ -102,11 +102,11 @@ test('FreeSWITCH originate sets requested caller ID on outbound SIP headers', ()
   assert.match(command, /^bgapi originate /);
   assert.match(command, /origination_caller_id_number=\+442071838750/);
   assert.match(command, /effective_caller_id_number=\+442071838750/);
-  assert.match(command, /sip_from_user=442071838750/);
+  assert.doesNotMatch(command, /sip_from_user=/);
   assert.match(command, /sip_h_P-Asserted-Identity=<sip:\+442071838750@/);
   assert.match(command, /sip_h_Remote-Party-ID=<sip:\+442071838750@/);
   assert.match(command, /export_vars='dysco_call_id,origination_caller_id_number,/);
-  assert.match(command, /user\/u1234567890abcdef1234@dysco\.local &bridge\(sofia\/gateway\/sipup_01\/\+12125550148\)$/);
+  assert.match(command, /user\/u1234567890abcdef1234@dysco\.local &bridge\(sofia\/gateway\/sipup_01\/12125550148\)$/);
 });
 
 test('FreeSWITCH hangup treats an already-gone leg as terminated and reports real command failures', async () => {

@@ -3,6 +3,7 @@ const root = $('#app');
 const tg = window.Telegram?.WebApp;
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => (Number(n || 0) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
+const money = (milli, unlimited) => unlimited ? '∞' : fmt(milli);
 const usd = c => `$${(Number(c || 0) / 100).toFixed(2)}`;
 const clock = s => { s = Math.max(0, Math.floor(Number(s) || 0)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const dateText = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -145,7 +146,7 @@ async function go(nextTab) {
 function renderDialer() {
   tab = 'dialer';
   screen(`
-    <div class="card balance"><div><div class="label">Available calling credits</div><div class="amount">${fmt(me.wallet.balance_milli - me.wallet.reserved_milli)} <small>NXT</small></div></div><button class="ghost small-btn" id="topup">Top up</button></div>
+    <div class="card balance"><div><div class="label">Available calling credits${me.wallet.unlimited ? ' · Admin unlimited' : ''}</div><div class="amount">${money(me.wallet.balance_milli - me.wallet.reserved_milli, me.wallet.unlimited)} <small>NXT</small></div></div><button class="ghost small-btn" id="topup">Top up</button></div>
     <div class="card">
       <div class="spoof-tag">CALLER ID SPOOFING ACTIVE</div>
       <div class="field"><span class="tiny-label">SHOW THIS CALLER ID</span><input id="caller-id" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="Any number, e.g. +17805550100" aria-label="Caller ID to display"></div>
@@ -598,7 +599,7 @@ async function showReceipt(call) {
       <div class="call-target">${esc(call.destination)}</div>
       <div class="stats">
         <div class="stat"><div class="label">Final charge</div><strong>${fmt(call.charge_milli || 0)} NXT</strong></div>
-        <div class="stat"><div class="label">Balance</div><strong>${fmt(wallet.balance_milli - wallet.reserved_milli)} NXT</strong></div>
+        <div class="stat"><div class="label">Balance</div><strong>${money(wallet.balance_milli - wallet.reserved_milli, wallet.unlimited)} NXT</strong></div>
         <div class="stat"><div class="label">Duration billed</div><strong>${clock(call.seconds || 0)}</strong></div>
         <div class="stat"><div class="label">Reference</div><strong>${esc(String(call.id).slice(0, 8))}</strong></div>
       </div>
@@ -646,7 +647,7 @@ async function renderWallet() {
   if (activeOrder) activeOrder = orders.find(o => o.id === activeOrder.id) || activeOrder;
   const available = wallet.balance_milli - wallet.reserved_milli;
   screen(`<h1 class="heading">Wallet</h1><div class="small">Buy NXT calling credits with crypto, inside Telegram.</div>
-    <div class="card balance"><div><div class="label">Available balance</div><div class="amount">${fmt(available)} <small>NXT</small></div><div class="small">Reserved: ${fmt(wallet.reserved_milli)} NXT</div></div></div>
+    <div class="card balance"><div><div class="label">Available balance${wallet.unlimited ? ' · Admin unlimited' : ''}</div><div class="amount">${money(available, wallet.unlimited)} <small>NXT</small></div><div class="small">Reserved: ${fmt(wallet.reserved_milli)} NXT</div></div></div>
     <div id="payment-slot">${activeOrder ? paymentPanel(activeOrder) : ''}</div>
     <div class="subhead">Choose credit package</div>
     <div class="package-grid">${packages.map(p => `<button class="choice ${selectedPackage === p.id ? 'selected' : ''}" data-package="${esc(p.id)}"><small>${esc(p.name || p.id)}</small><strong>${usd(p.usd_cents)}</strong><small>${fmt(p.milli_tokens)} NXT</small></button>`).join('')}</div>
@@ -776,8 +777,14 @@ async function renderAdmin() {
     <div class="subhead">Line provisioning</div>
     <div class="card"><form id="line-form" class="form-grid"><select name="deviceId">${d.devices.map(device => `<option value="${device.id}">${esc(device.gateway_name)}</option>`).join('')}</select><div class="form-grid two"><input name="callerId" placeholder="Fallback +number" type="tel"><input name="maxConcurrent" placeholder="Max calls" type="number" min="1" max="100" value="1"></div><input name="description" placeholder="Description"><button class="ghost">Update line</button></form><div class="small">Provisioning is optional for spoofing. Per-call caller ID is sent in SIP headers; the device ID is only a fallback.</div></div>
     <div class="subhead">Destination rates</div>
-    <div class="card">${d.rates.map(r => `<div class="row"><div><strong>${esc(r.label)}</strong><div class="small">${esc(r.prefix)} · cost ${fmt(r.provider_cost_micros_per_min)}</div></div><strong>${fmt(r.milli_per_min)} NXT/min</strong></div>`).join('')}</div>
-    <div class="card"><form id="rate-form" class="form-grid"><div class="form-grid two"><input name="prefix" placeholder="+44" required><input name="label" placeholder="United Kingdom" required></div><div class="form-grid two"><input name="rate" type="number" min="1" placeholder="Retail milli-NXT/min" required><input name="providerCost" type="number" min="0" placeholder="Provider cost micros/min" value="0"></div><button class="ghost">Save rate</button></form></div>
+    <div class="card">${d.rates.map(r => {
+      const costUsd = r.provider_cost_micros_per_min / 1000000;
+      const retailUsd = r.milli_per_min / 100000;
+      const multiple = costUsd > 0 ? `${(retailUsd / costUsd).toFixed(1)}x` : '—';
+      const minRate = Math.ceil(r.provider_cost_micros_per_min * 3 / 10);
+      return `<div class="row"><div><strong>${esc(r.label)}</strong><div class="small">${esc(r.prefix)} · cost $${costUsd.toFixed(4)}/min · minimum 3x = ${fmt(minRate)} NXT/min · margin ${multiple}</div></div><strong>${fmt(r.milli_per_min)} NXT/min</strong></div>`;
+    }).join('')}</div>
+    <div class="card"><form id="rate-form" class="form-grid"><div class="form-grid two"><input name="prefix" placeholder="+44" required><input name="label" placeholder="United Kingdom" required></div><div class="form-grid two"><input name="rate" type="number" min="1" placeholder="Retail milli-NXT/min" required><input name="providerCost" type="number" min="0" placeholder="Cost micros/min (8000 = $0.008)" value="0"></div><div class="small">Retail must be at least 3x provider cost. 1 NXT = $0.01.</div><button class="ghost">Save rate</button></form></div>
     <div class="subhead">Active calls</div>
     <div class="card">${d.activeCalls.length ? d.activeCalls.map(c => `<div class="row"><div><strong>${esc(c.caller_id)} → ${esc(c.destination)}</strong><div class="small">${esc(stateLabel(c.state))} · ${esc(c.gateway_name || '—')} · ${dateText(c.created_at)}</div></div>${c.state === 'review' ? `<button class="ghost small-btn" data-resolve="${c.id}">Resolve</button>` : ''}</div>`).join('') : '<div class="empty">No active calls.</div>'}</div>
     <div class="subhead">Reconciliation attention</div>

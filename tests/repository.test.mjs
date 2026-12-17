@@ -20,13 +20,14 @@ test('any caller ID is accepted, idempotency is exact, and settlement is once', 
     const user = await repo.bootstrapUser({ id: '1001', name: 'Alice' });
     await fund(repo, user, 500000);
     const quote = await repo.quote(user, '+1 (212) 555-0148');
-    assert.equal(quote.rate_milli_per_min, 10000);
+    assert.equal(quote.rate_milli_per_min, 100000);
     assert.equal(quote.available_lines, 4);
 
     const key = uuid();
     const call = await repo.reserveCall(user, { callerId: '+44 20 7183 8750', destination: '+12125550148', idempotencyKey: key });
     assert.equal(call.caller_id, '+442071838750');
-    assert.equal(call.hold_milli, 100000);
+    assert.equal(call.max_seconds, 300);
+    assert.equal(call.hold_milli, 500000);
     assert.equal(call.state, 'queued');
     const duplicate = await repo.reserveCall(user, { callerId: '+442071838750', destination: '+12125550148', idempotencyKey: key });
     assert.equal(duplicate.duplicate, true);
@@ -40,16 +41,16 @@ test('any caller ID is accepted, idempotency is exact, and settlement is once', 
       error => error.status === 409
     );
     let wallet = (await pool.query('select * from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
-    assert.equal(wallet.reserved_milli, 100000);
+    assert.equal(wallet.reserved_milli, 500000);
 
     const settled = await repo.settleCall(call.id, 30, 'completed');
     assert.equal(settled.state, 'ended');
-    assert.equal(settled.charge_milli, 5000);
+    assert.equal(settled.charge_milli, 100000);
     assert.equal(settled.provider_cost_micros, 4000);
     const again = await repo.settleCall(call.id, 60, 'duplicate');
-    assert.equal(again.charge_milli, 5000);
+    assert.equal(again.charge_milli, 100000);
     wallet = (await pool.query('select * from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
-    assert.equal(wallet.balance_milli, 495000);
+    assert.equal(wallet.balance_milli, 400000);
     assert.equal(wallet.reserved_milli, 0);
     assert.equal(Number((await pool.query('select sum(amount_milli) n from ledger_postings')).rows[0].n), 0);
     await assert.rejects(pool.query("update ledger_entries set kind='refund'"));
@@ -125,7 +126,7 @@ test('calls are user scoped and review keeps the hold until resolved', async () 
   try {
     const a = await repo.bootstrapUser({ id: '3001', name: 'A' });
     const b = await repo.bootstrapUser({ id: '3002', name: 'B' });
-    await fund(repo, a, 20000); await fund(repo, b, 20000);
+    await fund(repo, a, 100000); await fund(repo, b, 100000);
     const call = await repo.reserveCall(a, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
     await assert.rejects(repo.getCall(b, call.id), error => error.status === 404);
     const review = await repo.settleCall(call.id, call.max_seconds + 1, 'over cap');
@@ -138,13 +139,13 @@ test('calls are user scoped and review keeps the hold until resolved', async () 
     await assert.rejects(repo.resolveReview(call.id, 10), error => error.status === 409);
 
     const poor = await repo.bootstrapUser({ id: '3003', name: 'Poor' });
-    await fund(repo, poor, 200);
+    await fund(repo, poor, 100000);
     const small = await repo.reserveCall(poor, { callerId: '+17805550102', destination: '+12125550148', idempotencyKey: uuid() });
-    assert.equal(small.max_seconds, 1);
-    await repo.settleCall(small.id, 5, 'over cap');
-    const capped = await repo.resolveReview(small.id, 5);
+    assert.equal(small.max_seconds, 60);
+    await repo.settleCall(small.id, 70, 'over cap');
+    const capped = await repo.resolveReview(small.id, 70);
     assert.equal(capped.state, 'ended');
-    assert.equal(capped.charge_milli, 200);
+    assert.equal(capped.charge_milli, 100000);
     const poorWallet = (await pool.query('select * from wallets where tenant_id=$1', [poor.tenant_id])).rows[0];
     assert.equal(poorWallet.balance_milli, 0);
     assert.equal(poorWallet.reserved_milli, 0);

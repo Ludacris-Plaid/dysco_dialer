@@ -17,9 +17,11 @@ test('mock carrier rings, connects, and enforces the server duration cap', async
     const provider = new MockProvider();
     const worker = new CallWorker({ repo, provider, config, logger: { error() {} } });
     const user = await repo.bootstrapUser({ id: '5001', name: 'Cap' });
-    await fund(repo, user, 200);
+    await fund(repo, user, 100000);
     const call = await repo.reserveCall(user, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
-    assert.equal(call.max_seconds, 1);
+    assert.equal(call.max_seconds, 60);
+    // Force a one-second cap so the test does not wait a full minute; the hold still covers one billed minute.
+    await pool.query('update calls set max_seconds=1 where id=$1', [call.id]);
     await worker.tick();
     let fresh = await repo.getCallById(call.id);
     assert.equal(fresh.state, 'ringing');
@@ -34,11 +36,11 @@ test('mock carrier rings, connects, and enforces the server duration cap', async
     fresh = await repo.getCallById(call.id);
     assert.equal(fresh.state, 'ended');
     assert.equal(fresh.seconds, 1);
-    assert.equal(fresh.charge_milli, 167);
+    assert.equal(fresh.charge_milli, 100000);
     assert.equal(fresh.reason, 'Duration limit reached');
     const wallet = (await pool.query('select * from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
     assert.equal(wallet.reserved_milli, 0);
-    assert.equal(wallet.balance_milli, 33);
+    assert.equal(wallet.balance_milli, 0);
   } finally { await pool.end(); }
 });
 
@@ -87,7 +89,7 @@ test('FreeSWITCH events bill only after remote B-leg answer and settle from bill
     fresh = await repo.getCallById(call.id);
     assert.equal(fresh.state, 'ended');
     assert.equal(fresh.seconds, 12);
-    assert.equal(fresh.charge_milli, 2000);
+    assert.equal(fresh.charge_milli, 100000);
     assert.equal(fresh.provider_cost_micros, 1600);
     assert.equal(fresh.reason, 'NORMAL_CLEARING');
     assert.ok(cancelled.includes(call.id));
@@ -122,6 +124,6 @@ test('A-leg hangup after remote answer hangs up the remote leg and waits for its
     await worker.handleEvent({ 'Event-Name': 'CHANNEL_HANGUP_COMPLETE', 'Unique-ID': bLeg, 'variable_dysco_call_id': call.id, 'Event-Sequence': '3', 'variable_billsec': '5' });
     fresh = await repo.getCallById(call.id);
     assert.equal(fresh.state, 'ended');
-    assert.equal(fresh.charge_milli, 834);
+    assert.equal(fresh.charge_milli, 100000);
   } finally { await pool.end(); }
 });

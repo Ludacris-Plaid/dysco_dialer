@@ -14,6 +14,7 @@
       <param name="ws-binding" value=":5066"/>
       <param name="wss-binding" value=":7443"/>
       <param name="tls-cert-dir" value="$${internal_ssl_dir}"/>
+      <param name="dtls-cert-dir" value="$${internal_ssl_dir}"/>
       <param name="tls-version" value="tlsv1.2,tlsv1.3"/>
       <param name="auth-calls" value="true"/>
       <param name="accept-blind-reg" value="false"/>
@@ -28,7 +29,7 @@
       <param name="watchdog-enabled" value="true"/>
       <param name="watchdog-seconds" value="20"/>
       <param name="enable-100rel" value="true"/>
-      <param name="aggressive-nat-detection" value="true"/>
+      <param name="aggressive-nat-detection" value="false"/>
     </settings>
   </profile>
 </include>

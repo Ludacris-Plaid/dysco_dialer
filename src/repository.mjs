@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   uuid, normalizeNumber, normalizeCallerId, bill, maxSeconds, providerCostMicros,
-  safeEqual, sha256, sorted
+  minRetailMilliPerMin, safeEqual, sha256, sorted
 } from './core.mjs';
 import { withTransaction } from './db.mjs';
 
@@ -47,11 +47,12 @@ export function createRepository(pool, config) {
 
   async function bootstrapUser(info) {
     return withTransaction(pool, async client => {
+      const unlimited = Boolean(config.ownerTelegramId) && String(info.id) === String(config.ownerTelegramId);
       let user = (await client.query('select * from users where telegram_id=$1', [info.id])).rows[0];
       if (!user) {
         user = (await client.query(
-          'insert into users(telegram_id,name) values($1,$2) returning *',
-          [info.id, String(info.name || 'Telegram user').slice(0, 100)]
+          'insert into users(telegram_id,name,unlimited_calls) values($1,$2,$3) returning *',
+          [info.id, String(info.name || 'Telegram user').slice(0, 100), unlimited]
         )).rows[0];
         const tenant = (await client.query(
           `insert into tenants(name,kind) values($1,'personal') returning *`,
@@ -59,13 +60,31 @@ export function createRepository(pool, config) {
         )).rows[0];
         await client.query(`insert into memberships(tenant_id,user_id,role) values($1,$2,'owner')`, [tenant.id, user.id]);
         await client.query('insert into wallets(tenant_id) values($1)', [tenant.id]);
-      } else if (info.name && user.name !== info.name) {
-        user = (await client.query('update users set name=$1 where id=$2 returning *', [String(info.name).slice(0, 100), user.id])).rows[0];
+      } else {
+        user = (await client.query(
+          'update users set name=$1,unlimited_calls=$2 where id=$3 returning *',
+          [String(info.name || user.name).slice(0, 100), unlimited, user.id]
+        )).rows[0];
       }
       const membership = (await client.query(
         `select m.tenant_id,m.role,t.name tenant_name from memberships m join tenants t on t.id=m.tenant_id
          where m.user_id=$1 order by m.created_at limit 1`, [user.id]
       )).rows[0];
+      if (unlimited) {
+        // One idempotent platform-owner grant. Calls still produce normal ledger charges.
+        const entry = (await client.query(
+          `insert into ledger_entries(tenant_id,reference,kind) values($1,$2,'grant')
+           on conflict(reference) do nothing returning id`, [membership.tenant_id, `unlimited:${user.id}`]
+        )).rows[0];
+        if (entry) {
+          const amount = 1000000000000; // 1,000,000,000 NXT
+          await client.query(
+            `insert into ledger_postings(entry_id,account,amount_milli) values($1,$2,$3),($1,'clearing:grant',$4)`,
+            [entry.id, `wallet:${membership.tenant_id}`, amount, -amount]
+          );
+          await client.query('update wallets set balance_milli=balance_milli+$1,updated_at=now() where tenant_id=$2', [amount, membership.tenant_id]);
+        }
+      }
       return { ...user, tenant_id: membership.tenant_id, tenant_name: membership.tenant_name, role: membership.role };
     });
   }
@@ -90,7 +109,7 @@ export function createRepository(pool, config) {
     return {
       user: { id: user.id, name: user.name, telegram_id: user.telegram_id },
       tenant: { id: user.tenant_id, name: user.tenant_name, role: user.role },
-      wallet: { balance_milli: wallet.balance_milli, reserved_milli: wallet.reserved_milli }
+      wallet: { balance_milli: wallet.balance_milli, reserved_milli: wallet.reserved_milli, unlimited: Boolean(user.unlimited_calls) }
     };
   }
 
@@ -122,6 +141,7 @@ export function createRepository(pool, config) {
       max_seconds: maxSeconds(rate.milli_per_min, available, config.maxCallSeconds),
       available_milli: available,
       available_lines: await lineAvailability(),
+      unlimited: Boolean(user.unlimited_calls),
       currency: 'NXT'
     };
   }
@@ -445,7 +465,7 @@ export function createRepository(pool, config) {
          coalesce((select amount_milli from ledger_postings p where p.entry_id=e.id and p.account like 'wallet:%'),0) delta_milli
        from ledger_entries e where e.tenant_id=$1 order by e.created_at desc limit 100`, [user.tenant_id]
     )).rows;
-    return { ...w, ledger: ledgerRows };
+    return { ...w, unlimited: Boolean(user.unlimited_calls), ledger: ledgerRows };
   }
 
   async function listContacts(user) {
@@ -529,6 +549,8 @@ export function createRepository(pool, config) {
     if (!Number.isSafeInteger(rate) || rate <= 0) throw httpError('Invalid rate', 400);
     const cost = providerCost === undefined ? 0 : Number(providerCost);
     if (!Number.isSafeInteger(cost) || cost < 0) throw httpError('Invalid provider cost', 400);
+    const minimumRate = minRetailMilliPerMin(cost, 3);
+    if (rate < minimumRate) throw httpError(`Rate must be at least 3x provider cost (${minimumRate} milli-NXT/min)`, 400);
     return (await pool.query(
       `insert into rates(prefix,label,milli_per_min,provider_cost_micros_per_min,enabled,updated_at)
        values($1,$2,$3,$4,$5,now())

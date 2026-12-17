@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
-  telegramIdentity, verifyIpn, hmac, sorted, bill, maxSeconds, normalizeNumber,
+  telegramIdentity, verifyIpn, hmac, sorted, bill, maxSeconds, normalizeNumber, minRetailMilliPerMin,
   normalizeCallerId, compareDecimal, centsToDecimal, sessionToken, verifySessionToken
 } from '../src/core.mjs';
 
@@ -26,9 +26,15 @@ test('NOWPayments canonical IPN verification', () => {
 });
 
 test('integer billing and destination validation', () => {
-  assert.equal(bill(10000, 1), 167);
-  assert.equal(bill(10000, 60), 10000);
-  assert.equal(maxSeconds(10000, 166, 600), 0);
+  assert.equal(bill(100000, 0), 0);
+  assert.equal(bill(100000, 1), 100000);
+  assert.equal(bill(100000, 60), 100000);
+  assert.equal(bill(100000, 61), 101667);
+  assert.equal(maxSeconds(100000, 99999, 600), 0);
+  assert.equal(maxSeconds(100000, 100000, 600), 60);
+  assert.equal(maxSeconds(100000, 500000, 600), 300);
+  assert.equal(minRetailMilliPerMin(8000, 3), 2400);
+  assert.equal(minRetailMilliPerMin(8001, 3), 2401);
   assert.equal(normalizeNumber('+1 (212) 555-0148'), '+12125550148');
   assert.throws(() => normalizeNumber('911'));
 });

@@ -68,11 +68,15 @@ export function normalizeCallerId(value) {
   return `${plus ? '+' : ''}${digits}`;
 }
 
+export const NXT_USD_MICROS = 10000; // Package pricing: 1 NXT = USD 0.01.
+export const minRetailMilliPerMin = (providerCostMicrosPerMin, multiplier = 3) =>
+  Math.ceil(Math.max(0, Number(providerCostMicrosPerMin) || 0) * multiplier / (NXT_USD_MICROS / 1000));
+
 export const bill = (rateMilliPerMin, seconds) =>
-  Math.ceil(rateMilliPerMin * Math.max(0, seconds) / 60);
+  seconds > 0 ? Math.ceil(rateMilliPerMin * Math.max(60, seconds) / 60) : 0;
 export const maxSeconds = (rateMilliPerMin, availableMilli, cap = 600) => {
-  if (rateMilliPerMin <= 0 || availableMilli <= 0) return 0;
-  return Math.max(0, Math.min(cap, Math.floor(availableMilli * 60 / rateMilliPerMin)));
+  if (rateMilliPerMin <= 0 || availableMilli < rateMilliPerMin) return 0;
+  return Math.max(60, Math.min(cap, Math.floor(availableMilli * 60 / rateMilliPerMin)));
 };
 export const providerCostMicros = (microsPerMin, seconds) =>
   Math.round(microsPerMin * Math.max(0, seconds) / 60);
