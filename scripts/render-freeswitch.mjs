@@ -9,10 +9,11 @@ const env = process.env;
 
 const values = {
   SIP_DOMAIN: env.SIP_DOMAIN || 'dysco.local',
-  FREESWITCH_XML_URL: env.FREESWITCH_XML_URL || 'http://app:3000/freeswitch/xml',
+  PUBLIC_IP: env.PUBLIC_IP || '',
+  FREESWITCH_XML_URL: env.FREESWITCH_XML_URL || 'http://127.0.0.1:3000/freeswitch/xml',
   FREESWITCH_XML_USERNAME: env.FREESWITCH_XML_USERNAME || 'dysco-xml',
   FREESWITCH_XML_PASSWORD: env.FREESWITCH_XML_PASSWORD || '',
-  FREESWITCH_ESL_BIND: env.FREESWITCH_ESL_BIND || '0.0.0.0',
+  FREESWITCH_ESL_BIND: env.FREESWITCH_ESL_BIND || '127.0.0.1',
   FREESWITCH_ESL_PORT: env.FREESWITCH_ESL_PORT || '8021',
   FREESWITCH_ESL_PASSWORD: env.FREESWITCH_ESL_PASSWORD || ''
 };
@@ -30,11 +31,19 @@ function walk(dir) {
       const rel = relative(source, file);
       if (!rel.endsWith('.xml.template')) continue;
       const input = readFileSync(file, 'utf8');
+      const missing = [];
       const output = input.replace(/@@([A-Z0-9_]+)@@/g, (_, key) => {
         if (values[key] === undefined) throw new Error(`Unknown FreeSWITCH template variable: ${key}`);
-        if (!values[key]) throw new Error(`Missing value for FreeSWITCH template variable: ${key}`);
+        if (!values[key]) missing.push(key);
         return values[key].replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
       });
+      if (missing.length) {
+        if (rel.startsWith('sip_profiles/external/')) {
+          console.log(`Skipping ${rel}: missing ${[...new Set(missing)].join(', ')}`);
+          continue;
+        }
+        throw new Error(`Missing value for FreeSWITCH template variable: ${[...new Set(missing)].join(', ')}`);
+      }
       const outFile = join(target, rel.replace(/\.template$/, ''));
       mkdirSync(join(outFile, '..'), { recursive: true });
       writeFileSync(outFile, output);

@@ -4,6 +4,15 @@ Telegram Mini App for caller-ID spoofed outbound calling with prepaid NXT credit
 
 One application, one database, one API. The browser UI contains dialer, active call, history, contacts, wallet, crypto checkout, profile, and owner administration.
 
+## Deployment
+
+- Frontend: Vercel project `dysco-dialer`, production URL `https://dysco-dialer-eta.vercel.app`.
+- Backend API: `https://148.116.71.38.nip.io`.
+- Browser media WSS: `wss://ws.148.116.71.38.nip.io`.
+- Supabase: project `yifujdstwpzfvznwjlpi`, PostgreSQL pooler `aws-0-us-west-2.pooler.supabase.com:5432`.
+
+The Vercel frontend talks to the backend API through CORS. Set `ALLOWED_ORIGINS` to the Vercel production origin. The backend host uses nginx SNI stream routing on port 443 so WSS reaches FreeSWITCH while normal HTTPS reaches the API. Templates are in `deploy/nginx-dysco.conf` and `deploy/nginx-stream.conf`.
+
 ## Stack
 
 - Supabase PostgreSQL for all persistent state, durable call jobs, wallet ledger, gateway leases, call events, orders, CDR imports, and audits.

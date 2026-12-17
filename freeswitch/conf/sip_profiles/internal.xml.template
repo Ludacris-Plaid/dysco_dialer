@@ -8,6 +8,8 @@
       <param name="rfc3319" value="true"/>
       <param name="rtp-ip" value="$${local_ip_v4}"/>
       <param name="sip-ip" value="$${local_ip_v4}"/>
+      <param name="ext-rtp-ip" value="@@PUBLIC_IP@@"/>
+      <param name="ext-sip-ip" value="@@PUBLIC_IP@@"/>
       <param name="sip-port" value="$${internal_sip_port}"/>
       <param name="ws-binding" value=":5066"/>
       <param name="wss-binding" value=":7443"/>
@@ -27,7 +29,6 @@
       <param name="watchdog-seconds" value="20"/>
       <param name="enable-100rel" value="true"/>
       <param name="aggressive-nat-detection" value="true"/>
-      <param name="apply-inbound-acl" value="lan"/>
     </settings>
   </profile>
 </include>

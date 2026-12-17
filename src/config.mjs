@@ -20,6 +20,7 @@ export function loadConfig(env = process.env) {
     host: env.HOST || '127.0.0.1',
     port,
     origin,
+    allowedOrigins: [...new Set([origin, ...String(env.ALLOWED_ORIGINS || '').split(',').map(v => v.trim()).filter(Boolean)])],
     databaseUrl: env.DATABASE_URL || '',
     databaseSsl: bool(env.DATABASE_SSL, false) ? { rejectUnauthorized: false } : false,
     sessionSecret: env.SESSION_SECRET || (dev ? 'development-only-session-secret-change-me-32chars' : ''),

@@ -2,9 +2,9 @@
   <bindings>
     <binding name="dysco">
       <param name="gateway-url" value="@@FREESWITCH_XML_URL@@" bindings="directory|dialplan"/>
+      <param name="gateway-credentials" value="@@FREESWITCH_XML_USERNAME@@:@@FREESWITCH_XML_PASSWORD@@"/>
+      <param name="auth-scheme" value="basic"/>
       <param name="method" value="POST"/>
-      <param name="username" value="@@FREESWITCH_XML_USERNAME@@"/>
-      <param name="password" value="@@FREESWITCH_XML_PASSWORD@@"/>
       <param name="timeout" value="5"/>
     </binding>
   </bindings>

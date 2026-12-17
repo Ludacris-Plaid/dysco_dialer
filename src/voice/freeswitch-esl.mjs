@@ -18,27 +18,39 @@ function parseRawEvent(text) {
   return out;
 }
 
+function headerBoundary(text) {
+  const crlf = text.indexOf('\r\n\r\n');
+  const lf = text.indexOf('\n\n');
+  if (crlf < 0 && lf < 0) return null;
+  if (crlf >= 0 && (lf < 0 || crlf < lf)) return { index: crlf, length: 4 };
+  return { index: lf, length: 2 };
+}
+
 export function parseEslFrame(frame) {
-  const index = frame.indexOf('\r\n\r\n');
-  if (index < 0) return { headers: {}, body: '' };
-  const headerText = frame.slice(0, index);
+  const boundary = headerBoundary(frame);
+  if (!boundary) return { headers: {}, body: '' };
+  const headerText = frame.slice(0, boundary.index);
   const headers = {};
-  for (const line of headerText.split('\r\n')) {
+  for (const line of headerText.split(/\r?\n/)) {
     const colon = line.indexOf(':');
     if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
   }
-  return { headers, body: frame.slice(index + 4) };
+  return { headers, body: frame.slice(boundary.index + boundary.length) };
 }
 
 function takeFrame(buffer) {
-  const headerEnd = buffer.indexOf('\r\n\r\n');
-  if (headerEnd < 0) return null;
-  const header = buffer.subarray(0, headerEnd).toString('utf8');
+  const boundary = headerBoundary(buffer.toString('latin1'));
+  if (!boundary) return null;
+  const header = buffer.subarray(0, boundary.index).toString('utf8');
   const match = header.match(/Content-Length:\s*(\d+)/i);
   const length = match ? Number(match[1]) : 0;
-  const frameEnd = headerEnd + 4 + length;
+  const frameEnd = boundary.index + boundary.length + length;
   if (buffer.length < frameEnd) return null;
   return { frame: buffer.subarray(0, frameEnd).toString('utf8'), rest: buffer.subarray(frameEnd) };
+}
+
+function replyOk(frame) {
+  return /\+OK\b/.test(`${frame.headers['reply-text'] || ''} ${frame.body}`);
 }
 
 const isError = body => /^-ERR\b/.test(body.trim()) || /^-USAGE\b/.test(body.trim());
@@ -150,7 +162,7 @@ export class EslEventClient extends EventEmitter {
           continue;
         }
         if (state === 'auth-reply') {
-          if (!frame.body.includes('+OK accepted')) {
+          if (!replyOk(frame)) {
             socket.destroy(new Error('FreeSWITCH ESL authentication failed'));
             return;
           }
@@ -159,8 +171,8 @@ export class EslEventClient extends EventEmitter {
           continue;
         }
         if (state === 'subscribe') {
-          if (frame.body.trim().startsWith('-ERR')) {
-            socket.destroy(new Error(`FreeSWITCH event subscription failed: ${frame.body.trim()}`));
+          if (!replyOk(frame)) {
+            socket.destroy(new Error(`FreeSWITCH event subscription failed: ${(frame.headers['reply-text'] || frame.body).trim()}`));
             return;
           }
           socket.setTimeout(0);

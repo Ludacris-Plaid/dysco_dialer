@@ -7,6 +7,8 @@ const usd = c => `$${(Number(c || 0) / 100).toFixed(2)}`;
 const clock = s => { s = Math.max(0, Math.floor(Number(s) || 0)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const dateText = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const short = n => { const s = String(n || ''); return s.length > 13 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s; };
+const SAME_ORIGIN_BACKENDS = new Set(['148.116.71.38.nip.io', '127.0.0.1', 'localhost']);
+const API_BASE = window.DYSCO_API_BASE || `${SAME_ORIGIN_BACKENDS.has(location.hostname) ? '' : 'https://148.116.71.38.nip.io'}/api`;
 
 let config, token = sessionStorage.getItem('dysco-session'), me = null, tab = 'dialer';
 let current = null, receipt = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
@@ -41,7 +43,7 @@ async function api(path, body, options = {}) {
   const headers = { ...(token ? { Authorization: `Bearer ${token}` } : {}) };
   const init = { method, headers };
   if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-  const response = await fetch(`/api${path}`, init);
+  const response = await fetch(`${API_BASE}${path}`, init);
   let data = {};
   try { data = await response.json(); } catch {}
   if (response.status === 401 && path !== '/auth') {
@@ -243,7 +245,7 @@ async function ensureRegistered() {
   if (media.ua && media.registered) return true;
   if (media.registerPromise) return media.registerPromise;
   media.registerPromise = (async () => {
-    const sip = await import('/vendor.js');
+    const sip = await import('./vendor.js');
     const credentials = await api('/voice/credentials', {});
     const uri = sip.UserAgent.makeURI(`sip:${credentials.username}@${credentials.domain}`);
     if (!uri) throw Error('Invalid SIP identity');
@@ -329,7 +331,7 @@ async function closeMediaSession() {
   const session = media.session; media.session = null;
   if (!session) return;
   try {
-    const sip = await import('/vendor.js');
+    const sip = await import('./vendor.js');
     if (session.state === sip.SessionState.Established) await session.bye();
     else if (session.state === sip.SessionState.Initial || session.state === sip.SessionState.Establishing) await session.reject?.();
   } catch {}
@@ -696,7 +698,7 @@ function bindPaymentPanel() {
 
 async function renderQr(address) {
   try {
-    const { QRCode } = await import('/vendor.js');
+    const { QRCode } = await import('./vendor.js');
     const canvas = $('#order-qr'); if (canvas && address) await QRCode.toCanvas(canvas, address, { width: 178, margin: 2, color: { dark: '#07101c', light: '#ffffff' } });
   } catch {}
 }
@@ -810,7 +812,7 @@ async function renderAdmin() {
 window.addEventListener('pagehide', () => {
   if (!current || current.ended_at || !token) return;
   try {
-    fetch(`/api/calls/${current.id}/end`, { method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
+    fetch(`${API_BASE}/calls/${current.id}/end`, { method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
   } catch {}
 });
 

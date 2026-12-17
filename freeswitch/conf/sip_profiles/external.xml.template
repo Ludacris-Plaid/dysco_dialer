@@ -1,0 +1,26 @@
+<include>
+  <profile name="external">
+    <gateways>
+      <X-PRE-PROCESS cmd="include" data="external/*.xml"/>
+    </gateways>
+    <aliases/>
+    <domains>
+      <domain name="sip.sipup.org" alias="false" parse="false"/>
+    </domains>
+    <settings>
+      <param name="context" value="public_sipup"/>
+      <param name="rfc3319" value="true"/>
+      <param name="rtp-ip" value="$${local_ip_v4}"/>
+      <param name="sip-ip" value="$${local_ip_v4}"/>
+      <param name="ext-rtp-ip" value="@@PUBLIC_IP@@"/>
+      <param name="ext-sip-ip" value="@@PUBLIC_IP@@"/>
+      <param name="sip-port" value="5080"/>
+      <param name="dialplan" value="XML"/>
+      <param name="dtmf-type" value="rfc2833"/>
+      <param name="inbound-codec-prefs" value="PCMA,PCMU,OPUS"/>
+      <param name="outbound-codec-prefs" value="PCMA,PCMU,OPUS"/>
+      <param name="auth-calls" value="false"/>
+      <param name="aggressive-nat-detection" value="false"/>
+    </settings>
+  </profile>
+</include>

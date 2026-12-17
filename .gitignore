@@ -4,3 +4,5 @@ data/
 public/voice-sdk.js
 *.sqlite*
 .superpowers/
+.vercel
+.env*

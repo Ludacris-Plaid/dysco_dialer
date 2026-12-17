@@ -4,9 +4,10 @@
     <load module="mod_logfile"/>
     <load module="mod_event_socket"/>
     <load module="mod_sofia"/>
+    <load module="mod_commands"/>
+    <load module="mod_dptools"/>
     <load module="mod_xml_curl"/>
     <load module="mod_opus"/>
-    <load module="mod_dtmf"/>
     <load module="mod_dialplan_xml"/>
     <load module="mod_sndfile"/>
     <load module="mod_native_file"/>

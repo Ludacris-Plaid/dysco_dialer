@@ -94,7 +94,10 @@ export class FreeSwitchProvider {
         await this.esl.command(`uuid_kill ${id} NORMAL_CLEARING`);
         confirmed = true;
       } catch (error) {
-        if (!/NO_SUCH_CHANNEL|not found|Invalid uuid/i.test(error.message)) {
+        if (/NO_SUCH_CHANNEL|not found|Invalid uuid/i.test(error.message)) {
+          // A leg that already disappeared is already hung up.
+          confirmed = true;
+        } else {
           this.logger.error?.('FreeSWITCH hangup failed', id, error.message);
         }
       }

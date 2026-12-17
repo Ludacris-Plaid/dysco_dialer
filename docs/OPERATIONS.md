@@ -8,6 +8,31 @@
 - Store `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` server-side. The publishable key is reserved for future browser Realtime/Storage use. The secret key must never reach the browser.
 - Call recordings are post-MVP. Use a private Supabase Storage bucket and short-lived signed URLs when added.
 
+## Vercel frontend
+
+- Production project: `loving-charmz-alt/dysco-dialer`.
+- URL: `https://dysco-dialer-eta.vercel.app`.
+- Deploy with `npx vercel deploy --prod --yes` after `vercel link --scope loving-charmz-alt --project dysco-dialer`.
+- `vercel.json` serves `public/` through `@vercel/static` and sets CSP headers.
+- `public/app.js` calls `https://148.116.71.38.nip.io/api` from the Vercel origin and relative `/api` on the backend origin.
+- Backend `ALLOWED_ORIGINS` must contain the exact Vercel production origin.
+- WSS media URL comes from `/api/voice/credentials`; it is `wss://ws.148.116.71.38.nip.io`.
+
+## Backend nginx and WSS SNI routing
+
+The Oracle VCN exposes only 22, 80, and 443. Port 443 is split with nginx stream and `ssl_preread`:
+
+- SNI `ws.148.116.71.38.nip.io` passes through to FreeSWITCH WSS on `10.0.0.6:7443`.
+- Other HTTPS SNI goes to nginx HTTP on `127.0.0.1:8443`, which proxies to Node on `127.0.0.1:3000`.
+
+Certificate for the WSS hostname is obtained with:
+
+```sh
+certbot certonly --webroot --webroot-path /var/www/html -d ws.148.116.71.38.nip.io
+```
+
+Concatenate `fullchain.pem` and `privkey.pem` into `freeswitch/rendered/tls/wss.pem` after every FreeSWITCH render. Host firewall allows TCP 80, 443, and UDP 16384:16484.
+
 ## Telegram Mini App
 
 1. Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, and numeric `OWNER_TELEGRAM_ID`.
@@ -35,8 +60,8 @@ node --env-file=.env scripts/render-freeswitch.mjs /etc/freeswitch
 
 Required network paths:
 
-- Telegram WebView to public HTTPS origin through Caddy or equivalent.
-- Telegram WebView to FreeSWITCH WSS port `7443` with a valid public TLS certificate.
+- Telegram WebView to public HTTPS/API origin through nginx.
+- Telegram WebView to `wss://ws.148.116.71.38.nip.io`, TLS-passed through nginx SNI stream to FreeSWITCH port `7443`.
 - Node app to FreeSWITCH ESL `8021` over private networking only.
 - FreeSWITCH to Node app XML-CURL URL over private networking with Basic authentication.
 - FreeSWITCH to SIPUP SIP realm `sip.sipup.org` from the registered public source IP.
@@ -49,7 +74,7 @@ Required variables:
 - `FREESWITCH_XML_URL`, `FREESWITCH_XML_USERNAME`, `FREESWITCH_XML_PASSWORD`
 - `SIPUP_01_*` through `SIPUP_04_*` credentials, device IDs, caller IDs, capacity
 
-The FreeSWITCH internal profile enables `ws` on 5066 and `wss` on 7443. Mount a valid certificate/key as `/etc/freeswitch/tls/wss.pem`. Open RTP UDP ports and WSS according to the host firewall. Do not expose ESL to the public internet.
+The FreeSWITCH internal profile enables `ws` on 5066 and `wss` on 7443. Mount a valid certificate/key as `/etc/freeswitch/tls/wss.pem`. Open RTP UDP ports 16384:16484 for the host; public WSS arrives through the nginx SNI stream on 443. Do not expose ESL to the public internet.
 
 SIPUP line health is probed through ESL `sofia status gateway <name>`. Calls require `healthy` and `registered`.
 

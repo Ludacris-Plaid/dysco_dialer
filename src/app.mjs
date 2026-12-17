@@ -144,7 +144,20 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; ` +
       `img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ${config.sipWssUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
 
-    if (path.startsWith('/api/') && method !== 'GET' && req.headers.origin && req.headers.origin !== config.origin) {
+    const requestOrigin = req.headers.origin;
+    const originAllowed = !requestOrigin || config.allowedOrigins.includes(requestOrigin);
+    if (path.startsWith('/api/') && requestOrigin && originAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    if (path.startsWith('/api/') && method === 'OPTIONS') {
+      if (!originAllowed) throw httpError('Cross-origin request rejected', 403);
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+      res.setHeader('Access-Control-Max-Age', '600');
+      res.writeHead(204); return res.end();
+    }
+    if (path.startsWith('/api/') && method !== 'GET' && requestOrigin && !originAllowed) {
       throw httpError('Cross-origin request rejected', 403);
     }
 
@@ -194,6 +207,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const body = await readBody(req, 262144);
       const params = body && typeof body === 'object' ? body : xmlParams(String(body));
       const section = params.section || '';
+      logger.info?.(`freeswitch xml ${section || 'unknown'} ${params.user || params.username || ''}`.trim());
       if (section === 'directory') {
         const username = params.user || params.username || '';
         const credential = await repo.getSipCredential(username);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { SipupClient } from '../src/carriers/sipup-client.mjs';
 import { NowPaymentsClient, MockPaymentsClient } from '../src/carriers/nowpayments.mjs';
 import { buildOriginateCommand, FreeSwitchProvider } from '../src/voice/freeswitch.mjs';
+import { parseEslFrame } from '../src/voice/freeswitch-esl.mjs';
 
 test('SIPUP client authenticates and reads documented resources', async () => {
   const seen = [];
@@ -82,6 +83,16 @@ test('mock payment provider retains exact order amount and can settle', async ()
   assert.equal(done.priceAmount, '12.50');
 });
 
+test('ESL parser handles FreeSWITCH LF headers and reply-text frames', () => {
+  const authRequest = parseEslFrame('Content-Type: auth/request\n\n');
+  assert.equal(authRequest.headers['content-type'], 'auth/request');
+  const authReply = parseEslFrame('Content-Type: command/reply\nReply-Text: +OK accepted\n\n');
+  assert.equal(authReply.headers['reply-text'], '+OK accepted');
+  const event = parseEslFrame('Content-Type: text/event-plain\nContent-Length: 29\n\nEvent-Name: CHANNEL_ANSWER\nX');
+  assert.equal(event.headers['content-type'], 'text/event-plain');
+  assert.match(event.body, /Event-Name: CHANNEL_ANSWER/);
+});
+
 test('FreeSWITCH originate sets requested caller ID on outbound SIP headers', () => {
   const command = buildOriginateCommand({
     gateway: 'sipup_01', destination: '+12125550148', callerId: '+442071838750', callerName: 'Support',
@@ -98,9 +109,11 @@ test('FreeSWITCH originate sets requested caller ID on outbound SIP headers', ()
   assert.match(command, /user\/u1234567890abcdef1234@dysco\.local &bridge\(sofia\/gateway\/sipup_01\/\+12125550148\)$/);
 });
 
-test('FreeSWITCH hangup reports failure when no leg acknowledges termination', async () => {
-  const provider = new FreeSwitchProvider({ esl: { async command() { throw new Error('NO_SUCH_CHANNEL'); } }, domain: 'dysco.local' });
-  await assert.rejects(provider.hangup({ a_leg_uuid: '11111111-1111-4111-8111-111111111111', b_leg_uuid: null }), /No carrier leg acknowledged hangup/);
+test('FreeSWITCH hangup treats an already-gone leg as terminated and reports real command failures', async () => {
+  const gone = new FreeSwitchProvider({ esl: { async command() { throw new Error('NO_SUCH_CHANNEL'); } }, domain: 'dysco.local' });
+  assert.equal(await gone.hangup({ a_leg_uuid: '11111111-1111-4111-8111-111111111111', b_leg_uuid: null }), true);
+  const failed = new FreeSwitchProvider({ esl: { async command() { throw new Error('ESL timeout'); } }, domain: 'dysco.local' });
+  await assert.rejects(failed.hangup({ a_leg_uuid: '11111111-1111-4111-8111-111111111111', b_leg_uuid: null }), /No carrier leg acknowledged hangup/);
 });
 
 test('FreeSWITCH originate rejects channel-variable and SIP header injection', () => {

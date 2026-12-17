@@ -1,0 +1,10 @@
+.git
+.env
+.superpowers
+deploy
+docs
+freeswitch
+scripts
+supabase
+tests
+Dockerfile
