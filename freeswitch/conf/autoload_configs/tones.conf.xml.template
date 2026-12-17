@@ -1,0 +1,12 @@
+<configuration name="tones.conf" description="Tones">
+  <tones>
+    <tone name="us-ring">
+      <element freq1="440" freq2="480" ms="2000" repeat="0"/>
+      <element freq1="0" ms="4000"/>
+    </tone>
+    <tone name="ringback">
+      <element freq1="440" freq2="480" ms="2000" repeat="0"/>
+      <element freq1="0" ms="4000"/>
+    </tone>
+  </tones>
+</configuration>
