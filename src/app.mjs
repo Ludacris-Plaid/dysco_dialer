@@ -338,11 +338,21 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
           if (!sipupClient) throw httpError('SIPUP API key not configured', 409);
           await sipupClient.updateDeviceCallerId(device.provider_device_id, callerId, body.description || '');
         }
+        let tenantId = null;
+        if (body.tenantId !== undefined) {
+          if (body.tenantId === null || body.tenantId === '') tenantId = null;
+          else {
+            const tenant = (await repo.pool.query('select id from tenants where id=$1', [body.tenantId])).rows[0];
+            if (!tenant) throw httpError('Tenant not found', 404);
+            tenantId = tenant.id;
+          }
+        }
         const updated = await repo.updateDevice(device.id, {
           provisionedCallerId: body.callerId ? normalizeNumber(body.callerId) : null,
           description: body.description,
           maxConcurrent: body.maxConcurrent === undefined ? null : Number(body.maxConcurrent),
-          enabled: body.enabled === undefined ? null : Boolean(body.enabled)
+          enabled: body.enabled === undefined ? null : Boolean(body.enabled),
+          tenantId
         });
         return sendJson(res, 200, updated);
       }

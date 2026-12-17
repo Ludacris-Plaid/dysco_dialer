@@ -26,8 +26,9 @@ function configuredDevices(config, env = process.env) {
       provider: 'sipup', gateway_name: `sipup_${id}`, provider_device_id: providerDeviceId,
       description: env[`SIPUP_${id}_DESCRIPTION`] || `SIPUP line ${n}`,
       provisioned_caller_id: callerId,
-      max_concurrent: Number(env[`SIPUP_${id}_MAX_CONCURRENT`] || 1),
-      enabled: true, healthy: false, registered: false
+      max_concurrent: 1,
+      enabled: true, healthy: false, registered: false,
+      tenant_id: env[`SIPUP_${id}_TENANT_ID`] || null
     });
   }
   return devices;

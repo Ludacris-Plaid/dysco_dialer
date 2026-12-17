@@ -121,10 +121,10 @@ export function createRepository(pool, config) {
     return result.rows[0] || null;
   }
 
-  async function lineAvailability(client = pool) {
+  async function lineAvailability(tenantId, client = pool) {
     return (await client.query(
-      `select count(*)::int as total from carrier_devices where provider=$1 and enabled and healthy and registered`,
-      [deviceProvider]
+      `select count(*)::int as total from carrier_devices where provider=$1 and enabled and healthy and registered and tenant_id=$2`,
+      [deviceProvider, tenantId]
     )).rows[0].total;
   }
 
@@ -140,7 +140,7 @@ export function createRepository(pool, config) {
       rate_milli_per_min: rate.milli_per_min,
       max_seconds: maxSeconds(rate.milli_per_min, available, config.maxCallSeconds),
       available_milli: available,
-      available_lines: await lineAvailability(),
+      available_lines: await lineAvailability(user.tenant_id),
       unlimited: Boolean(user.unlimited_calls),
       currency: 'NXT'
     };
@@ -192,8 +192,10 @@ export function createRepository(pool, config) {
       if (hold > available) throw httpError('Insufficient credits', 402);
 
       const candidates = (await client.query(
-        `select * from carrier_devices where provider=$1 and enabled and healthy and registered order by gateway_name`,
-        [deviceProvider]
+        `select * from carrier_devices
+         where provider=$1 and enabled and healthy and registered and tenant_id=$2
+         order by gateway_name`,
+        [deviceProvider, user.tenant_id]
       )).rows;
       let device = null;
       for (const candidate of candidates) {
@@ -205,7 +207,10 @@ export function createRepository(pool, config) {
           `select count(*)::int n from gateway_leases
            where carrier_device_id=$1 and released_at is null and expires_at>now()`, [locked.id]
         )).rows[0].n;
-        if (activeLeases < locked.max_concurrent) { device = locked; break; }
+        // SIPUP presents one device-level caller-id field, so a device can only carry
+        // one spoofed-caller call at a time without cross-call CID bleed.
+        const capacity = locked.provider === 'sipup' ? 1 : locked.max_concurrent;
+        if (activeLeases < capacity) { device = locked; break; }
       }
       if (!device) throw httpError('No carrier line available for this caller ID pool', 409);
 
@@ -495,14 +500,15 @@ export function createRepository(pool, config) {
     for (const d of devices) {
       await pool.query(
         `insert into carrier_devices(provider,gateway_name,provider_device_id,description,provisioned_caller_id,
-           max_concurrent,enabled,healthy,registered,last_health_at)
-         values($1,$2,$3,$4,$5,$6,$7,$8,$9,now())
+           max_concurrent,enabled,healthy,registered,last_health_at,tenant_id)
+         values($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10)
          on conflict(gateway_name) do update set provider=excluded.provider,provider_device_id=excluded.provider_device_id,
            description=excluded.description,provisioned_caller_id=excluded.provisioned_caller_id,
-           max_concurrent=excluded.max_concurrent,enabled=excluded.enabled,updated_at=now()`,
+           max_concurrent=excluded.max_concurrent,enabled=excluded.enabled,updated_at=now(),
+           tenant_id=coalesce(excluded.tenant_id,carrier_devices.tenant_id)`,
         [d.provider, d.gateway_name, d.provider_device_id, d.description || '', d.provisioned_caller_id || null,
           d.max_concurrent || 1, d.enabled !== false, d.healthy !== undefined ? d.healthy : d.provider === 'mock',
-          d.registered !== undefined ? d.registered : d.provider === 'mock']
+          d.registered !== undefined ? d.registered : d.provider === 'mock', d.tenant_id || null]
       );
     }
   }
@@ -563,11 +569,14 @@ export function createRepository(pool, config) {
   async function updateDevice(deviceId, fields) {
     const current = (await pool.query('select * from carrier_devices where id=$1', [deviceId])).rows[0];
     if (!current) throw httpError('Carrier line not found', 404);
+    const tenantProvided = Object.prototype.hasOwnProperty.call(fields, 'tenantId') && fields.tenantId !== undefined;
     return (await pool.query(
       `update carrier_devices set provisioned_caller_id=coalesce($2,provisioned_caller_id),
          description=coalesce($3,description),max_concurrent=coalesce($4,max_concurrent),
-         enabled=coalesce($5,enabled),updated_at=now() where id=$1 returning *`,
-      [deviceId, fields.provisionedCallerId || null, fields.description ?? null, fields.maxConcurrent ?? null, fields.enabled ?? null]
+         enabled=coalesce($5,enabled),tenant_id=case when $7 then $6 else tenant_id end,updated_at=now()
+       where id=$1 returning *`,
+      [deviceId, fields.provisionedCallerId || null, fields.description ?? null, fields.maxConcurrent ?? null,
+        fields.enabled ?? null, fields.tenantId || null, tenantProvided]
     )).rows[0];
   }
 

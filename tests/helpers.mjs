@@ -29,12 +29,24 @@ export function testConfig(overrides = {}) {
   });
 }
 
-export async function seedMockDevices(repo, count = 4) {
+export async function seedMockDevices(repo, count = 4, tenantId = null) {
   await repo.syncDevices(Array.from({ length: count }, (_, index) => ({
     provider: 'mock', gateway_name: `mock_0${index + 1}`, provider_device_id: `mock-${index + 1}`,
     description: `Virtual line ${index + 1}`, provisioned_caller_id: null,
-    max_concurrent: 1, enabled: true, healthy: true, registered: true
+    max_concurrent: 1, enabled: true, healthy: true, registered: true,
+    ...(tenantId ? { tenant_id: tenantId } : {})
   })));
+}
+
+export async function assignTenantDevices(repo, tenantId, gatewayNames = null) {
+  if (gatewayNames) {
+    await repo.pool.query(
+      'update carrier_devices set tenant_id=$1 where gateway_name = any($2::text[])',
+      [tenantId, gatewayNames]
+    );
+  } else {
+    await repo.pool.query('update carrier_devices set tenant_id=$1', [tenantId]);
+  }
 }
 
 export async function fund(repo, user, amount) {
@@ -48,7 +60,12 @@ export async function setupTestApp({ configOverrides = {}, paymentProvider = new
   const pool = await freshDb();
   const config = testConfig(configOverrides);
   const repo = createRepository(pool, config);
-  if (seedDevices) await seedMockDevices(repo);
+  if (seedDevices) {
+    await seedMockDevices(repo);
+    // The dev/owner tenant owns the seeded demo lines in test apps.
+    const owner = await repo.bootstrapUser({ id: config.devTelegramId || '900000001', name: config.devName || 'Test Operator' });
+    await repo.pool.query('update carrier_devices set tenant_id=$1 where tenant_id is null', [owner.tenant_id]);
+  }
   const provider = new MockProvider();
   const worker = new CallWorker({ repo, provider, config, logger: { error() {} } });
   const app = createApp({ config, repo, provider, paymentProvider, logger: { error() {} } });
