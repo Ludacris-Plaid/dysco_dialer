@@ -36,10 +36,11 @@ export function buildOriginateCommand({ gateway, destination, callerId, callerNa
     `effective_caller_id_name=${name}`,
     `sip_h_P-Asserted-Identity=${asserted}`,
     `sip_h_Remote-Party-ID=<sip:${callerId}@${sipupRealm};party=calling>`,
+    'include_external_ip=true',
     'ignore_early_media=true',
     'call_timeout=30',
     'originate_timeout=30',
-    `media_timeout=${maxSeconds + 20}`,
+    `media_timeout=${(maxSeconds + 20) * 1000}`,
     'media_heartbeat=10',
     'hangup_after_bridge=true',
     'continue_on_fail=false',
@@ -135,6 +136,7 @@ export class FreeSwitchProvider {
             <variable name="user_context" value="default"/>
             <variable name="effective_caller_id_number" value="${safeUser}"/>
             <variable name="effective_caller_id_name" value="${display}"/>
+            <variable name="include_external_ip" value="true"/>
             <variable name="callgroup" value="dysco_webrtc"/>
           </variables>
         </user>

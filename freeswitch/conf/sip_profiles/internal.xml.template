@@ -23,8 +23,7 @@
       <param name="outbound-codec-prefs" value="PCMU,PCMA,OPUS"/>
       <param name="inbound-codec-negotiation" value="generous"/>
       <param name="dtmf-type" value="rfc2833"/>
-      <param name="media-timeout" value="60"/>
-      <param name="rtp-timeout-sec" value="300"/>
+      <param name="media-timeout" value="60000"/>
       <param name="rtp-hold-timeout-sec" value="1800"/>
       <param name="watchdog-enabled" value="true"/>
       <param name="watchdog-seconds" value="20"/>
