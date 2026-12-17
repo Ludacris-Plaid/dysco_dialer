@@ -54,6 +54,31 @@ test('any caller ID is accepted, idempotency is exact, and settlement is once', 
     assert.equal(Number((await pool.query('select sum(amount_milli) n from ledger_postings')).rows[0].n), 0);
     await assert.rejects(pool.query("update ledger_entries set kind='refund'"));
     await assert.rejects(pool.query('delete from audit_logs'));
+
+    const shortId = await repo.reserveCall(user, { callerId: '+12345', destination: '+12125550148', idempotencyKey: uuid() });
+    assert.equal(shortId.caller_id, '+12345');
+    await repo.settleCall(shortId.id, 0, 'short caller ID');
+    const local = await repo.reserveCall(user, { callerId: '020 7123 4567', destination: '+12125550148', idempotencyKey: uuid() });
+    assert.equal(local.caller_id, '02071234567');
+    await repo.settleCall(local.id, 0, 'local caller ID');
+  } finally { await pool.end(); }
+});
+
+test('a late carrier leg update cannot resurrect a cancelled call', async () => {
+  const { pool, repo } = await setup();
+  try {
+    const user = await repo.bootstrapUser({ id: '1501', name: 'Race' });
+    await fund(repo, user, 500000);
+    const call = await repo.reserveCall(user, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
+    const settled = await repo.settleCall(call.id, 0, 'Cancelled before origination');
+    assert.equal(settled.state, 'ended');
+    assert.ok(settled.ended_at);
+    const afterLate = await repo.setLeg(call.id, { aLegUuid: uuid(), state: 'connecting' });
+    assert.equal(afterLate.state, 'ended');
+    assert.ok(afterLate.a_leg_uuid);
+    assert.ok(afterLate.ended_at);
+    const next = await repo.reserveCall(user, { callerId: '+17805550101', destination: '+12125550148', idempotencyKey: uuid() });
+    assert.equal(next.state, 'queued');
   } finally { await pool.end(); }
 });
 
@@ -79,6 +104,19 @@ test('gateway capacity is atomic across concurrent callers and supports differen
     const other = await repo.reserveCall(a, { callerId: '+99912345678', destination: '+12125550148', idempotencyKey: uuid() });
     assert.equal(other.gateway_name, 'mock_01');
     assert.equal(other.caller_id, '+99912345678');
+    await repo.settleCall(other.id, 0, 'test cleanup');
+
+    await pool.query("update carrier_devices set max_concurrent=2 where gateway_name='mock_01'");
+    const c = await repo.bootstrapUser({ id: '2003', name: 'C' });
+    const d = await repo.bootstrapUser({ id: '2004', name: 'D' });
+    await fund(repo, c, 500000); await fund(repo, d, 500000);
+    const both = await Promise.all([
+      repo.reserveCall(c, { callerId: '+11111111111', destination: '+12125550148', idempotencyKey: uuid() }),
+      repo.reserveCall(d, { callerId: '+22222222222', destination: '+12125550148', idempotencyKey: uuid() })
+    ]);
+    assert.equal(both.length, 2);
+    assert.notEqual(both[0].id, both[1].id);
+    assert.equal((await pool.query("select count(*)::int n from gateway_leases where released_at is null and expires_at>now() and carrier_device_id=(select id from carrier_devices where gateway_name='mock_01')")).rows[0].n, 2);
   } finally { await pool.end(); }
 });
 
@@ -97,6 +135,19 @@ test('calls are user scoped and review keeps the hold until resolved', async () 
     const resolved = await repo.resolveReview(call.id, call.max_seconds);
     assert.equal(resolved.state, 'ended');
     assert.equal((await pool.query('select reserved_milli from wallets where tenant_id=$1', [a.tenant_id])).rows[0].reserved_milli, 0);
+    await assert.rejects(repo.resolveReview(call.id, 10), error => error.status === 409);
+
+    const poor = await repo.bootstrapUser({ id: '3003', name: 'Poor' });
+    await fund(repo, poor, 200);
+    const small = await repo.reserveCall(poor, { callerId: '+17805550102', destination: '+12125550148', idempotencyKey: uuid() });
+    assert.equal(small.max_seconds, 1);
+    await repo.settleCall(small.id, 5, 'over cap');
+    const capped = await repo.resolveReview(small.id, 5);
+    assert.equal(capped.state, 'ended');
+    assert.equal(capped.charge_milli, 200);
+    const poorWallet = (await pool.query('select * from wallets where tenant_id=$1', [poor.tenant_id])).rows[0];
+    assert.equal(poorWallet.balance_milli, 0);
+    assert.equal(poorWallet.reserved_milli, 0);
   } finally { await pool.end(); }
 });
 
@@ -114,6 +165,14 @@ test('payment orders credit exactly once and ledger rejects malformed journals',
     const balance = (await pool.query('select balance_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0].balance_milli;
     assert.equal(balance, 500000);
     assert.equal((await pool.query('select count(*)::int n from ledger_entries where reference=$1', [`payment:${order.id}`])).rows[0].n, 1);
+
+    const orphan = await repo.createOrder(user, 'plus', 'ltc');
+    const orphanPayment = await provider.createPayment({ amountUsd: orphan.usd_cents / 100, coin: 'ltc', orderId: orphan.id });
+    await repo.failOrder(orphan.id, 'simulated attach failure', orphanPayment);
+    const saved = await repo.getOrderById(orphan.id);
+    assert.equal(saved.provider_id, orphanPayment.providerId);
+    assert.equal(saved.address, orphanPayment.address);
+    assert.equal(saved.status, 'waiting');
 
     const tenant = user.tenant_id;
     await assert.rejects(withTransaction(pool, async client => {

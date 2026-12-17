@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   COINS, COIN_META, centsToDecimal, compareDecimal, normalizeNumber, safeEqual, telegramIdentity,
@@ -156,7 +156,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (path.startsWith('/hooks/') === false && path !== '/freeswitch/xml' && !path.startsWith('/api/')) {
       const relative = path === '/' ? 'index.html' : decodeURIComponent(path.slice(1));
       const file = resolve(publicDir, relative);
-      if (!file.startsWith(publicDir) || !existsSync(file) || !statSync(file).isFile()) throw httpError('Not found', 404);
+      if (!file.startsWith(publicDir + sep) || !existsSync(file) || !statSync(file).isFile()) throw httpError('Not found', 404);
       return sendText(res, 200, readFileSync(file), MIME[extname(file)] || 'application/octet-stream');
     }
 
@@ -192,7 +192,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
           !safeEqual(credentials[0], config.freeswitch.xmlUsername) ||
           !safeEqual(credentials[1], config.freeswitch.xmlPassword)) throw httpError('Forbidden', 403);
       const body = await readBody(req, 262144);
-      const params = xmlParams(String(body));
+      const params = body && typeof body === 'object' ? body : xmlParams(String(body));
       const section = params.section || '';
       if (section === 'directory') {
         const username = params.user || params.username || '';
@@ -277,15 +277,16 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const body = await readBody(req);
       if (!COINS.includes(body.coin)) throw httpError('Unsupported coin', 400);
       const order = await repo.createOrder(user, body.packageId, body.coin);
+      let payment = null;
       try {
-        const payment = await paymentProvider.createPayment({
+        payment = await paymentProvider.createPayment({
           amountUsd: order.usd_cents / 100, coin: order.coin, orderId: order.id,
           ipnUrl: config.nowpayments.ipnUrl, description: `Dysco Dialer ${order.package_id} calling credits`
         });
         if (!payment.providerId || !payment.address || !payment.payAmount) throw httpError('Payment provider returned incomplete instructions', 502);
         return sendJson(res, 201, publicOrder(await repo.attachOrderProvider(order.id, payment)));
       } catch (error) {
-        await repo.failOrder(order.id, error.message);
+        await repo.failOrder(order.id, error.message, payment);
         throw httpError(error.message, error.status || 502);
       }
     }
@@ -344,7 +345,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (path === '/api/admin/carrier/health' && method === 'POST') {
         const devices = await repo.listDevices();
         for (const device of devices) {
-          if (device.provider === 'sipup' && provider.gatewayRegistered) {
+          if (device.provider === 'sipup' && device.enabled && provider.gatewayRegistered) {
             const registered = await provider.gatewayRegistered(device.gateway_name);
             await repo.setDeviceHealth(device.gateway_name, { healthy: registered, registered });
           }

@@ -72,7 +72,10 @@ async function main() {
     intervals.push(timer);
   };
   every(config.paymentReconcileMs, async () => {
-    for (const order of await repo.pendingOrders()) await app.syncOrderById(order.id);
+    for (const order of await repo.pendingOrders()) {
+      try { await app.syncOrderById(order.id); }
+      catch (error) { console.error('payment reconcile', order.id, error.message); }
+    }
   });
   every(60000, () => pool.query("delete from auth_replay where created_at < now()-interval '15 minutes'"));
   every(15000, async () => {

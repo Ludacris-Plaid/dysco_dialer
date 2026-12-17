@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SipupClient } from '../src/carriers/sipup-client.mjs';
 import { NowPaymentsClient, MockPaymentsClient } from '../src/carriers/nowpayments.mjs';
-import { buildOriginateCommand } from '../src/voice/freeswitch.mjs';
+import { buildOriginateCommand, FreeSwitchProvider } from '../src/voice/freeswitch.mjs';
 
 test('SIPUP client authenticates and reads documented resources', async () => {
   const seen = [];
@@ -94,8 +94,13 @@ test('FreeSWITCH originate sets requested caller ID on outbound SIP headers', ()
   assert.match(command, /sip_from_user=442071838750/);
   assert.match(command, /sip_h_P-Asserted-Identity=<sip:\+442071838750@/);
   assert.match(command, /sip_h_Remote-Party-ID=<sip:\+442071838750@/);
-  assert.match(command, /export_vars=/);
+  assert.match(command, /export_vars='dysco_call_id,origination_caller_id_number,/);
   assert.match(command, /user\/u1234567890abcdef1234@dysco\.local &bridge\(sofia\/gateway\/sipup_01\/\+12125550148\)$/);
+});
+
+test('FreeSWITCH hangup reports failure when no leg acknowledges termination', async () => {
+  const provider = new FreeSwitchProvider({ esl: { async command() { throw new Error('NO_SUCH_CHANNEL'); } }, domain: 'dysco.local' });
+  await assert.rejects(provider.hangup({ a_leg_uuid: '11111111-1111-4111-8111-111111111111', b_leg_uuid: null }), /No carrier leg acknowledged hangup/);
 });
 
 test('FreeSWITCH originate rejects channel-variable and SIP header injection', () => {

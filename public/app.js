@@ -260,25 +260,31 @@ async function ensureRegistered() {
         onInvite: invite => receiveInvite(invite, sip)
       }
     });
-    await ua.start();
-    const registerer = new sip.Registerer(ua);
-    registerer.stateChange.addListener(state => {
-      if (state === sip.RegistererState.Registered) media.registered = true;
-      if (state === sip.RegistererState.Unregistered || state === sip.RegistererState.Terminated) media.registered = false;
-    });
-    await new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => { if (!settled) { settled = true; reject(Error('SIP registration timed out')); } }, 12000);
-      const listener = state => {
-        if (settled) return;
-        if (state === sip.RegistererState.Registered) { settled = true; clearTimeout(timer); resolve(); }
-        if (state === sip.RegistererState.Terminated) { settled = true; clearTimeout(timer); reject(Error('SIP registration rejected')); }
-      };
-      registerer.stateChange.addListener(listener);
-      registerer.register().catch(error => { if (!settled) { settled = true; clearTimeout(timer); reject(error); } });
-    });
-    media.ua = ua; media.registerer = registerer; media.registered = true;
-    return true;
+    try {
+      await ua.start();
+      const registerer = new sip.Registerer(ua);
+      registerer.stateChange.addListener(state => {
+        if (state === sip.RegistererState.Registered) media.registered = true;
+        if (state === sip.RegistererState.Unregistered || state === sip.RegistererState.Terminated) media.registered = false;
+      });
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => { if (!settled) { settled = true; reject(Error('SIP registration timed out')); } }, 12000);
+        const listener = state => {
+          if (settled) return;
+          if (state === sip.RegistererState.Registered) { settled = true; clearTimeout(timer); resolve(); }
+          if (state === sip.RegistererState.Terminated) { settled = true; clearTimeout(timer); reject(Error('SIP registration rejected')); }
+        };
+        registerer.stateChange.addListener(listener);
+        registerer.register().catch(error => { if (!settled) { settled = true; clearTimeout(timer); reject(error); } });
+      });
+      media.ua = ua; media.registerer = registerer; media.registered = true;
+      return true;
+    } catch (error) {
+      media.registered = false;
+      try { await ua.stop(); } catch {}
+      throw error;
+    }
   })().finally(() => { media.registerPromise = null; });
   return media.registerPromise;
 }
@@ -376,8 +382,8 @@ function renderCall() {
           <div class="chips" id="fx-presets">
             ${[['Clean', 0, 1], ['Deep', -3.5, 1], ['Warm', -1.5, 1.05], ['Bright', 3, 1], ['Chipmunk', 6, 1], ['Giant', -6, 1]].map(([label, pitch, gain]) => `<button class="chip" data-fx-label="${label}" data-pitch="${pitch}" data-gain="${gain}">${label}</button>`).join('')}
           </div>
-          <div class="row"><span class="small">Pitch <span id="pitch-val">0.0</span> st</span><input id="pitch" type="range" min="-7" max="7" step="0.5" value="${fxSettings.semitones}" style="max-width:190px"></div>
-          <div class="row"><span class="small">Output gain <span id="gain-val">1.00</span>×</span><input id="gain" type="range" min="0.4" max="2" step="0.05" value="${fxSettings.gain}" style="max-width:190px"></div>
+          <div class="row"><span class="small">Pitch <span id="pitch-val">${fxSettings.semitones.toFixed(1)}</span> st</span><input id="pitch" type="range" min="-7" max="7" step="0.5" value="${fxSettings.semitones}" style="max-width:190px"></div>
+          <div class="row"><span class="small">Output gain <span id="gain-val">${fxSettings.gain.toFixed(2)}</span>×</span><input id="gain" type="range" min="0.4" max="2" step="0.05" value="${fxSettings.gain}" style="max-width:190px"></div>
           <div class="small">Live browser-side pitch shifting. Clean audio is restored automatically if processing cannot start.</div>
         </div>
         <div id="audio-info" class="fx-panel" hidden></div>
@@ -553,7 +559,11 @@ async function applyFxSettings() {
 function cleanupFx() {
   const fx = media.fx; media.fx = null;
   if (!fx) return;
-  try { fx.source.disconnect(); fx.node.disconnect(); fx.destination?.disconnect?.(); fx.ctx.close(); } catch {}
+  try {
+    fx.sender?.replaceTrack(fx.originalTrack).catch(() => {});
+    fx.source.disconnect(); fx.node.disconnect(); fx.destination?.disconnect?.();
+    fx.processedTrack?.stop(); fx.ctx.close();
+  } catch {}
 }
 
 async function endCall() {
@@ -708,7 +718,7 @@ async function syncOrder(orderId, manual = false) {
     const order = await api(`/orders/${orderId}/sync`, {});
     activeOrder = order;
     if (order.credited_at) {
-      clearInterval(orderPoll); orderPoll = null;
+      clearInterval(orderPoll); orderPoll = null; activeOrder = null;
       await refreshMe(); toast(`Payment credited: +${fmt(order.milli_tokens)} NXT`);
       await renderWallet(); return order;
     }

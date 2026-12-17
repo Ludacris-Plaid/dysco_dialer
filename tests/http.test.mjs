@@ -104,6 +104,32 @@ function fakePayment(orderId, overrides = {}) {
   };
 }
 
+test('FreeSWITCH XML-CURL accepts form-encoded directory requests and checks password', async () => {
+  const ctx = await setupTestApp({ configOverrides: { FREESWITCH_XML_PASSWORD: 'xml-pass' } });
+  try {
+    const user = await ctx.repo.bootstrapUser({ id: '9001', name: 'SIP User' });
+    await ctx.pool.query(
+      `insert into sip_credentials(username,password,user_id,expires_at) values('u_xml_test','sip-password',$1,now()+interval '1 hour')`, [user.id]
+    );
+    const auth = `Basic ${Buffer.from('dysco-xml:xml-pass').toString('base64')}`;
+    const okResponse = await fetch(`${ctx.base}/freeswitch/xml`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: auth },
+      body: new URLSearchParams({ section: 'directory', user: 'u_xml_test', pass: 'sip-password', domain: 'dysco.local', action: 'sip_auth' })
+    });
+    assert.equal(okResponse.status, 200);
+    const xml = await okResponse.text();
+    assert.match(xml, /<user id="u_xml_test">/);
+    assert.match(xml, /value="sip-password"/);
+    const wrong = await fetch(`${ctx.base}/freeswitch/xml`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: auth },
+      body: new URLSearchParams({ section: 'directory', user: 'u_xml_test', pass: 'wrong', action: 'sip_auth' })
+    });
+    assert.match(await wrong.text(), /not found/);
+  } finally { await ctx.close(); }
+});
+
 test('payment sync rejects wrong asset and underpayment, credits once, and verifies IPN signatures', async () => {
   let current = null;
   const paymentProvider = {

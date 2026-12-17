@@ -178,7 +178,7 @@ export function createRepository(pool, config) {
       let device = null;
       for (const candidate of candidates) {
         const locked = (await client.query(
-          'select * from carrier_devices where id=$1 for update skip locked', [candidate.id]
+          'select * from carrier_devices where id=$1 for update', [candidate.id]
         )).rows[0];
         if (!locked) continue;
         const activeLeases = (await client.query(
@@ -253,9 +253,12 @@ export function createRepository(pool, config) {
       )).rows[0];
     }
     const wallet = (await client.query('select * from wallets where tenant_id=$1 for update', [call.tenant_id])).rows[0];
-    const charge = bill(call.rate_milli_per_min, seconds);
     const freeAfterRelease = wallet.balance_milli - (wallet.reserved_milli - call.hold_milli);
-    if (charge > freeAfterRelease) throw httpError('Insufficient balance to settle call', 409);
+    let charge = bill(call.rate_milli_per_min, seconds);
+    if (charge > freeAfterRelease) {
+      if (!allowExceed) throw httpError('Insufficient balance to settle call', 409);
+      charge = Math.max(0, freeAfterRelease);
+    }
     await client.query(
       'update wallets set reserved_milli=reserved_milli-$1,balance_milli=balance_milli-$2,updated_at=now() where tenant_id=$3',
       [call.hold_milli, charge, call.tenant_id]
@@ -286,6 +289,9 @@ export function createRepository(pool, config) {
   }
 
   async function resolveReview(callId, seconds) {
+    const call = await getCallById(callId);
+    if (!call) throw httpError('Call not found', 404);
+    if (call.state !== 'review') throw httpError('Call is not under review', 409);
     return settleCall(callId, seconds, 'Operator reconciliation', { allowExceed: true });
   }
 
@@ -348,7 +354,18 @@ export function createRepository(pool, config) {
     });
   }
 
-  async function failOrder(orderId, message) {
+  async function failOrder(orderId, message, payment = null) {
+    if (payment?.providerId) {
+      await pool.query(
+        `update orders set status=$2,provider_id=coalesce(provider_id,$3),address=coalesce(address,$4),
+           pay_amount=coalesce(pay_amount,$5),price_amount=coalesce(price_amount,$6),price_currency=coalesce(price_currency,$7),
+           payment_uri=coalesce(payment_uri,$8),network=coalesce(network,$9),error=$10,updated_at=now()
+         where id=$1 and credited_at is null`,
+        [orderId, payment.status || 'waiting', payment.providerId, payment.address, payment.payAmount,
+          payment.priceAmount, payment.priceCurrency, payment.paymentUri, payment.network, String(message).slice(0, 500)]
+      );
+      return;
+    }
     await pool.query(`update orders set status='failed',error=$2,updated_at=now() where id=$1 and credited_at is null`, [orderId, String(message).slice(0, 500)]);
   }
 
@@ -639,7 +656,8 @@ export function createRepository(pool, config) {
   async function setLeg(callId, { aLegUuid, bLegUuid, voiceUsername, state }) {
     return (await pool.query(
       `update calls set a_leg_uuid=coalesce($2,a_leg_uuid),b_leg_uuid=coalesce($3,b_leg_uuid),
-         voice_username=coalesce($4,voice_username),state=coalesce($5,state),updated_at=now()
+         voice_username=coalesce($4,voice_username),
+         state=case when ended_at is null then coalesce($5,state) else state end,updated_at=now()
        where id=$1 returning *`,
       [callId, aLegUuid || null, bLegUuid || null, voiceUsername || null, state || null]
     )).rows[0];

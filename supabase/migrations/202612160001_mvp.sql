@@ -133,7 +133,7 @@ create table if not exists public.calls (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null,
   user_id uuid not null,
-  caller_id text not null check (caller_id ~ '^\+[1-9][0-9]{6,14}$'),
+  caller_id text not null check (caller_id ~ '^\+?[0-9]{3,32}$'),
   destination text not null check (destination ~ '^\+[1-9][0-9]{6,14}$'),
   label text not null,
   rate_milli_per_min bigint not null check (rate_milli_per_min > 0),

@@ -50,12 +50,17 @@ export class CallWorker {
     if (!claimed) return;
     try {
       const result = await this.provider.originate({ ...claimed.call, caller_name: claimed.call.caller_name || '' });
-      await this.repo.setLeg(call.id, {
+      const updated = await this.repo.setLeg(call.id, {
         aLegUuid: result.aLegUuid,
         voiceUsername: claimed.call.voice_username,
         state: this.config.callProvider === 'mock' ? 'ringing' : 'connecting'
       });
       await this.repo.markJobDone(call.id);
+      if (updated?.ended_at) {
+        // The user cancelled while the carrier leg was being created.
+        try { await this.provider.hangup(updated); } catch (error) { this.logger.error?.('late hangup failed', call.id, error.message); }
+        return;
+      }
       if (this.config.callProvider === 'mock') await this.repo.markRinging(call.id);
       else await this.repo.extendLease(call.id, claimed.call.max_seconds + 120);
     } catch (error) {

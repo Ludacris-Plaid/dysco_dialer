@@ -1,11 +1,16 @@
 npm run check
 - syntax checks passed
 - SIP.js + qrcode browser bundle built
-- 22 tests passed, 0 failed
+- 25 tests passed, 0 failed
 
 Coverage:
 - Telegram Mini App HMAC, freshness, session signing, replay table
-- arbitrary caller-ID normalization and SIP injection rejection
+- arbitrary caller-ID normalization, database constraint, and SIP injection rejection
+- late carrier-leg update cannot resurrect a cancelled call
+- two calls share one device when max_concurrent is two
+- over-cap review resolution caps the charge at available wallet funds
+- FreeSWITCH XML-CURL form directory request and SIP password check
+- carrier hangup reports failure when no leg acknowledges termination
 - exact NOWPayments decimal comparisons and canonical IPN signature
 - SIPUP number/name and SRTP payloads, Retry-After handling
 - FreeSWITCH originate CLI headers and command construction

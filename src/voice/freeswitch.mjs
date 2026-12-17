@@ -29,7 +29,7 @@ export function buildOriginateCommand({ gateway, destination, callerId, callerNa
   const vars = [
     `origination_uuid=${aUuid}`,
     `dysco_call_id=${callId}`,
-    `export_vars=${exported}`,
+    `export_vars='${exported}'`,
     `origination_caller_id_number=${callerId}`,
     `origination_caller_id_name=${name}`,
     `effective_caller_id_number=${callerId}`,
@@ -60,7 +60,6 @@ export class FreeSwitchProvider {
 
   async originate(call) {
     const aUuid = uuid();
-    await this.esl.command(`uuid_setvar ${aUuid} dysco_call_id ${call.id}`).catch(() => null);
     const command = buildOriginateCommand({
       gateway: call.gateway_name,
       destination: call.destination,
@@ -100,8 +99,8 @@ export class FreeSwitchProvider {
         }
       }
     }
-    if (!confirmed) return true;
-    return confirmed;
+    if (!confirmed) throw new Error('No carrier leg acknowledged hangup');
+    return true;
   }
 
   async gatewayRegistered(gateway) {
@@ -166,4 +165,10 @@ export class MockProvider {
   async cancelCap() {}
   async hangup() { return true; }
   async gatewayRegistered() { return true; }
+  directoryXml({ username, password, name }) {
+    return `<?xml version="1.0" encoding="UTF-8"?><document type="freeswitch/xml"><section name="directory"><domain name="mock"><users><user id="${xmlEscape(username)}"><params><param name="password" value="${xmlEscape(password)}"/></params><variables><variable name="effective_caller_id_name" value="${xmlEscape(name || username)}"/></variables></user></users></domain></section></document>`;
+  }
+  emptyDialplanXml() {
+    return '<?xml version="1.0" encoding="UTF-8"?><document type="freeswitch/xml"><section name="dialplan"><context name="default"></context></section></document>';
+  }
 }
