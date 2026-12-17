@@ -1,0 +1,22 @@
+# Deployment and operational checklist
+
+## Local only
+`cp .env.example .env && npm start`. No provider credentials needed. Loopback only. Remove demo database only if you wish to reset local credits. Do not tunnel demo mode. Keep `DEMO_ADMIN=false` for customer permission testing. `npm run check` runs local tests.
+
+## Provider preparation (not yet tested)
+1. Confirm payment classification and commercial approval before choosing deployment. Keep Telegram and independent web distinct. BotFather configure Telegram Mini App URL HTTPS, bot token and owner numeric ID. Configure independent website domain for signed Telegram Login Widget, or implement approved independent auth. Never publish crypto checkout or its links in the Mini App/bot. Obtain required regulatory advice.
+2. `npm install`; pin/lock dependencies; `npm run build:voice`; test browser bundle. Node SQLite is experimental; the current runtime is SQLite and must be migrated to Supabase/Postgres before production scaling. Set `MODE=live`, `PUBLIC_ORIGIN` exact HTTPS origin, `SESSION_SECRET` high entropy, `DB_PATH` new live DB (never demo), owner ID, bot token/username. Reverse proxy on TLS; bind local only or container-private. Configure trusted proxy/rate limiter and CSP. No secrets in frontend.
+3. NOWPayments: create provider-approved account, settlement wallet, API key, IPN secret; use sandbox first with separate credentials/base URL. Enable web crypto only on independent approved origin; set `WEB_CRYPTO_ENABLED=true`. Configure callback `https://<web-origin>/hooks/nowpayments`. Test legitimate and forged callbacks, idempotency, amounts and currency. USD packages and rates are illustrative. Add exact decimal arithmetic and reconciliation before real money.
+4. SIPUP: configure the four SIP credentials and provider device IDs only in the server secret manager. Confirm `sip.sipup.org`, transport, port, outbound proxy, codec support, source-IP rules and caller-ID behavior against the actual device/account settings. The app includes a SIPUP API client and FreeSWITCH ESL utility, but the complete browser WebRTC-to-FreeSWITCH call path is not wired. Do not enable production SIP calls based on the presence of these modules. The legacy live voice handler remains Twilio-specific; do not enable it as a substitute for the planned SIPUP path.
+5. Supabase: apply `supabase/migrations/202612150001_dysco_core.sql` to a staging project, test RLS and RPCs, then migrate the Node repositories and all wallet/call transactions to Postgres. The current runtime still uses SQLite. Keep `SUPABASE_SERVICE_ROLE_KEY` server-side.
+6. Do not enable broad destination rates; add exact permitted destinations and fraud controls first. Live admin mutations and production activation require step-up, reconciliation, provider tests and an explicit operator release.
+5. The starter has no deployment automation for multiple processes; move to PostgreSQL, central queue and shared secret/session store. Keep different surfaces on separate origins with tightly scoped sessions. Confirm shared account/credit arrangements are allowed by platform policy. Standalone web may be launched independently if not permitted on Telegram.
+
+## Required before commercial launch
+Provider sandbox evidence and real device matrix, security review, precise crypto arithmetic, complete reconciliation, provider-side hard caps, emergency stop, fraud controls, privacy/telecom/legal approval, taxes, owner step-up, backups and restore, load tests, alerts, secure logs and incident procedures. Obtain consent before any recording/transcription. Do not offer emergency calling or native background calling without actual capability and compliance. Perform charge/rate margin review including both call legs. Run controlled canary and rollback.
+
+## Incident response
+- Payment stuck: preserve order/provider IDs, query provider, review exact amounts/coin/fiat, never credit manually without verified evidence and correcting journal.
+- Call stuck: check signed callbacks and provider CDR; terminate provider call if still active; hold until verified settlement; do not release on UI disconnect alone.
+- Fraud spike: disable outbound calls at provider and backend, restrict destination permissions, rotate credentials, preserve audit, reconcile balances and notify appropriate parties.
+- Backup: use database-native backup and tested restore; do not simply copy SQLite WAL file while writing. Export encrypted backups with access controls and retention. Never restore demo into live.

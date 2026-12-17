@@ -1,0 +1,12 @@
+<include>
+  <gateway name="sipup_04">
+    <param name="realm" value="sip.sipup.org"/>
+    <param name="proxy" value="sip.sipup.org"/>
+    <param name="register-proxy" value="sip.sipup.org"/>
+    <param name="username" value="$${SIPUP_04_USERNAME}"/>
+    <param name="password" value="$${SIPUP_04_PASSWORD}"/>
+    <param name="register" value="true"/>
+    <param name="caller-id-in-from" value="true"/>
+    <param name="ping" value="25"/>
+  </gateway>
+</include>
