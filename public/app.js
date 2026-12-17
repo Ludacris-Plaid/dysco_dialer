@@ -20,8 +20,26 @@ let fxSettings = { semitones: 0, gain: 1 };
 
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
-  fx: null, fxLoading: null, audioContext: null
+  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null
 };
+
+function ensureMic() {
+  if (media.micStream && media.micStream.getAudioTracks().some(track => track.readyState === 'live')) {
+    return Promise.resolve(media.micStream);
+  }
+  if (media.micPromise) return media.micPromise;
+  media.micPromise = navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+    media.micStream = stream;
+    return stream;
+  }).finally(() => { media.micPromise = null; });
+  return media.micPromise;
+}
+
+async function persistentMediaStreamFactory() {
+  const base = await ensureMic();
+  // Each SIP session gets clones so SIP.js stopping its own tracks never kills the mic permission.
+  return new MediaStream(base.getAudioTracks().map(track => track.clone()));
+}
 
 function haptic(type = 'light') {
   try { tg?.HapticFeedback?.impactOccurred(type); } catch {}
@@ -256,6 +274,7 @@ async function ensureRegistered() {
       authorizationPassword: credentials.password,
       displayName: me?.user?.name || 'Dysco caller',
       transportOptions: { server: credentials.wss_url },
+      sessionDescriptionHandlerFactory: sip.Web.defaultSessionDescriptionHandlerFactory(persistentMediaStreamFactory),
       sessionDescriptionHandlerFactoryOptions: {
         peerConnectionConfiguration: { iceServers: credentials.ice_servers || [] }
       },
@@ -344,6 +363,8 @@ async function stopMedia() {
   await closeMediaSession();
   try { await media.registerer?.unregister(); } catch {}
   try { await media.ua?.stop(); } catch {}
+  try { media.micStream?.getTracks().forEach(track => track.stop()); } catch {}
+  media.micStream = null;
   media.ua = null; media.registerer = null; media.registered = false;
 }
 
