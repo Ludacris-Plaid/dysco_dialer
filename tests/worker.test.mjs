@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshDb, testConfig, seedMockDevices, fund, assignTenantDevices } from './helpers.mjs';
+import { freshDb, testConfig, seedMockDevices, fund } from './helpers.mjs';
 import { createRepository } from '../src/repository.mjs';
 import { CallWorker } from '../src/voice/worker.mjs';
 import { MockProvider } from '../src/voice/freeswitch.mjs';
@@ -17,7 +17,6 @@ test('mock carrier rings, connects, and enforces the server duration cap', async
     const provider = new MockProvider();
     const worker = new CallWorker({ repo, provider, config, logger: { error() {} } });
     const user = await repo.bootstrapUser({ id: '5001', name: 'Cap' });
-    await assignTenantDevices(repo, user.tenant_id);
     await fund(repo, user, 100000);
     const call = await repo.reserveCall(user, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
     assert.equal(call.max_seconds, 60);
@@ -62,7 +61,6 @@ test('FreeSWITCH events bill only after remote B-leg answer and settle from bill
     };
     const worker = new CallWorker({ repo, provider, config, logger: { error() {} } });
     const user = await repo.bootstrapUser({ id: '6001', name: 'Live' });
-    await assignTenantDevices(repo, user.tenant_id);
     await fund(repo, user, 500000);
     await repo.voiceCredentials(user);
     const call = await repo.reserveCall(user, { callerId: '+442071838750', destination: '+12125550148', idempotencyKey: uuid() });
@@ -113,7 +111,6 @@ test('A-leg hangup after remote answer hangs up the remote leg and waits for its
     const provider = { async hardCap() {}, async cancelCap() {}, async hangup(call) { hangups.push(call.id); } };
     const worker = new CallWorker({ repo, provider, config, logger: { error() {} } });
     const user = await repo.bootstrapUser({ id: '7001', name: 'Hangup' });
-    await assignTenantDevices(repo, user.tenant_id);
     await fund(repo, user, 500000);
     await repo.voiceCredentials(user);
     const call = await repo.reserveCall(user, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });

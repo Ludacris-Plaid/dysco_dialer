@@ -121,11 +121,29 @@ export function createRepository(pool, config) {
     return result.rows[0] || null;
   }
 
-  async function lineAvailability(tenantId, client = pool) {
+  async function lineAvailability(client = pool) {
     return (await client.query(
-      `select count(*)::int as total from carrier_devices where provider=$1 and enabled and healthy and registered and tenant_id=$2`,
-      [deviceProvider, tenantId]
+      `select count(*)::int as total from carrier_devices where provider=$1 and enabled and healthy and registered`,
+      [deviceProvider]
     )).rows[0].total;
+  }
+
+  async function freeLineCount(client = pool) {
+    const rows = (await client.query(
+      `select d.provider, d.max_concurrent,
+              (select count(*)::int from gateway_leases g
+               where g.carrier_device_id=d.id and g.released_at is null and g.expires_at>now()) active
+       from carrier_devices d
+       where d.provider=$1 and d.enabled and d.healthy and d.registered`,
+      [deviceProvider]
+    )).rows;
+    let free = 0;
+    for (const row of rows) {
+      // SIPUP exposes one device-level caller-id field, so one call per SIPUP device.
+      const capacity = row.provider === 'sipup' ? 1 : row.max_concurrent;
+      free += Math.max(0, capacity - row.active);
+    }
+    return free;
   }
 
   async function quote(user, destinationInput) {
@@ -140,7 +158,8 @@ export function createRepository(pool, config) {
       rate_milli_per_min: rate.milli_per_min,
       max_seconds: maxSeconds(rate.milli_per_min, available, config.maxCallSeconds),
       available_milli: available,
-      available_lines: await lineAvailability(user.tenant_id),
+      available_lines: await lineAvailability(),
+      free_lines: await freeLineCount(),
       unlimited: Boolean(user.unlimited_calls),
       currency: 'NXT'
     };
@@ -193,9 +212,9 @@ export function createRepository(pool, config) {
 
       const candidates = (await client.query(
         `select * from carrier_devices
-         where provider=$1 and enabled and healthy and registered and tenant_id=$2
+         where provider=$1 and enabled and healthy and registered
          order by gateway_name`,
-        [deviceProvider, user.tenant_id]
+        [deviceProvider]
       )).rows;
       let device = null;
       for (const candidate of candidates) {

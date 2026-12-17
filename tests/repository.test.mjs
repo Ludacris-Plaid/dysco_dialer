@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { freshDb, testConfig, seedMockDevices, fund, assignTenantDevices } from './helpers.mjs';
+import { freshDb, testConfig, seedMockDevices, fund } from './helpers.mjs';
 import { createRepository } from '../src/repository.mjs';
 import { withTransaction } from '../src/db.mjs';
 import { MockPaymentsClient } from '../src/carriers/nowpayments.mjs';
@@ -18,7 +18,6 @@ test('any caller ID is accepted, idempotency is exact, and settlement is once', 
   const { pool, repo } = await setup();
   try {
     const user = await repo.bootstrapUser({ id: '1001', name: 'Alice' });
-    await assignTenantDevices(repo, user.tenant_id);
     await fund(repo, user, 500000);
     const quote = await repo.quote(user, '+1 (212) 555-0148');
     assert.equal(quote.rate_milli_per_min, 100000);
@@ -70,7 +69,6 @@ test('a late carrier leg update cannot resurrect a cancelled call', async () => 
   const { pool, repo } = await setup();
   try {
     const user = await repo.bootstrapUser({ id: '1501', name: 'Race' });
-    await assignTenantDevices(repo, user.tenant_id);
     await fund(repo, user, 500000);
     const call = await repo.reserveCall(user, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
     const settled = await repo.settleCall(call.id, 0, 'Cancelled before origination');
@@ -85,28 +83,16 @@ test('a late carrier leg update cannot resurrect a cancelled call', async () => 
   } finally { await pool.end(); }
 });
 
-test('gateway capacity is atomic across concurrent callers and supports different caller IDs', async () => {
+test('gateway capacity is atomic across concurrent callers: first come first served, others wait', async () => {
   const { pool, repo } = await setup();
   try {
+    await pool.query("update carrier_devices set enabled=false where gateway_name<>'mock_01'");
     const a = await repo.bootstrapUser({ id: '2001', name: 'A' });
     const b = await repo.bootstrapUser({ id: '2002', name: 'B' });
-    await assignTenantDevices(repo, a.tenant_id, ['mock_01']);
-    await assignTenantDevices(repo, b.tenant_id, ['mock_02']);
     await fund(repo, a, 500000); await fund(repo, b, 500000);
-    const [callA, callB] = await Promise.all([
-      repo.reserveCall(a, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() }),
-      repo.reserveCall(b, { callerId: '+61255550199', destination: '+12125550148', idempotencyKey: uuid() })
-    ]);
-    assert.equal(callA.gateway_name, 'mock_01');
-    assert.equal(callB.gateway_name, 'mock_02');
-    assert.notEqual(callA.id, callB.id);
-    await repo.settleCall(callA.id, 0, 'test cleanup');
-    await repo.settleCall(callB.id, 0, 'test cleanup');
-
-    // Same tenant, single device, concurrent reservations: only one may hold the line.
     const results = await Promise.allSettled([
       repo.reserveCall(a, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() }),
-      repo.reserveCall(a, { callerId: '+61255550199', destination: '+12125550148', idempotencyKey: uuid() })
+      repo.reserveCall(b, { callerId: '+61255550199', destination: '+12125550148', idempotencyKey: uuid() })
     ]);
     const fulfilled = results.filter(r => r.status === 'fulfilled');
     const rejected = results.filter(r => r.status === 'rejected');
@@ -116,30 +102,12 @@ test('gateway capacity is atomic across concurrent callers and supports differen
     const first = fulfilled[0].value;
     assert.equal(first.gateway_name, 'mock_01');
     await repo.settleCall(first.id, 0, 'test cleanup');
-    const other = await repo.reserveCall(a, { callerId: '+99912345678', destination: '+12125550148', idempotencyKey: uuid() });
+    // Once the line frees up, a waiting user can take it with their own caller ID.
+    const waitingUser = fulfilled[0].value.user_id === a.id ? b : a;
+    const other = await repo.reserveCall(waitingUser, { callerId: '+99912345678', destination: '+12125550148', idempotencyKey: uuid() });
     assert.equal(other.gateway_name, 'mock_01');
     assert.equal(other.caller_id, '+99912345678');
     await repo.settleCall(other.id, 0, 'test cleanup');
-
-    // A tenant cannot lease another tenant's line.
-    const c = await repo.bootstrapUser({ id: '2003', name: 'C' });
-    await fund(repo, c, 500000);
-    await assert.rejects(
-      repo.reserveCall(c, { callerId: '+11111111111', destination: '+12125550148', idempotencyKey: uuid() }),
-      error => error.status === 409
-    );
-
-    // Different tenants using their own lines concurrently are independent.
-    const e = await repo.bootstrapUser({ id: '2004', name: 'D' });
-    await assignTenantDevices(repo, e.tenant_id, ['mock_03']);
-    await fund(repo, e, 500000);
-    const [callA2, callE] = await Promise.all([
-      repo.reserveCall(a, { callerId: '+11111111111', destination: '+12125550148', idempotencyKey: uuid() }),
-      repo.reserveCall(e, { callerId: '+22222222222', destination: '+12125550148', idempotencyKey: uuid() })
-    ]);
-    assert.equal(callA2.gateway_name, 'mock_01');
-    assert.equal(callE.gateway_name, 'mock_03');
-    assert.notEqual(callA2.id, callE.id);
   } finally { await pool.end(); }
 });
 
@@ -148,7 +116,6 @@ test('calls are user scoped and review keeps the hold until resolved', async () 
   try {
     const a = await repo.bootstrapUser({ id: '3001', name: 'A' });
     const b = await repo.bootstrapUser({ id: '3002', name: 'B' });
-    await assignTenantDevices(repo, a.tenant_id);
     await fund(repo, a, 100000); await fund(repo, b, 100000);
     const call = await repo.reserveCall(a, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
     await assert.rejects(repo.getCall(b, call.id), error => error.status === 404);
@@ -162,7 +129,6 @@ test('calls are user scoped and review keeps the hold until resolved', async () 
     await assert.rejects(repo.resolveReview(call.id, 10), error => error.status === 409);
 
     const poor = await repo.bootstrapUser({ id: '3003', name: 'Poor' });
-    await assignTenantDevices(repo, poor.tenant_id, ['mock_01']);
     await fund(repo, poor, 100000);
     const small = await repo.reserveCall(poor, { callerId: '+17805550102', destination: '+12125550148', idempotencyKey: uuid() });
     assert.equal(small.max_seconds, 60);
@@ -211,42 +177,29 @@ test('payment orders credit exactly once and ledger rejects malformed journals',
   } finally { await pool.end(); }
 });
 
-test('tenant isolation: lines are tenant owned and never shared across tenants', async () => {
+test('shared pool: every tenant sees all lines, capacity is first come first served', async () => {
   const { pool, repo } = await setup();
   try {
     const a = await repo.bootstrapUser({ id: '8001', name: 'Tenant A' });
     const b = await repo.bootstrapUser({ id: '8002', name: 'Tenant B' });
-    await assignTenantDevices(repo, a.tenant_id, ['mock_01']);
-    await assignTenantDevices(repo, b.tenant_id, ['mock_02']);
-    await fund(repo, a, 500000); await fund(repo, b, 500000);
-
-    const quoteA = await repo.quote(a, '+12125550148');
-    const quoteB = await repo.quote(b, '+12125550148');
-    assert.equal(quoteA.available_lines, 1);
-    assert.equal(quoteB.available_lines, 1);
-
-    const callA = await repo.reserveCall(a, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
-    const callB = await repo.reserveCall(b, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
-    assert.equal(callA.gateway_name, 'mock_01');
-    assert.equal(callB.gateway_name, 'mock_02');
-    await repo.settleCall(callA.id, 0, 'cleanup');
-    await repo.settleCall(callB.id, 0, 'cleanup');
-
-    // Tenant B cannot see Tenant A's call.
-    const callA2 = await repo.reserveCall(a, { callerId: '+17805550101', destination: '+12125550148', idempotencyKey: uuid() });
-    await assert.rejects(repo.getCall(b, callA2.id), error => error.status === 404);
-    await assert.rejects(repo.requestEnd(b, callA2.id), error => error.status === 404);
-    await repo.settleCall(callA2.id, 0, 'cleanup');
-
-    // A tenant with no lines cannot place calls at all.
     const c = await repo.bootstrapUser({ id: '8003', name: 'Tenant C' });
-    await fund(repo, c, 500000);
-    const quoteC = await repo.quote(c, '+12125550148');
-    assert.equal(quoteC.available_lines, 0);
+    await fund(repo, a, 500000); await fund(repo, b, 500000); await fund(repo, c, 500000);
+    assert.equal((await repo.quote(a, '+12125550148')).available_lines, 4);
+    assert.equal((await repo.quote(b, '+12125550148')).available_lines, 4);
+    // Saturate all four lines with calls from tenants A and B (one active call per tenant each).
+    const a1 = await repo.reserveCall(a, { callerId: '+17805550100', destination: '+12125550148', idempotencyKey: uuid() });
+    const b1 = await repo.reserveCall(b, { callerId: '+17805550101', destination: '+12125550148', idempotencyKey: uuid() });
+    assert.notEqual(a1.gateway_name, b1.gateway_name);
+    await pool.query("update carrier_devices set enabled=false where gateway_name not in (select gateway_name from carrier_devices where gateway_name = any($1::text[]))", [[a1.gateway_name, b1.gateway_name]]);
     await assert.rejects(
       repo.reserveCall(c, { callerId: '+17805550102', destination: '+12125550148', idempotencyKey: uuid() }),
       error => error.status === 409
     );
+    await repo.settleCall(a1.id, 0, 'cleanup');
+    const c1 = await repo.reserveCall(c, { callerId: '+17805550102', destination: '+12125550148', idempotencyKey: uuid() });
+    assert.equal(c1.gateway_name, a1.gateway_name);
+    await repo.settleCall(c1.id, 0, 'cleanup');
+    await repo.settleCall(b1.id, 0, 'cleanup');
   } finally { await pool.end(); }
 });
 
