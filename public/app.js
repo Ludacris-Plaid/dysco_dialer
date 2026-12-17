@@ -42,6 +42,7 @@ function startRingback() {
       gain.gain.setValueAtTime(0.14, t + 2);
       gain.gain.linearRampToValueAtTime(0, t + 2.05);
     };
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     cycle();
     media.ringback = { ctx, gain, o1, o2, timer: setInterval(cycle, 6000) };
   } catch {}
@@ -278,6 +279,7 @@ async function startCall() {
   busy = true; const button = $('#start'); if (button) button.disabled = true;
   try {
     haptic('medium');
+    startRingback();
     if (config.carrier === 'freeswitch') await ensureRegistered();
     const pending = requestKey(caller, destination);
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
