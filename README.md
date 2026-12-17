@@ -1,51 +1,130 @@
-# Dysco Dialer · Telegram VoIP SaaS
+# Dysco Dialer MVP
 
-A runnable Dysco Dialer codebase with a local demo, tenant-scoped Caller ID inventory, prepaid wallet, payment integration starter, SIPUP API client, FreeSWITCH ESL utilities and a Supabase PostgreSQL migration. Credentials are omitted. **This bundle is not yet a production-ready SIPUP/Supabase calling service.** The local demo is functional; the production database cutover and browser-to-FreeSWITCH voice path remain deployment work.
+Telegram Mini App for caller-ID spoofed outbound calling with prepaid NXT credits funded by BTC, LTC, or USDT TRC-20 through NOWPayments.
 
-## Start in under a minute
+One application, one database, one API. The browser UI contains dialer, active call, history, contacts, wallet, crypto checkout, profile, and owner administration.
 
-Requires Node.js 22.13+ (Node 22 includes experimental SQLite). No npm installation is needed for the local demo.
+## Stack
+
+- Supabase PostgreSQL for all persistent state, durable call jobs, wallet ledger, gateway leases, call events, orders, CDR imports, and audits.
+- Node.js ESM HTTP server with direct PostgreSQL transactions through `pg`.
+- Telegram Mini App authentication using signed `initData`; no Supabase Auth dependency.
+- SIP.js over WSS to FreeSWITCH for browser media.
+- FreeSWITCH ESL origination through four independent SIPUP device gateways.
+- NOWPayments REST API and signed IPN callbacks for in-app crypto payment.
+- PostgreSQL `SKIP LOCKED` jobs, leases, and row locks. No extra Redis requirement.
+
+## Calling model
+
+Every call requires two values:
+
+- `callerId`: any 3 to 32 digit caller ID, optional leading `+`. No approval or ownership verification.
+- `destination`: E.164 destination number.
+
+FreeSWITCH originates the browser A-leg and bridges to the SIPUP B-leg. The requested caller ID is written to the outbound channel with:
+
+- `origination_caller_id_number` and `effective_caller_id_number`
+- `sip_from_user` / `sip_from_host`
+- `sip_h_P-Asserted-Identity`
+- `sip_h_Remote-Party-ID`
+
+The four SIPUP gateways are interchangeable capacity pools. A line is selected by health, registration, and available lease count. The device fallback caller ID is never required for spoofing. Never call SIPUP device PATCH for each call.
+
+Billing starts only on remote B-leg answer. FreeSWITCH schedules a server-side hangup at the authorized cap. Hangup terminates both legs. SIPUP CDR rows import into Supabase and match calls by destination, caller ID, and duration for reconciliation and margin reporting.
+
+## Payments
+
+Checkout happens entirely in the Telegram Mini App:
+
+1. Server creates a local order and price snapshot.
+2. NOWPayments creates a payment for `btc`, `ltc`, or `usdttrc20`.
+3. App displays QR, address, exact amount, network, expiry, and provider status.
+4. App polls the server; the server polls NOWPayments and also reconciles unresolved orders periodically.
+5. Signed IPN callbacks use the same reconciliation function.
+6. Credit occurs once only after `finished`, exact asset, exact USD price, exact order, and `actually_paid >= pay_amount`.
+7. Wrong asset, price mismatch, and underpayment never credit.
+
+No Telegram Stars. No hosted checkout redirect required.
+
+## Run locally
 
 ```sh
+npm install
+npm run build:client
 cp .env.example .env
+# Fill DATABASE_URL, SESSION_SECRET, and provider settings.
 npm start
 ```
 
-Open http://127.0.0.1:8787. On Windows use `copy .env.example .env` instead of `cp` if necessary. The demo starts with 2,450 NXT and includes the verified demo caller ID `+17805550100`. Enter that caller ID and destination `+12125550148`, press Start Voice Call, observe connecting/ringing/connected animations, end the call, and review the receipt and ledger. Wallet -> package -> currency -> Create demo payment -> Simulate confirmation. No real money or phone calls are involved.
+The app runs on `http://127.0.0.1:8787` by default. The included local `.env` uses port `8790`.
+
+`NODE_ENV=development`, `DEV_AUTH=true`, `CALL_PROVIDER=mock`, and `PAYMENTS_PROVIDER=mock` are transport adapters for local development without Telegram, SIPUP, FreeSWITCH, or NOWPayments credentials. The UI, schema, API, wallet, jobs, and call state machine are the same production paths. Production configuration requires real Telegram, NOWPayments, FreeSWITCH, and Supabase settings.
+
+Migrations in `supabase/migrations/` are applied automatically at startup through `schema_migrations`, and can also be deployed with the Supabase CLI:
+
+```sh
+supabase db push
+```
+
+The migrations enable RLS on every public table and revoke Supabase Data API privileges from `anon` and `authenticated`. The Node API is the only data-plane client.
+
+## Configuration
+
+See `.env.example`. Production requires HTTPS `PUBLIC_ORIGIN`, strong `SESSION_SECRET`, Telegram bot token and owner ID, Supabase URL and secret key, NOWPayments API key and IPN secret, FreeSWITCH ESL/XML credentials, SIP domain/WSS URL, and SIPUP line credentials.
+
+Set the NOWPayments IPN callback to:
+
+```text
+https://YOUR_DOMAIN/hooks/nowpayments
+```
+
+Telegram Mini App URL points to the same HTTPS origin.
+
+## FreeSWITCH
+
+Templates are under `freeswitch/conf/`:
+
+- internal WSS profile
+- dynamic directory and dialplan through XML-CURL
+- ESL configuration
+- four independent SIPUP gateway registrations
+- required module list
+
+Render them with deployment values:
+
+```sh
+node --env-file=.env scripts/render-freeswitch.mjs /etc/freeswitch
+```
+
+See `freeswitch/README.md` and `docs/OPERATIONS.md`.
+
+## API
+
+See `docs/API.md`. Core routes include:
+
+- `POST /api/auth`, `GET /api/me`, `POST /api/voice/credentials`
+- `POST /api/quote`, `POST /api/calls`, `GET /api/calls/:id`, `POST /api/calls/:id/end`
+- `GET /api/wallet`, `POST /api/orders`, `POST /api/orders/:id/sync`
+- `GET/POST /api/contacts`
+- owner routes under `/api/admin`
+- `POST /hooks/nowpayments`, `POST /freeswitch/xml`
+
+## Tests
 
 ```sh
 npm run check
 ```
 
-To test a standard customer, stop the server, set `DEMO_ADMIN=false`, and restart. To preview the Telegram deployment restrictions, set `SURFACE=telegram`. Demo mode binds only to loopback. Never expose it via a public proxy/tunnel. Do not reuse a demo database in a live deployment.
+Tests run against PostgreSQL. Default test database:
 
-## Hand off to your AI coding tool
+```text
+postgresql://dysco:dysco@127.0.0.1:55432/dysco_test
+```
 
-Open this folder as the project root. Read **AI_ASSEMBLY_GUIDE.md** first; it contains the authoritative product brief, architectural decisions, implementation plan, acceptance tests, and the initial agent prompt. See `docs/API.md`, `docs/OPERATIONS.md`, and `docs/FEATURE_MATRIX.md` for precise integration contracts and scope.
+Override with `TEST_DATABASE_URL`. Tests cover authentication, caller-ID validation, exact payment rules, idempotent reservations, concurrent line capacity, ledger integrity, mock carrier cap, FreeSWITCH event billing, IPN signature verification, and the complete HTTP workflow.
 
-## Files
+## Production adapters
 
-- `public/` — responsive mobile UI, animated Neural Voice Core, dialer, active call, receipt, wallet, history, profile, and admin.
-- `src/server.mjs` — HTTP API, session authentication, tenant scoping, NOWPayments and Twilio webhook handlers, demo simulation.
-- `src/core.mjs` — verification, number normalization, integer billing, Twilio token helper.
-- `src/store.mjs`, `src/schema.sql` — persistent SQLite database, tenant membership, atomic credit reservations, balanced immutable postings.
-- `src/voice-client.mjs` — legacy Twilio browser SDK and local QR bundle entrypoint.
-- `src/carriers/sipup-client.mjs` — SIPUP account/device/CDR API client.
-- `src/voice/freeswitch-esl.mjs` — FreeSWITCH ESL command client.
-- `src/voice/gateway-pool.mjs` — health/capacity/identity-aware four-line allocator.
-- `freeswitch/` — four SIPUP gateway templates.
-- `supabase/migrations/` — PostgreSQL schema, RLS and wallet/call RPC migration.
-- `tests/` — local unit and HTTP integration tests.
-- `docs/` — API, roadmap, operations, and test output.
+Set `CALL_PROVIDER=freeswitch` for SIP.js, FreeSWITCH, ESL, and SIPUP. Set `PAYMENTS_PROVIDER=nowpayments` for real crypto checkout. Both adapters already drive the same UI and API.
 
-## Live integrations
-
-After installing dependencies, build the optional browser provider bundle with `npm install && npm run build:voice`. This dependency build was not executed in the delivery environment. Review package versions, generate a lockfile, and run dependency/security checks. Follow the guide before adding live secrets. Live payments and voice are disabled by default. The standalone web deployment retains BTC, LTC and USDT TRC-20; the Telegram surface has checkout disabled on both client and API due to Telegram digital-goods and blockchain restrictions. Do not add in-app external checkout links or a workaround. Verify service classification and commercial approval before deploying a shared service.
-
-## Dysco Dialer 2.0 implementation brief
-
-The updated target architecture and coding-agent instructions are in `AI_ASSEMBLY_GUIDE.md`. SIPUP-specific API facts, four-device configuration notes and provider questions are in `docs/SIPUP_INTEGRATION.md`.
-
-The dialer now has separate Caller ID and Destination fields. Caller ID entry is free-form, but the server rejects numbers that are not verified for the tenant. Caller-ID submission and admin verification are implemented in the local SQLite application. SIPUP API, FreeSWITCH ESL and gateway-pool modules are included. A Supabase migration defines the intended production schema and transaction functions.
-
-**Production status:** the active application store is still SQLite, and live browser voice still uses the legacy Twilio adapter. The SIPUP/FreeSWITCH browser calling path and Supabase repository cutover are not complete. Read `docs/IMPLEMENTATION_STATUS.md` before deploying.
+Before charging real callers, run a controlled SIPUP canary to confirm which CLI header the selected route honors and confirm SIP TLS/SRTP, source IP, codec, capacity, and CDR timing with SIPUP support.

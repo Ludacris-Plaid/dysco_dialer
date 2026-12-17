@@ -1,0 +1,9 @@
+<configuration name="event_socket.conf" description="Dysco ESL">
+  <settings>
+    <param name="nat-map" value="false"/>
+    <param name="listen-ip" value="@@FREESWITCH_ESL_BIND@@" />
+    <param name="listen-port" value="@@FREESWITCH_ESL_PORT@@" />
+    <param name="password" value="@@FREESWITCH_ESL_PASSWORD@@" />
+    <param name="apply-inbound-acl" value="loopback.auto"/>
+  </settings>
+</configuration>

@@ -1,31 +1,47 @@
 import net from 'node:net';
+import { EventEmitter } from 'node:events';
 
-function readFrame(socket, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let buffer = Buffer.alloc(0);
-    const timer = setTimeout(() => finish(new Error('FreeSWITCH ESL timeout')), timeoutMs);
-    const onError = error => finish(error);
-    const onData = chunk => {
-      buffer = Buffer.concat([buffer, chunk]);
-      const headerEnd = buffer.indexOf('\r\n\r\n');
-      if (headerEnd < 0) return;
-      const header = buffer.subarray(0, headerEnd).toString('utf8');
-      const length = Number(header.match(/Content-Length:\s*(\d+)/i)?.[1] || 0);
-      const frameEnd = headerEnd + 4 + length;
-      if (buffer.length < frameEnd) return;
-      const frame = buffer.subarray(0, frameEnd).toString('utf8');
-      finish(null, frame);
-    };
-    function finish(error, value) {
-      clearTimeout(timer);
-      socket.off('data', onData);
-      socket.off('error', onError);
-      error ? reject(error) : resolve(value);
-    }
-    socket.on('data', onData);
-    socket.on('error', onError);
-  });
+function parseRawEvent(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith('{')) {
+    try { return JSON.parse(trimmed); } catch { return {}; }
+  }
+  const out = {};
+  for (const line of trimmed.split(/\r?\n/)) {
+    const index = line.indexOf(':');
+    if (index < 1) continue;
+    const key = line.slice(0, index).trim();
+    const value = line.slice(index + 1).trim();
+    if (key) out[key] = value;
+  }
+  return out;
 }
+
+export function parseEslFrame(frame) {
+  const index = frame.indexOf('\r\n\r\n');
+  if (index < 0) return { headers: {}, body: '' };
+  const headerText = frame.slice(0, index);
+  const headers = {};
+  for (const line of headerText.split('\r\n')) {
+    const colon = line.indexOf(':');
+    if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  return { headers, body: frame.slice(index + 4) };
+}
+
+function takeFrame(buffer) {
+  const headerEnd = buffer.indexOf('\r\n\r\n');
+  if (headerEnd < 0) return null;
+  const header = buffer.subarray(0, headerEnd).toString('utf8');
+  const match = header.match(/Content-Length:\s*(\d+)/i);
+  const length = match ? Number(match[1]) : 0;
+  const frameEnd = headerEnd + 4 + length;
+  if (buffer.length < frameEnd) return null;
+  return { frame: buffer.subarray(0, frameEnd).toString('utf8'), rest: buffer.subarray(frameEnd) };
+}
+
+const isError = body => /^-ERR\b/.test(body.trim()) || /^-USAGE\b/.test(body.trim());
 
 export class FreeSwitchESL {
   constructor({ host = '127.0.0.1', port = 8021, password, timeoutMs = 8000 } = {}) {
@@ -37,6 +53,28 @@ export class FreeSwitchESL {
     if (!/^[\x20-\x7e]+$/.test(command) || /[\r\n]/.test(command)) throw new Error('Invalid ESL command');
     const socket = net.createConnection({ host: this.host, port: this.port });
     socket.setNoDelay(true);
+    let buffer = Buffer.alloc(0);
+    const nextFrame = () => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => finish(new Error('FreeSWITCH ESL timeout')), this.timeoutMs);
+      const onData = chunk => {
+        buffer = Buffer.concat([buffer, chunk]);
+        const item = takeFrame(buffer);
+        if (item) finish(null, item.frame, item.rest);
+      };
+      const onError = error => finish(error);
+      const onClose = () => finish(new Error('FreeSWITCH ESL closed'));
+      function finish(error, frame, rest) {
+        clearTimeout(timer);
+        socket.off('data', onData);
+        socket.off('error', onError);
+        socket.off('close', onClose);
+        if (rest) buffer = rest;
+        error ? reject(error) : resolve(frame);
+      }
+      socket.on('data', onData);
+      socket.on('error', onError);
+      socket.on('close', onClose);
+    });
     try {
       await new Promise((resolve, reject) => {
         socket.once('connect', resolve);
@@ -44,47 +82,104 @@ export class FreeSwitchESL {
         socket.setTimeout(this.timeoutMs, () => reject(new Error('FreeSWITCH ESL connect timeout')));
       });
       socket.setTimeout(0);
-      await readFrame(socket, this.timeoutMs); // auth/request
+      await nextFrame();
       socket.write(`auth ${this.password}\n\n`);
-      const authReply = await readFrame(socket, this.timeoutMs);
-      if (!authReply.includes('+OK accepted')) throw new Error('FreeSWITCH ESL authentication failed');
+      const auth = await nextFrame();
+      if (!auth.includes('+OK accepted')) throw new Error('FreeSWITCH ESL authentication failed');
       socket.write(`api ${command}\n\n`);
-      const reply = await readFrame(socket, this.timeoutMs);
-      const body = reply.split('\r\n\r\n').slice(1).join('\r\n\r\n').trim();
-      if (body.startsWith('-ERR')) throw new Error(`FreeSWITCH command rejected: ${body.slice(0, 300)}`);
+      const frame = parseEslFrame(await nextFrame());
+      const body = frame.body.trim();
+      if (isError(body)) throw new Error(`FreeSWITCH command rejected: ${body.slice(0, 300)}`);
       return body;
     } finally {
       socket.destroy();
     }
   }
+}
 
-  async status() { return this.command('status'); }
-  async showRegistrations() { return this.command('sofia status profile external reg'); }
-  async hangup(uuid) {
-    if (!/^[0-9a-f-]{36}$/i.test(uuid)) throw new Error('Invalid call UUID');
-    return this.command(`uuid_kill ${uuid} NORMAL_CLEARING`);
+export class EslEventClient extends EventEmitter {
+  constructor({ host = '127.0.0.1', port = 8021, password, timeoutMs = 8000, events = [
+    'CHANNEL_ANSWER', 'CHANNEL_BRIDGE', 'CHANNEL_PROGRESS', 'CHANNEL_PROGRESS_MEDIA',
+    'CHANNEL_HANGUP_COMPLETE', 'BACKGROUND_JOB'
+  ] } = {}) {
+    super();
+    this.host = host;
+    this.port = port;
+    this.password = password;
+    this.timeoutMs = timeoutMs;
+    this.events = events;
+    this.socket = null;
+    this.stopped = true;
+    this.retry = 1000;
   }
 
-  async originate({ gateway, destination, callerId, extension, callId, maxSeconds }) {
-    if (!/^sipup_0[1-4]$/.test(gateway)) throw new Error('Unknown SIPUP gateway');
-    if (!/^\+[1-9]\d{6,14}$/.test(destination) || !/^\+[1-9]\d{6,14}$/.test(callerId)) throw new Error('Invalid E.164 number');
-    if (!/^\d{4,12}$/.test(extension) || !/^[0-9a-f-]{36}$/i.test(callId)) throw new Error('Invalid call correlation');
-    if (!Number.isInteger(maxSeconds) || maxSeconds < 1 || maxSeconds > 3600) throw new Error('Invalid call duration cap');
-    // The browser's registered extension is the caller leg. FreeSWITCH bridges
-    // that leg to the selected SIPUP gateway; caller ID is supplied by the
-    // server only after the caller-ID allowlist has passed.
-    const vars = [
-      `origination_caller_id_number=${callerId}`,
-      `effective_caller_id_number=${callerId}`,
-      `origination_uuid=${callId}`,
-      `sip_h_X-Dysco-Call-ID=${callId}`,
-      `call_timeout=30`,
-      `max_forwards=10`,
-      `hangup_after_bridge=true`,
-      `continue_on_fail=false`,
-      `api_on_answer=uuid_setvar ${callId} dysco_answered true`
-    ].join(',');
-    const dial = `user/${extension} &bridge(sofia/gateway/${gateway}/${destination})`;
-    return this.command(`originate {${vars},originate_timeout=30}user/${extension} &bridge(sofia/gateway/${gateway}/${destination})`);
+  start() {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.#connect();
+  }
+
+  stop() {
+    this.stopped = true;
+    this.socket?.destroy();
+    this.socket = null;
+  }
+
+  #connect() {
+    if (this.stopped) return;
+    const socket = net.createConnection({ host: this.host, port: this.port });
+    this.socket = socket;
+    let buffer = Buffer.alloc(0);
+    let state = 'auth-request';
+    socket.setNoDelay(true);
+    socket.on('connect', () => {
+      this.retry = 1000;
+      socket.setTimeout(this.timeoutMs, () => socket.destroy(new Error('ESL event connect timeout')));
+    });
+    socket.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      for (;;) {
+        const item = takeFrame(buffer);
+        if (!item) break;
+        buffer = item.rest;
+        const frame = parseEslFrame(item.frame);
+        const type = frame.headers['content-type'] || '';
+        if (state === 'auth-request') {
+          socket.write(`auth ${this.password}\n\n`);
+          state = 'auth-reply';
+          continue;
+        }
+        if (state === 'auth-reply') {
+          if (!frame.body.includes('+OK accepted')) {
+            socket.destroy(new Error('FreeSWITCH ESL authentication failed'));
+            return;
+          }
+          socket.write(`event plain ${this.events.join(' ')}\n\n`);
+          state = 'subscribe';
+          continue;
+        }
+        if (state === 'subscribe') {
+          if (frame.body.trim().startsWith('-ERR')) {
+            socket.destroy(new Error(`FreeSWITCH event subscription failed: ${frame.body.trim()}`));
+            return;
+          }
+          socket.setTimeout(0);
+          state = 'ready';
+          this.emit('ready');
+          continue;
+        }
+        if (type.includes('text/event-plain') || type.includes('text/event-json')) {
+          const event = parseRawEvent(frame.body);
+          if (event['Event-Name']) this.emit('event', event);
+        }
+      }
+    });
+    socket.on('error', error => this.emit('error', error));
+    socket.on('close', () => {
+      if (this.socket === socket) this.socket = null;
+      if (this.stopped) return;
+      setTimeout(() => this.#connect(), this.retry);
+      this.retry = Math.min(this.retry * 2, 15000);
+    });
   }
 }

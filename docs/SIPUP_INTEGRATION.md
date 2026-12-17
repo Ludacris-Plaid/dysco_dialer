@@ -1,90 +1,55 @@
-# SIPUP integration notes for Dysco Dialer
+# SIPUP integration
 
-## Confirmed from SIPUP's published material
+SIPUP is the outbound SIP carrier. It does not originate calls through its REST API; FreeSWITCH registers each SIPUP device and originates the outbound leg.
 
-- SIPUP provides outbound SIP connectivity for a customer-owned softphone/PBX/calling platform; it does not provide a hosted PBX or emergency calling.
-- SIPUP's documented softphone setup uses `sip.sipup.org` as the SIP server/domain. Confirm exact per-device transport and port in the account/device settings before production.
-- The operator's four lines are four separate SIP credentials and must be represented as four independently registered FreeSWITCH gateways.
-- SIPUP's REST API is documented at https://sipup.org/api-docs and authenticates with a Bearer API key.
-- Documented REST operations include account balance, device listing/details, device Caller ID updates, CDR retrieval/export and number validation jobs.
-- The API's device ID is the numeric ID returned by the device list, not the SIP username. Device API responses do not include SIP passwords.
-- `PATCH /api/v1/external/devices/{deviceId}/caller-id` changes the Caller ID configured on a SIP device. This is device-level configuration, not a documented per-call originate argument.
-- SIPUP's outbound-trunk page says Caller ID presentation depends on route and receiving network, and customers must use numbers they own or are authorized to present.
-- The published API documentation does not describe a REST endpoint to originate a phone call. Origination is performed by the customer's PBX/softswitch over SIP.
+## REST adapter
 
-## Integration rules
+Implemented in `src/carriers/sipup-client.mjs`:
 
-1. Use FreeSWITCH (or an equivalent PBX/softswitch) for SIP registration and call origination.
-2. Configure one gateway per SIPUP device. Do not share credentials across gateways.
-3. Keep SIP passwords and the SIPUP API token server-side.
-4. Use the SIPUP API for documented device administration, balance and CDR tasks.
-5. Do not update the shared device Caller ID for every call. Concurrent customer calls would race against one mutable device setting.
-6. Dysco Dialer may expose a free-form Caller ID field, but backend validation must require a verified number assigned to the tenant/user and supported by the selected route.
-7. Until SIPUP confirms a per-call CLI mechanism for the actual account/route, send only the device's provisioned Caller ID.
-8. Import CDRs with pagination and deduplicate by provider record ID. Keep the raw provider record for reconciliation.
-9. Respect API scopes and rate limits; handle 401/403/402/422/429/503 distinctly. Honor `Retry-After` for rate limiting and temporary service errors.
+- `GET /api/v1/account/balance` -> `accountBalance()`
+- `GET /api/v1/external/devices` -> `listDevices()`
+- `GET /api/v1/external/devices/{id}` -> `device(id)`
+- `PATCH /api/v1/external/devices/{id}/caller-id` with `{number,name}` -> `updateDeviceCallerId(id,number,name)`
+- `PATCH /api/v1/external/devices/{id}/srtp-encryption` with `{enabled}` -> `updateDeviceSrtp(id,enabled)`
+- `GET /api/v1/cdr` -> `cdr(params)`
+- `GET /api/v1/cdr/export.csv` -> `cdrExport(params)`
+- validation quote, jobs, items, export methods
 
-## Four-line configuration inventory
+Bearer authentication, per-key rate limits, error statuses, and full `Retry-After` seconds/HTTP-date support are implemented. GET requests retry on timeout, 429, and 5xx. Mutating PATCH requests are never blindly retried.
 
-Fill these values from the SIPUP device panel. Do not put actual passwords in this document or commit them.
+## Caller ID spoofing
 
-| Gateway | SIP username | Device API ID | Provisioned Caller ID | Secret reference | Enabled |
-|---|---|---|---|---|---|
-| sipup_01 | operator supplies | operator supplies | operator supplies | secret-manager ref | false until tested |
-| sipup_02 | operator supplies | operator supplies | operator supplies | secret-manager ref | false until tested |
-| sipup_03 | operator supplies | operator supplies | operator supplies | secret-manager ref | false until tested |
-| sipup_04 | operator supplies | operator supplies | operator supplies | secret-manager ref | false until tested |
+SIPUP permits arbitrary caller-ID presentation on supported routes. Every customer call sends the entered caller ID on the outbound SIP channel using FreeSWITCH:
 
-## API examples
+- From / `origination_caller_id_number` / `effective_caller_id_number`
+- `sip_from_user` and `sip_from_host`
+- `P-Asserted-Identity`
+- `Remote-Party-ID`
 
-List devices:
+No customer caller ID is pre-approved, stored as an allowlist, or matched to a device. The RIP route and receiving network can still override presentation.
 
-```sh
-curl -sS https://sipup.org/api/v1/external/devices \
-  -H "Authorization: Bearer ${SIPUP_API_KEY}" \
-  -H 'Accept: application/json'
-```
+The device API PATCH changes the provisioned fallback on a device. It is optional and only exposed through owner line provisioning. It is not part of the per-call path.
 
-Read balance:
+## Capacity
 
-```sh
-curl -sS https://sipup.org/api/v1/account/balance \
-  -H "Authorization: Bearer ${SIPUP_API_KEY}" \
-  -H 'Accept: application/json'
-```
+One FreeSWITCH gateway is configured per device. PostgreSQL leases reserve `max_concurrent` capacity atomically. Change device capacity in the Admin tab only to values supported by the SIPUP account and route.
 
-Read CDR (dates are interpreted in the account's configured timezone; one request covers up to 31 days):
+## Gateway prerequisites
 
-```sh
-curl -sS 'https://sipup.org/api/v1/cdr?date_from=2026-12-01&date_to=2026-12-02&limit=100' \
-  -H "Authorization: Bearer ${SIPUP_API_KEY}" \
-  -H 'Accept: application/json'
-```
+- `sipup_01` through `sipup_04`, each with its own SIPUP username, password, device API ID, and fallback caller ID.
+- SIP realm/proxy `sip.sipup.org`; confirm transport, port, TLS/SRTP, codec, source-IP, and concurrent limits for the actual account.
+- Health requires ESL gateway state `REGED`.
+- Account balance must cover provider termination charges independently of customer wallets.
 
-The API documentation shows Caller ID updates with a `number` and optional `name` body. Treat that as controlled device provisioning, not a customer call-time override:
+## CDR
 
-```sh
-curl -sS -X PATCH 'https://sipup.org/api/v1/external/devices/DEVICE_ID/caller-id' \
-  -H "Authorization: Bearer ${SIPUP_API_KEY}" \
-  -H 'Content-Type: application/json' \
-  --data '{"number":"AUTHORIZED_NUMBER","name":"Approved business identity"}'
-```
+`POST /api/admin/cdr/sync` reads recent JSON pages with cursor pagination. Rows are stored raw by provider ID and content hash. Matching by destination, caller ID, and duration marks the call `matched` or `mismatch`. Provider cost is used for margin reporting.
 
-Do not run the update example against production as part of automated tests.
+## Provider confirmation list
 
-## Open questions to resolve with SIPUP support
-
-- Exact SIP transport/port and whether TLS is available for these four devices.
-- Whether IP authentication or source-IP allowlisting is supported for the account.
-- Whether per-call asserted identity is supported for the selected route, and the exact SIP header/format required.
-- Whether each device can present multiple pre-verified numbers, or only its configured device Caller ID.
-- Route-level CLI restrictions by destination country and the expected billing increments.
-- Expected CDR publication delay and whether provider CDRs expose a unique stable record ID for every call leg.
-- Concurrent call capacity per device and any account-level traffic limits.
-
-## Sources
-
-- https://sipup.org/api-docs
-- https://sipup.org/outbound-sip-trunks
-- https://sipup.org/faqs
-- https://sipup.org/instructions
+- Exact CLI header precedence on CLI, non-CLI, and TDM routes.
+- Arbitrary CLI restrictions per destination country and number type.
+- Transport/TLS/SRTP support and source-IP allowlist.
+- Concurrent channel limit per device and account.
+- Billing increment and CDR publication delay.
+- Whether `source` in CDR identifies the gateway device or another leg identifier.

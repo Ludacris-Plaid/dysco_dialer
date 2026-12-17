@@ -3,10 +3,16 @@
     <param name="realm" value="sip.sipup.org"/>
     <param name="proxy" value="sip.sipup.org"/>
     <param name="register-proxy" value="sip.sipup.org"/>
-    <param name="username" value="$${SIPUP_04_USERNAME}"/>
-    <param name="password" value="$${SIPUP_04_PASSWORD}"/>
+    <param name="username" value="@@SIPUP_04_USERNAME@@"/>
+    <param name="password" value="@@SIPUP_04_PASSWORD@@"/>
+    <param name="from-user" value="@@SIPUP_04_USERNAME@@"/>
+    <param name="from-domain" value="sip.sipup.org"/>
     <param name="register" value="true"/>
+    <param name="expire-seconds" value="120"/>
+    <param name="retry-seconds" value="30"/>
     <param name="caller-id-in-from" value="true"/>
+    <param name="extension" value="@@SIPUP_04_USERNAME@@"/>
     <param name="ping" value="25"/>
+    <param name="ping-max" value="3"/>
   </gateway>
 </include>

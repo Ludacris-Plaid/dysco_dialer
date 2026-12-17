@@ -1,26 +1,807 @@
-const $=s=>document.querySelector(s),root=$('#app'),tg=window.Telegram?.WebApp;let config,token=sessionStorage.getItem('dysco-session'),me,tab='dialer',digits='+',callerDigits='+17805550100',quote=null,quoteSeq=0,packages=[],selected='plus',coin='usdttrc20',order=null,current=null,device=null,voiceCall=null,muted=false,dtmf=false,metrics={},poll=null,frame=null,toastTimer=null,busy=false;
-const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const fmt=n=>(Number(n||0)/1000).toLocaleString(undefined,{maximumFractionDigits:3});const time=s=>{s=Math.max(0,Math.floor(s||0));return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`};const usd=c=>'$'+(c/100).toFixed(2);const date=t=>new Date(t).toLocaleString();
-function toast(message){$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500)}function tap(){try{tg?.HapticFeedback?.impactOccurred('light')}catch{}}async function api(path,data){const r=await fetch('/api'+path,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(data===undefined?{}:{body:JSON.stringify(data)})});const v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v}
-function header(){return `<header class="header"><div class="brand"><div class="logo">◉</div><div><strong>Dysco Dialer</strong><div class="online">● GLOBAL VOICE NETWORK</div></div></div><span class="badge">${config.demo?'DEMO':esc(config.surface.toUpperCase())}</span></header>`}
-const navItems=[['dialer','☎','Dialer'],['history','◷','History'],['wallet','▣','Wallet'],['profile','◎','Profile'],['admin','⬡','Admin']];function nav(){return `<nav class="nav" aria-label="Main navigation">${navItems.filter(x=>x[0]!=='admin'||me.admin).map(([id,icon,label])=>`<button data-tab="${id}" class="${tab===id?'active':''}" ${tab===id?'aria-current="page"':''}><span aria-hidden="true">${icon}</span>${label}</button>`).join('')}</nav>`}function bindNav(){document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>go(b.dataset.tab))}function screen(html){root.innerHTML=header()+`<section class="view">${html}</section>`+nav();bindNav()}
-async function refresh(){me=await api('/me')}
-async function go(t){if(current&&!current.ended_at)return toast('End the active call first');if(t==='admin'&&!me.admin)return;tab=t;try{await refresh();if(t==='dialer')renderDialer();else if(t==='wallet')await renderWallet();else if(t==='history')await renderHistory();else if(t==='profile')await renderProfile();else if(t==='admin')await renderAdmin()}catch(e){toast(e.message)}}
-function renderDialer(){screen(`<div class="card balance"><div><div class="label">Available calling credits</div><div class="amount">${fmt(me.wallet.balance-me.wallet.reserved)} <small>NXT</small></div></div><button class="ghost" id="topup">Wallet →</button></div><div class="card"><div class="label">Outbound caller ID</div><input type="tel" id="caller-id" aria-label="Outbound caller ID" autocomplete="tel" value="${esc(callerDigits)}" placeholder="+1 780 555 0100"><div class="small">Use a caller identity verified for this workspace.</div><div class="label" style="margin-top:14px">Destination number</div><div class="field"><input type="tel" id="number" aria-label="Destination phone number" autocomplete="tel" value="${esc(digits)}" placeholder="+1 212 555 0148"><button id="delete" aria-label="Delete last digit">⌫</button></div><div id="quote" class="small">Enter a verified caller ID and destination</div></div><div class="keypad">${[['1',''],['2','ABC'],['3','DEF'],['4','GHI'],['5','JKL'],['6','MNO'],['7','PQRS'],['8','TUV'],['9','WXYZ'],['*',''],['0','+'],['#','']].map(([d,l])=>`<button class="key" data-digit="${d}"><strong>${d}</strong><span>${l}</span></button>`).join('')}</div><button id="start" class="primary" disabled>☎ &nbsp; START VOICE CALL</button>${config.demo?'<div class="small" style="text-align:center;margin-top:10px">Simulation only · No real calls or payments</div>':''}`);$('#topup').onclick=()=>go('wallet');$('#caller-id').oninput=e=>{callerDigits=e.target.value;updateQuote()};$('#number').oninput=e=>{digits=e.target.value;updateQuote()};$('#delete').onclick=()=>{tap();digits=digits.slice(0,-1);$('#number').value=digits;updateQuote()};document.querySelectorAll('[data-digit]').forEach(k=>{let timer,held=false;k.onpointerdown=()=>{held=false;if(k.dataset.digit==='0')timer=setTimeout(()=>{held=true;digits+='+';$('#number').value=digits;updateQuote();tap()},450)};k.onpointerup=k.onpointercancel=k.onpointerleave=()=>clearTimeout(timer);k.onclick=()=>{if(held){held=false;return}tap();digits=(digits+k.dataset.digit).slice(0,25);$('#number').value=digits;updateQuote()}});$('#start').onclick=start;updateQuote()}
-let quoteTimer;function updateQuote(){quote=null;const seq=++quoteSeq;clearTimeout(quoteTimer);const q=$('#quote'),b=$('#start');if(!q||!b)return;b.disabled=true;if(digits.replace(/\D/g,'').length<7||callerDigits.replace(/\D/g,'').length<7){q.textContent='Enter both caller ID and destination in international format';return}q.textContent='Checking destination…';quoteTimer=setTimeout(async()=>{try{const result=await api('/quote',{callerId:callerDigits,destination:digits});if(seq!==quoteSeq||!$('#quote'))return;quote=result;q.textContent=`${quote.label} · ${fmt(quote.rate)} NXT/min · Up to ${time(quote.maxSeconds)}`;b.disabled=!config.voiceEnabled||quote.maxSeconds<1||busy}catch(e){if(seq===quoteSeq&&$('#quote'))q.textContent=e.message}},220)}
-async function start(){if(!quote||busy)return;busy=true;tap();$('#start').disabled=true;try{const r=await api('/calls',{callerId:callerDigits,destination:digits});current=r.call;metrics={};muted=false;dtmf=false;root.querySelector('.view')?.classList.add('out');root.querySelector('.nav')?.classList.add('out');await new Promise(r=>setTimeout(r,250));renderCall();schedulePoll();if(!config.demo){try{const {Device}=await import('/voice-sdk.js');device=new Device(r.voiceToken,{codecPreferences:['opus','pcmu']});device.on('error',e=>toast('Voice device: '+e.message));voiceCall=await device.connect({params:{sessionId:current.id}});voiceCall.on('sample',s=>{metrics={rtt:s.rtt,jitter:s.jitter,loss:s.packetsLostFraction,codec:s.codecName,level:s.audioInputLevel};updateCall()});voiceCall.on('volume',(input)=>{metrics.level=input});voiceCall.on('error',e=>toast('Voice connection: '+e.message));voiceCall.on('reconnecting',()=>{$('#call-message')&&($('#call-message').textContent='Media reconnecting…')});voiceCall.on('reconnected',()=>{$('#call-message')&&($('#call-message').textContent='Media recovered')});voiceCall.on('disconnect',()=>{toast('Voice disconnected; waiting for server settlement')})}catch(e){toast('Voice initialization failed: '+e.message);await endCall()}}}catch(e){toast(e.message);renderDialer()}finally{busy=false}}
-function renderCall(){root.innerHTML=`<section class="call-view"><header class="header"><span class="badge">VOICE SESSION</span><span class="online">${config.demo?'● SIMULATED':'● SERVER CONTROLLED'}</span></header><div class="label">Outbound international call</div><div class="number">${esc(current.destination)}</div><div class="small">Caller ID: ${esc(current.caller_id||'—')} · ${esc(current.label)}</div><canvas class="core" id="core" aria-label="Animated connection and voice visualizer"></canvas><div class="state" id="state">CONNECTING</div><div class="timer" id="timer">00:00</div><div class="small" id="call-message">Negotiating voice session</div><div class="stats" id="stats"></div><details><summary>Professional network diagnostics</summary><div class="stats" id="diagnostics"></div><div class="small">Browser media leg only; missing metrics are shown as unavailable.</div></details><div class="controls"><button id="mute" aria-pressed="false"><span>◉</span>Mute</button><button id="keypad" aria-pressed="false"><span>▦</span>Keypad</button><button id="audio" ${config.demo?'':'disabled'}><span>◈</span>Audio info</button></div><div id="dtmf"></div><button class="danger" id="end">☎ &nbsp; END CALL</button></section>`;$('#end').onclick=endCall;$('#mute').onclick=()=>{if(!voiceCall&&!config.demo)return toast('Media not ready');muted=!muted;voiceCall?.mute(muted);$('#mute').setAttribute('aria-pressed',String(muted));tap()};$('#audio').onclick=()=>toast('Simulated audio output; actual devices depend on browser');$('#keypad').onclick=()=>{dtmf=!dtmf;$('#keypad').setAttribute('aria-pressed',String(dtmf));$('#dtmf').innerHTML=dtmf?`<div class="dtmf">${'123456789*0#'.split('').map(d=>`<button data-tone="${d}">${d}</button>`).join('')}</div>`:'';document.querySelectorAll('[data-tone]').forEach(b=>b.onclick=()=>{if(current.state!=='connected')return toast('Wait for connection');voiceCall?.sendDigits(b.dataset.tone);tap();if(config.demo)toast('Simulated tone '+b.dataset.tone)})};updateCall();animateCore()}
-const stat=(label,val)=>`<div class="stat"><div class="label">${label}</div><strong>${esc(val)}</strong></div>`;
-function updateCall(){if(!current||!$('#state'))return;const s=current.state,elapsed=current.started_at?Math.min(current.max_seconds,Math.floor((Date.now()-current.started_at)/1000)):0,consumed=Math.ceil(current.rate*elapsed/60);$('#state').textContent=({reserved:'ESTABLISHING CONNECTION',connecting:'CONNECTING TO CARRIER',ringing:'REMOTE PARTY RINGING',connected:'● CALL CONNECTED',ending:'ENDING / SETTLING',review:'SETTLEMENT UNDER REVIEW',ended:'CALL ENDED'})[s]||s;$('#timer').textContent=time(elapsed);$('#stats').innerHTML=stat('Calling rate',fmt(current.rate)+' NXT/min')+stat('Estimated tokens used',fmt(consumed)+' NXT')+stat('Authorized time left',time(current.max_seconds-elapsed))+stat('Remaining balance est.',fmt(Math.max(0,me.wallet.balance-consumed))+' NXT');const mock=config.demo&&s==='connected';$('#diagnostics').innerHTML=stat('RTT',mock?'24 ms':metrics.rtt==null?'—':`${Math.round(metrics.rtt)} ms`)+stat('Jitter',mock?'3.8 ms':metrics.jitter==null?'—':`${Number(metrics.jitter).toFixed(1)} ms`)+stat('Packet loss',mock?'0.02%':metrics.loss==null?'—':`${Number(metrics.loss).toFixed(2)}%`)+stat('Codec',mock?'Opus (demo)':metrics.codec||'—');$('#end').disabled=s==='ending'||s==='review'}
-function animateCore(){cancelAnimationFrame(frame);const c=$('#core'),ctx=c.getContext('2d'),reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;let last=0;function draw(ms){if(!c.isConnected)return;if(ms-last<32&&!reduce){frame=requestAnimationFrame(draw);return}last=ms;const dpr=Math.min(devicePixelRatio||1,2),w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*dpr)||c.height!==Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr)}ctx.setTransform(dpr,0,0,dpr,w*dpr/2,h*dpr/2);ctx.clearRect(-w/2,-h/2,w,h);const r=Math.min(w,h)*.43,t=reduce?0:ms/1000,s=current?.state,col=s==='ringing'?'#a38aff':s==='connected'?'#5ff1ce':s==='ending'||s==='review'?'#ffb76c':'#65c6ff',level=muted?0:config.demo&&s==='connected'?.5:Math.min(1,Number(metrics.level)||0);const g=ctx.createRadialGradient(0,0,0,0,0,r*1.2);g.addColorStop(0,'#25515c88');g.addColorStop(1,'#080d1800');ctx.fillStyle=g;ctx.fillRect(-r*1.3,-r*1.3,r*2.6,r*2.6);for(let i=0;i<100;i++){const a=i*Math.PI/50;ctx.strokeStyle=i%10===0?'#57768d':'#253a50';ctx.beginPath();ctx.moveTo(Math.cos(a)*r,Math.sin(a)*r);ctx.lineTo(Math.cos(a)*(r-(i%10===0?8:3)),Math.sin(a)*(r-(i%10===0?8:3)));ctx.stroke()}[.87,.71,.55].forEach((v,i)=>{ctx.beginPath();ctx.arc(0,0,r*v,0,2*Math.PI);ctx.strokeStyle='#24394e';ctx.lineWidth=1;ctx.stroke();const a=t*(i%2?-1:1)*(.65+i*.19)+i*2;ctx.beginPath();ctx.arc(0,0,r*v,a,a+1.5+i*.45);ctx.strokeStyle=col;ctx.lineWidth=2.8;ctx.shadowBlur=12;ctx.shadowColor=col;ctx.stroke();ctx.shadowBlur=0});ctx.beginPath();for(let i=0;i<=100;i++){const a=i*Math.PI/50,rr=r*(.42+(.025+.11*level)*Math.sin(a*7+t*4));const x=Math.cos(a)*rr,y=Math.sin(a)*rr;i?ctx.lineTo(x,y):ctx.moveTo(x,y)}ctx.closePath();ctx.strokeStyle=col;ctx.stroke();for(let i=0;i<19;i++){const height=r*(.05+(.06+.32*level)*Math.abs(Math.sin(i*.6+t*5)));ctx.fillStyle=col;ctx.fillRect((i-9)*r*.038,-height/2,r*.019,height)}if(!reduce)frame=requestAnimationFrame(draw)}frame=requestAnimationFrame(draw)}
-function schedulePoll(){clearInterval(poll);let polling=false;poll=setInterval(async()=>{if(polling||!current)return;polling=true;try{current=await api('/calls/'+current.id);if(current.ended_at)await receipt();else updateCall()}catch(e){toast('Call status unavailable; server limit remains active')}finally{polling=false}},1000)}
-async function endCall(){if(!current)return;$('#end')&&($('#end').disabled=true);try{voiceCall?.disconnect();current=await api('/calls/'+current.id+'/end',{});if(current.ended_at)await receipt();else updateCall()}catch(e){toast(e.message);$('#end')&&($('#end').disabled=false)}}
-async function receipt(){clearInterval(poll);cancelAnimationFrame(frame);try{device?.destroy()}catch{}device=voiceCall=null;const c=current;try{await refresh()}catch{}root.innerHTML=header()+`<section class="card receipt view"><div class="check">✓</div><h1>Call ${c.seconds?'completed':'ended'}</h1><div class="timer">${time(c.seconds)}</div><div>${esc(c.destination)}</div><div class="small">Caller ID: ${esc(c.caller_id||'—')}</div><div class="small">${esc(c.reason)}</div><div class="stats">${stat('Final charge',fmt(c.charge)+' NXT')+stat('Remaining balance',fmt(me.wallet.balance-me.wallet.reserved)+' NXT')}</div><button class="primary" id="return">Return to dialer</button><div class="actions"><button class="ghost" id="redial">Redial</button><button class="ghost" id="history">History</button></div></section>`;current=null;$('#return').onclick=()=>go('dialer');$('#redial').onclick=()=>{digits=c.destination;go('dialer')};$('#history').onclick=()=>go('history')}
-async function renderHistory(){const calls=await api('/calls');screen(`<h1 class="heading">Call history</h1><div class="small">Your recent voice sessions</div><div class="card">${calls.length?calls.map(c=>`<div class="row"><div><strong>${esc(c.destination)}</strong><div class="small">From ${esc(c.caller_id||'—')} · ${esc(c.label)} · ${date(c.created_at)}</div><div class="small">${esc(c.state)} · ${time(c.seconds)} · ${fmt(c.charge)} NXT</div></div><button class="ghost" data-redial="${esc(c.destination)}">↗</button></div>`).join(''):'<p class="muted">No calls yet.</p>'}</div>`);document.querySelectorAll('[data-redial]').forEach(b=>b.onclick=()=>{digits=b.dataset.redial;go('dialer')})}
-async function renderWallet(){const w=await api('/wallet');packages=await api('/packages');const orders=await api('/orders');screen(`<h1 class="heading">Wallet</h1><div class="card"><div class="label">Available balance</div><div class="amount">${fmt(w.balance-w.reserved)} <small>NXT</small></div><div class="small">Reserved: ${fmt(w.reserved)} NXT</div></div>${config.cryptoEnabled?`<h3>Recharge credits</h3><div class="grid">${packages.map(p=>`<button class="choice ${selected===p.id?'selected':''}" data-package="${esc(p.id)}"><div class="label">${esc(p.id)}</div><strong>${usd(p.usd_cents)}</strong><div>${fmt(p.milli_tokens)} NXT</div></button>`).join('')}</div><h3>Payment currency</h3>${[['btc','₿','Bitcoin','Bitcoin network'],['ltc','Ł','Litecoin','Litecoin network'],['usdttrc20','₮','Tether','TRC-20 / TRON']].map(c=>`<button class="coin ${coin===c[0]?'selected':''}" data-coin="${c[0]}"><b>${c[1]}</b><div>${c[2]}<small>${c[3]}</small></div></button>`).join('')}<button class="primary" id="buy">Create ${config.demo?'demo ':''}payment</button><div class="small" style="text-align:center;margin:10px">${config.demo?'Simulated NOWPayments flow':'Powered by NOWPayments'}</div><div id="payment"></div><h3>Orders</h3><div class="card">${orders.map(o=>`<div class="row"><div>${usd(o.usd_cents)} · ${esc(o.coin.toUpperCase())}<div class="small">${esc(o.status)}</div></div><button class="ghost" data-order="${esc(o.id)}">View</button></div>`).join('')||'<span class="small">No orders</span>'}</div>`:'<div class="notice">Purchasing is unavailable on this deployment surface. Existing credits can be used for permitted calling.</div>'}<h3>Transactions</h3><div class="card">${w.ledger.map(l=>`<div class="row"><div>${esc(l.kind)}<div class="small">${date(l.created_at)}</div></div><strong style="color:${l.delta>=0?'var(--mint)':'var(--text)'}">${l.delta>0?'+':''}${fmt(l.delta)} NXT</strong></div>`).join('')||'<span class="small">No transactions</span>'}</div>`);document.querySelectorAll('[data-package]').forEach(b=>b.onclick=()=>{selected=b.dataset.package;document.querySelectorAll('[data-package]').forEach(x=>x.classList.toggle('selected',x===b))});document.querySelectorAll('[data-coin]').forEach(b=>b.onclick=()=>{coin=b.dataset.coin;document.querySelectorAll('[data-coin]').forEach(x=>x.classList.toggle('selected',x===b))});if($('#buy'))$('#buy').onclick=async()=>{if(busy)return;busy=true;$('#buy').disabled=true;try{order=await api('/orders',{packageId:selected,coin});await showOrder()}catch(e){toast(e.message)}finally{busy=false;if($('#buy'))$('#buy').disabled=false}};document.querySelectorAll('[data-order]').forEach(b=>b.onclick=async()=>{try{order=await api('/orders/'+b.dataset.order);await showOrder()}catch(e){toast(e.message)}});if(order&&$('#payment'))await showOrder()}
-async function showOrder(){const o=order,p=$('#payment');if(!p)return;p.innerHTML=`<div class="card"><div class="label">Payment status</div><h3>${esc(o.status.toUpperCase())}</h3><div>${usd(o.usd_cents)} · ${esc(o.coin.toUpperCase())}</div>${config.demo?'<div class="notice">No blockchain address is generated in demo mode. Do not send cryptocurrency.</div>':`<p class="small">Send only ${esc(o.coin.toUpperCase())} on its selected network.</p><div class="amount">${esc(o.pay_amount||'—')}</div><div class="address">${esc(o.address||'Address unavailable')}</div>${o.address?'<canvas class="qr" id="qr"></canvas><button class="ghost" id="copy">Copy address</button>':''}`}<div class="actions"><button class="ghost" id="status">Refresh status</button>${config.demo&&!o.credited_at?'<button class="primary" id="simulate">Simulate confirmation</button>':''}</div></div>`;if($('#qr'))try{const {QRCode}=await import('/voice-sdk.js');if($('#qr'))await QRCode.toCanvas($('#qr'),o.address,{width:150,margin:2})}catch{$('#qr')?.remove()}if($('#copy'))$('#copy').onclick=()=>navigator.clipboard.writeText(o.address).then(()=>toast('Address copied')).catch(()=>toast('Copy unavailable'));$('#status').onclick=async()=>{try{order=await api('/orders/'+o.id);await renderWallet()}catch(e){toast(e.message)}};if($('#simulate'))$('#simulate').onclick=async()=>{try{order=await api('/orders/'+o.id+'/simulate',{});await refresh();await renderWallet();toast('Demo credits added')}catch(e){toast(e.message)}};p.scrollIntoView({behavior:'smooth',block:'nearest'})}
-async function renderProfile(){const contacts=await api('/contacts'),callerIds=(await api('/caller-ids')).callerIds;screen(`<h1 class="heading">Profile</h1><div class="card"><h2>${esc(me.user.name)}</h2><div class="small">${esc(me.tenant.kind)} workspace · ${esc(me.tenant.role)}</div><p>${me.admin?'Platform owner':'Customer account'}</p></div><h3>Caller IDs</h3><div class="card"><form id="caller-id-form"><input name="number" type="tel" required placeholder="+1 780 555 0100"><input name="displayName" maxlength="80" placeholder="Label (optional)" style="margin:8px 0"><button class="ghost">Submit caller ID for verification</button></form>${callerIds.map(c=>`<div class="row"><div><strong>${esc(c.number)}</strong><div class="small">${esc(c.display_name)} · ${esc(c.status)}</div></div>${c.status==='verified'?'<span class="online">VERIFIED</span>':''}</div>`).join('')||'<div class="small">No caller IDs submitted yet.</div>'}<div class="small">Numbers remain pending until an administrator records a valid authorization review.</div></div><h3>Contacts</h3><div class="card"><form id="contact"><input name="name" required maxlength="100" placeholder="Contact name"><input name="number" required type="tel" placeholder="+ international number" style="margin:8px 0"><button class="ghost">Save contact</button></form>${contacts.map(c=>`<div class="row"><div>${esc(c.name)}<div class="small">${esc(c.number)}</div></div><button class="ghost" data-contact="${esc(c.number)}">Call</button></div>`).join('')}</div><button class="ghost" id="logout">Sign out</button>`);$('#caller-id-form').onsubmit=async e=>{e.preventDefault();try{await api('/caller-ids',Object.fromEntries(new FormData(e.target)));toast('Caller ID submitted for verification');await renderProfile()}catch(x){toast(x.message)}};$('#contact').onsubmit=async e=>{e.preventDefault();try{await api('/contacts',Object.fromEntries(new FormData(e.target)));await renderProfile()}catch(x){toast(x.message)}};document.querySelectorAll('[data-contact]').forEach(b=>b.onclick=()=>{digits=b.dataset.contact;go('dialer')});$('#logout').onclick=()=>{sessionStorage.removeItem('dysco-session');location.reload()}}
-async function renderAdmin(){const a=await api('/admin'),carrier=await api('/carrier/status');screen(`<h1 class="heading">Command center</h1><div class="online">⬡ PLATFORM OWNER</div><div class="stats">${stat('Users',a.users)+stat('Tenants',a.tenants)+stat('Active / unresolved',a.active)+stat('Gross purchases',usd(a.purchases))+stat('Outstanding credits',fmt(a.credits))}</div><h3>Carrier connectivity</h3><div class="card"><div class="row"><span>SIPUP API</span><strong>${carrier.sipupConfigured?'CONFIGURED':'NOT CONFIGURED'}</strong></div><div class="row"><span>FreeSWITCH ESL</span><strong>${carrier.freeSwitchConfigured?'CONFIGURED':'NOT CONFIGURED'}</strong></div>${(carrier.errors||[]).map(x=>`<div class="small">${esc(x)}</div>`).join('')}<div class="small">Health probes only. This does not enable or prove live calling.</div></div><h3>Caller ID verification queue</h3><div class="card">${(a.callerIds||[]).map(c=>`<div class="row"><div><strong>${esc(c.number)}</strong><div class="small">${esc(c.display_name)} · tenant ${esc(c.tenant_id)}</div></div><button class="ghost" data-verify-caller="${esc(c.id)}">Verify</button></div>`).join('')||'<div class="small">No pending requests.</div>'}</div><h3>Destination rates</h3><div class="card">${a.rates.map(r=>`<div class="row"><div>${esc(r.label)}<div class="small">${esc(r.prefix)} · ${r.enabled?'Enabled':'Disabled'}</div></div><strong>${fmt(r.milli_per_min)} NXT/min</strong></div>`).join('')}${config.demo?'<form id="rate"><input name="prefix" placeholder="+ prefix" required><input name="label" placeholder="Destination label" required style="margin:8px 0"><input name="rate" type="number" min="1" placeholder="Milli-tokens per minute" required><label><input name="enabled" type="checkbox" checked style="width:auto"> Enabled</label><button class="ghost" style="display:block;margin-top:8px">Save rate</button></form>':'<div class="notice">Live changes locked until step-up authentication is implemented.</div>'}</div><h3>Crypto orders</h3><div class="card">${a.orders.map(o=>`<div class="row"><span>${esc(o.coin)} · ${usd(o.usd_cents)}</span><span class="small">${esc(o.status)}</span></div>`).join('')||'<span class="small">No orders</span>'}</div><h3>Recent sessions</h3><div class="card">${a.calls.map(c=>`<div class="row"><div>${esc(c.label)}<div class="small">${date(c.created_at)}</div></div><span class="small">${esc(c.state)}</span></div>`).join('')||'<span class="small">No calls</span>'}</div>`);document.querySelectorAll('[data-verify-caller]').forEach(b=>b.onclick=async()=>{const method=prompt('Verification method (carrier assignment / authorization review):');if(!method)return;const evidence=prompt('Evidence reference / case ID:');if(!evidence)return;try{await api('/admin/caller-ids/'+b.dataset.verifyCaller+'/verify',{method,evidence});await renderAdmin();toast('Caller ID verified')}catch(x){toast(x.message)}});if($('#rate'))$('#rate').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/admin/rates',{prefix:f.get('prefix'),label:f.get('label'),rate:Number(f.get('rate')),enabled:f.has('enabled')});await renderAdmin();toast('Rate updated')}catch(x){toast(x.message)}}}
-async function login(data){const r=await api('/auth',data);token=r.token;sessionStorage.setItem('dysco-session',token);await bootUser()}
-async function bootUser(){await refresh();const history=await api('/calls');current=history.find(c=>!c.ended_at);if(current){renderCall();schedulePoll()}else renderDialer()}
-async function boot(){try{config=await api('/config');try{tg?.ready();tg?.expand();tg?.setHeaderColor?.('#080d18');tg?.setBackgroundColor?.('#080d18')}catch{}if(token){try{await bootUser();return}catch{token=null;sessionStorage.removeItem('dysco-session')}}if(config.demo)return login({});if(config.surface==='telegram'){if(!tg?.initData)throw Error('Open this deployment from its Telegram Mini App');return login({initData:tg.initData})}root.innerHTML=`<div class="card"><h1>Dysco Dialer</h1><p>Sign in to your independent web account.</p><div id="login-widget"></div></div>`;if(!config.botUsername)throw Error('Configure TELEGRAM_BOT_USERNAME');window.onTelegramAuth=u=>login({widget:u}).catch(e=>toast(e.message));const script=document.createElement('script');script.src='https://telegram.org/js/telegram-widget.js?22';script.async=true;script.setAttribute('data-telegram-login',config.botUsername);script.setAttribute('data-size','large');script.setAttribute('data-onauth','onTelegramAuth(user)');$('#login-widget').append(script)}catch(e){root.innerHTML=`<div class="card"><h1>Unable to initialize</h1><p>${esc(e.message)}</p><button class="ghost" id="retry">Retry</button></div>`;$('#retry').onclick=()=>location.reload()}}
+const $ = s => document.querySelector(s);
+const root = $('#app');
+const tg = window.Telegram?.WebApp;
+const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = n => (Number(n || 0) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
+const usd = c => `$${(Number(c || 0) / 100).toFixed(2)}`;
+const clock = s => { s = Math.max(0, Math.floor(Number(s) || 0)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const dateText = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+const short = n => { const s = String(n || ''); return s.length > 13 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s; };
+
+let config, token = sessionStorage.getItem('dysco-session'), me = null, tab = 'dialer';
+let current = null, receipt = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
+let recentCallerIds = [], dialerDestination = '+', dialerCallerId = localStorage.getItem('dysco-last-caller-id') || '';
+let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
+let contacts = [], adminData = null, toastTimer = null, dtmfOpen = false, fxOpen = false, muted = false, audioInfoOpen = false;
+let fxSettings = { semitones: 0, gain: 1 };
+
+const media = {
+  ua: null, registerer: null, registered: false, registerPromise: null, session: null,
+  fx: null, fxLoading: null, audioContext: null
+};
+
+function haptic(type = 'light') {
+  try { tg?.HapticFeedback?.impactOccurred(type); } catch {}
+}
+function toast(message) {
+  const el = $('#toast'); el.textContent = message; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+}
+function confirmDialog(message) {
+  return new Promise(resolve => {
+    if (tg?.showConfirm) {
+      try { tg.showConfirm(message, ok => resolve(Boolean(ok))); return; } catch {}
+    }
+    resolve(window.confirm(message));
+  });
+}
+
+async function api(path, body, options = {}) {
+  const method = options.method || (body === undefined ? 'GET' : 'POST');
+  const headers = { ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  const init = { method, headers };
+  if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  const response = await fetch(`/api${path}`, init);
+  let data = {};
+  try { data = await response.json(); } catch {}
+  if (response.status === 401 && path !== '/auth') {
+    token = null; sessionStorage.removeItem('dysco-session');
+    throw Error('Session expired. Reopen the Mini App.');
+  }
+  if (!response.ok) throw Error(data.error || `Request failed (${response.status})`);
+  return data;
+}
+
+function syncBackButton() {
+  try {
+    if (current && !current.ended_at || tab !== 'dialer') tg?.BackButton?.show();
+    else tg?.BackButton?.hide();
+  } catch {}
+}
+
+function setupTelegram() {
+  if (!tg) return;
+  try {
+    tg.ready(); tg.expand(); tg.setHeaderColor?.('#080d18'); tg.setBackgroundColor?.('#080d18');
+    tg.onEvent?.('backButtonClicked', async () => {
+      if (current && !current.ended_at) {
+        if (await confirmDialog('End the active call?')) await endCall();
+      } else if (tab !== 'dialer') {
+        go('dialer');
+      }
+    });
+  } catch {}
+}
+
+function navItems() {
+  return [['dialer', '☎', 'Dialer'], ['history', '◷', 'History'], ['wallet', '▣', 'Wallet'], ['contacts', '◎', 'Contacts'], ['profile', '◉', 'Profile'], ...(me?.admin ? [['admin', '⬡', 'Admin']] : [])];
+}
+
+function header() {
+  return `<header class="header"><div class="brand"><div class="logo">◉</div><div><strong>DYSCO DIALER</strong><div class="online">● CALLER ID CONTROL</div></div></div><span class="badge">${config?.carrier === 'freeswitch' ? 'LIVE SIP' : 'LOCAL CARRIER'}</span></header>`;
+}
+
+function nav() {
+  return `<nav class="nav" aria-label="Main navigation">${navItems().map(([id, icon, label]) => `<button data-tab="${id}" class="${tab === id ? 'active' : ''}" ${tab === id ? 'aria-current="page"' : ''}><i aria-hidden="true">${icon}</i>${label}</button>`).join('')}</nav>`;
+}
+
+function screen(html) {
+  root.classList.remove('call-mode');
+  root.innerHTML = header() + `<section class="view">${html}</section>` + nav();
+  document.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => go(button.dataset.tab));
+  syncBackButton();
+}
+
+async function refreshMe() { me = await api('/me'); }
+
+async function boot() {
+  try {
+    config = await api('/config');
+    setupTelegram();
+    if (!token) await login();
+    await refreshMe();
+    const calls = await api('/calls');
+    recentCallerIds = [...new Set(calls.map(c => c.caller_id).filter(Boolean))].slice(0, 8);
+    current = calls.find(c => !c.ended_at) || null;
+    if (current) {
+      if (config.carrier === 'freeswitch') {
+        try { await ensureRegistered(); } catch (error) { toast(`SIP registration: ${error.message}`); }
+      }
+      renderCall(); startCallPolling();
+    } else {
+      renderDialer();
+    }
+  } catch (error) {
+    root.innerHTML = `<div class="card" style="margin-top:20vh"><h1 class="heading">Unable to initialize</h1><p class="small">${esc(error.message)}</p><button class="ghost" id="retry">Retry</button></div>`;
+    $('#retry').onclick = () => location.reload();
+  }
+}
+
+async function login() {
+  const data = {};
+  if (tg?.initData) data.initData = tg.initData;
+  const result = await api('/auth', data);
+  token = result.token;
+  sessionStorage.setItem('dysco-session', token);
+}
+
+async function go(nextTab) {
+  if (current && !current.ended_at) { toast('End the active call first'); return; }
+  tab = nextTab;
+  haptic();
+  try {
+    await refreshMe();
+    if (tab === 'dialer') renderDialer();
+    else if (tab === 'history') await renderHistory();
+    else if (tab === 'wallet') await renderWallet();
+    else if (tab === 'contacts') await renderContacts();
+    else if (tab === 'profile') renderProfile();
+    else if (tab === 'admin') await renderAdmin();
+  } catch (error) { toast(error.message); }
+}
+
+function renderDialer() {
+  tab = 'dialer';
+  screen(`
+    <div class="card balance"><div><div class="label">Available calling credits</div><div class="amount">${fmt(me.wallet.balance_milli - me.wallet.reserved_milli)} <small>NXT</small></div></div><button class="ghost small-btn" id="topup">Top up</button></div>
+    <div class="card">
+      <div class="spoof-tag">CALLER ID SPOOFING ACTIVE</div>
+      <div class="field"><span class="tiny-label">SHOW THIS CALLER ID</span><input id="caller-id" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="Any number, e.g. +17805550100" aria-label="Caller ID to display"></div>
+      <div id="caller-chips" class="chips"></div>
+      <div class="field" style="margin-top:17px"><span class="tiny-label">DESTINATION NUMBER</span><input id="destination" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerDestination)}" placeholder="+12125550148" aria-label="Destination number"></div>
+      <div class="chips" style="margin-top:8px"><button class="chip" id="plus-chip">+</button><span class="small" style="align-self:center">Destination must include country code</span></div>
+      <div id="quote" class="quote">Enter the caller ID you want displayed and the number to call.</div>
+    </div>
+    <div class="keypad" aria-label="Dial pad">${[['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'], ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'], ['*', ''], ['0', '+'], ['#', '']].map(([digit, letters]) => `<button class="key" data-digit="${digit}"><strong>${digit}</strong><span>${letters}</span></button>`).join('')}</div>
+    <button id="start" class="primary" disabled>☎ &nbsp; START SPOOFED CALL</button>
+    <div class="small" style="text-align:center;margin-top:9px">${config.carrier === 'freeswitch' ? 'Browser media is encrypted over WebRTC and routed through SIPUP.' : 'Local carrier adapter active. Production uses FreeSWITCH + SIPUP.'}</div>
+  `);
+  $('#topup').onclick = () => go('wallet');
+  const callerInput = $('#caller-id'), destInput = $('#destination'), startBtn = $('#start'), quoteBox = $('#quote');
+  callerInput.oninput = event => { dialerCallerId = event.target.value; localStorage.setItem('dysco-last-caller-id', dialerCallerId); updateQuote(); };
+  destInput.oninput = event => { dialerDestination = event.target.value; updateQuote(); };
+  const chips = $('#caller-chips');
+  if (recentCallerIds.length) {
+    chips.innerHTML = recentCallerIds.slice(0, 5).map(id => `<button class="chip" data-caller="${esc(id)}">${esc(id)}</button>`).join('');
+    chips.querySelectorAll('[data-caller]').forEach(button => button.onclick = () => {
+      dialerCallerId = button.dataset.caller; callerInput.value = dialerCallerId; localStorage.setItem('dysco-last-caller-id', dialerCallerId); updateQuote();
+    });
+  }
+  document.querySelectorAll('[data-digit]').forEach(button => button.onclick = () => {
+    haptic();
+    const digit = button.dataset.digit;
+    if (digit === '*') return;
+    if (digit === '0') {
+      // regular tap adds zero; the separate plus chip handles +.
+    }
+    dialerDestination += digit === '+' ? '+' : digit;
+    destInput.value = dialerDestination; updateQuote();
+  });
+  $('#plus-chip').onclick = () => {
+    if (!dialerDestination.startsWith('+')) dialerDestination = `+${dialerDestination}`;
+    destInput.value = dialerDestination; destInput.focus(); updateQuote();
+  };
+  quoteBox.textContent = 'Enter the caller ID you want displayed and the number to call.';
+  if (dialerDestination && dialerDestination !== '+') updateQuote();
+  startBtn.onclick = startCall;
+  syncBackButton();
+}
+
+function updateQuote() {
+  quote = null; const seq = ++quoteSeq; clearTimeout(quoteTimer);
+  const q = $('#quote'), b = $('#start'); if (!q || !b) return;
+  b.disabled = true;
+  const dest = (dialerDestination || '').replace(/[\s().-]/g, '');
+  if (!/^\+[1-9]\d{6,14}$/.test(dest) || (dialerCallerId || '').replace(/\D/g, '').length < 3) {
+    q.className = 'quote'; q.textContent = 'Enter 3 to 32 caller-ID digits and a destination in international format.'; return;
+  }
+  q.className = 'quote'; q.textContent = 'Checking destination and line capacity…';
+  quoteTimer = setTimeout(async () => {
+    try {
+      const result = await api('/quote', { destination: dest, callerId: dialerCallerId });
+      if (seq !== quoteSeq || !$('#quote')) return;
+      quote = result;
+      q.className = 'quote ready';
+      q.textContent = `${quote.label} · ${fmt(quote.rate_milli_per_min)} NXT/min · Up to ${clock(quote.max_seconds)} · ${quote.available_lines} line${quote.available_lines === 1 ? '' : 's'} configured`;
+      b.disabled = quote.max_seconds < 1 || quote.available_lines < 1;
+    } catch (error) {
+      if (seq === quoteSeq && $('#quote')) { q.className = 'quote'; q.textContent = error.message; }
+    }
+  }, 180);
+}
+
+function requestKey(caller, destination) {
+  const cached = sessionStorage.getItem('dysco-call-request');
+  if (cached) {
+    try { const v = JSON.parse(cached); if (v.caller === caller && v.destination === destination && Date.now() - v.at < 120000) return v; } catch {}
+  }
+  const value = { key: crypto.randomUUID(), caller, destination, at: Date.now() };
+  sessionStorage.setItem('dysco-call-request', JSON.stringify(value));
+  return value;
+}
+
+async function startCall() {
+  if (!quote || quote.max_seconds < 1 || busy) return;
+  const caller = (dialerCallerId || '').trim(), destination = (dialerDestination || '').replace(/[\s().-]/g, '');
+  busy = true; const button = $('#start'); if (button) button.disabled = true;
+  try {
+    haptic('medium');
+    if (config.carrier === 'freeswitch') await ensureRegistered();
+    const pending = requestKey(caller, destination);
+    const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
+    sessionStorage.removeItem('dysco-call-request');
+    current = result.call; receipt = null; muted = false; dtmfOpen = false; fxOpen = false; audioInfoOpen = false;
+    renderCall(); startCallPolling();
+  } catch (error) {
+    toast(error.message);
+    if (button) button.disabled = false;
+  } finally { busy = false; }
+}
+
+async function ensureRegistered() {
+  if (config.carrier === 'mock') return true;
+  if (media.ua && media.registered) return true;
+  if (media.registerPromise) return media.registerPromise;
+  media.registerPromise = (async () => {
+    const sip = await import('/vendor.js');
+    const credentials = await api('/voice/credentials', {});
+    const uri = sip.UserAgent.makeURI(`sip:${credentials.username}@${credentials.domain}`);
+    if (!uri) throw Error('Invalid SIP identity');
+    const ua = new sip.UserAgent({
+      uri,
+      authorizationUsername: credentials.username,
+      authorizationPassword: credentials.password,
+      displayName: me?.user?.name || 'Dysco caller',
+      transportOptions: { server: credentials.wss_url },
+      sessionDescriptionHandlerFactoryOptions: {
+        peerConnectionConfiguration: { iceServers: credentials.ice_servers || [] }
+      },
+      delegate: {
+        onInvite: invite => receiveInvite(invite, sip)
+      }
+    });
+    await ua.start();
+    const registerer = new sip.Registerer(ua);
+    registerer.stateChange.addListener(state => {
+      if (state === sip.RegistererState.Registered) media.registered = true;
+      if (state === sip.RegistererState.Unregistered || state === sip.RegistererState.Terminated) media.registered = false;
+    });
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; reject(Error('SIP registration timed out')); } }, 12000);
+      const listener = state => {
+        if (settled) return;
+        if (state === sip.RegistererState.Registered) { settled = true; clearTimeout(timer); resolve(); }
+        if (state === sip.RegistererState.Terminated) { settled = true; clearTimeout(timer); reject(Error('SIP registration rejected')); }
+      };
+      registerer.stateChange.addListener(listener);
+      registerer.register().catch(error => { if (!settled) { settled = true; clearTimeout(timer); reject(error); } });
+    });
+    media.ua = ua; media.registerer = registerer; media.registered = true;
+    return true;
+  })().finally(() => { media.registerPromise = null; });
+  return media.registerPromise;
+}
+
+function receiveInvite(invite, sip) {
+  if (media.session) { try { invite.reject(); } catch {} return; }
+  media.session = invite;
+  invite.stateChange.addListener(state => {
+    if (state === sip.SessionState.Established) onSessionEstablished(invite);
+    if (state === sip.SessionState.Terminated) onSessionTerminated(invite);
+  });
+  invite.accept({
+    sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } }
+  }).catch(error => {
+    toast(`Could not answer call media: ${error.message}`);
+    if (current && !current.ended_at) api(`/calls/${current.id}/end`, {}).catch(() => {});
+  });
+}
+
+function onSessionEstablished(invite) {
+  try {
+    const pc = invite.sessionDescriptionHandler?.peerConnection;
+    const remoteTrack = pc?.getReceivers().map(r => r.track).find(track => track?.kind === 'audio');
+    const audio = $('#remote-audio');
+    if (remoteTrack) {
+      audio.srcObject = new MediaStream([remoteTrack]);
+      audio.play().catch(() => {});
+    }
+    updateCallView();
+  } catch (error) { toast(`Audio attachment failed: ${error.message}`); }
+}
+
+function onSessionTerminated(invite) {
+  if (media.session !== invite) return;
+  cleanupFx();
+  media.session = null;
+  const audio = $('#remote-audio'); if (audio) audio.srcObject = null;
+  updateCallView();
+}
+
+async function closeMediaSession() {
+  const session = media.session; media.session = null;
+  if (!session) return;
+  try {
+    const sip = await import('/vendor.js');
+    if (session.state === sip.SessionState.Established) await session.bye();
+    else if (session.state === sip.SessionState.Initial || session.state === sip.SessionState.Establishing) await session.reject?.();
+  } catch {}
+  cleanupFx();
+  const audio = $('#remote-audio'); if (audio) audio.srcObject = null;
+}
+
+async function stopMedia() {
+  await closeMediaSession();
+  try { await media.registerer?.unregister(); } catch {}
+  try { await media.ua?.stop(); } catch {}
+  media.ua = null; media.registerer = null; media.registered = false;
+}
+
+function localSender() {
+  const pc = media.session?.sessionDescriptionHandler?.peerConnection;
+  return pc?.getSenders().find(sender => sender.track?.kind === 'audio') || null;
+}
+
+function stateLabel(state) {
+  return ({ queued: 'QUEUED FOR CARRIER', reserved: 'AUTHORIZING', connecting: 'CONNECTING TO CARRIER', ringing: 'RINGING DESTINATION', connected: '● CALL CONNECTED', ending: 'ENDING / SETTLING', review: 'SETTLEMENT UNDER REVIEW', ended: 'CALL ENDED', failed: 'CALL FAILED' })[state] || String(state || '').toUpperCase();
+}
+
+function renderCall() {
+  if (!current) return;
+  root.classList.add('call-mode');
+  root.innerHTML = header() + `
+    <section class="call-view">
+      <div class="call-hero">
+        <div class="spoof-tag">SPOOFED CALLER ID</div>
+        <div class="call-as">Showing as ${esc(current.caller_id)}</div>
+        <div class="call-target">${esc(current.destination)}</div>
+        <div class="state" id="call-state">${esc(stateLabel(current.state))}</div>
+        <div class="timer" id="call-timer">${clock(callElapsed(current))}</div>
+        <div class="call-message" id="call-message">${esc(callMessage())}</div>
+        <canvas class="core" id="core" width="520" height="200" aria-label="Call activity"></canvas>
+        <div class="stats">
+          <div class="stat"><div class="label">Destination rate</div><strong>${fmt(current.rate_milli_per_min)} NXT/min</strong></div>
+          <div class="stat"><div class="label">Authorized cap</div><strong>${clock(current.max_seconds)}</strong></div>
+        </div>
+        <div class="controls">
+          <button id="mute" aria-pressed="false"><b>◉</b>Mute</button>
+          <button id="keypad" aria-pressed="false"><b>▦</b>Keypad</button>
+          <button id="fx" aria-pressed="false"><b>✦</b>Voice FX</button>
+          <button id="audio" aria-pressed="false" style="grid-column:span 3"><b>◈</b>Audio &amp; media info</button>
+        </div>
+        <div id="dtmf" class="dtmf" hidden>${'123456789*0#'.split('').map(d => `<button data-tone="${d}">${d}</button>`).join('')}</div>
+        <div id="fx-panel" class="fx-panel" hidden>
+          <div class="label">Voice presets</div>
+          <div class="chips" id="fx-presets">
+            ${[['Clean', 0, 1], ['Deep', -3.5, 1], ['Warm', -1.5, 1.05], ['Bright', 3, 1], ['Chipmunk', 6, 1], ['Giant', -6, 1]].map(([label, pitch, gain]) => `<button class="chip" data-fx-label="${label}" data-pitch="${pitch}" data-gain="${gain}">${label}</button>`).join('')}
+          </div>
+          <div class="row"><span class="small">Pitch <span id="pitch-val">0.0</span> st</span><input id="pitch" type="range" min="-7" max="7" step="0.5" value="${fxSettings.semitones}" style="max-width:190px"></div>
+          <div class="row"><span class="small">Output gain <span id="gain-val">1.00</span>×</span><input id="gain" type="range" min="0.4" max="2" step="0.05" value="${fxSettings.gain}" style="max-width:190px"></div>
+          <div class="small">Live browser-side pitch shifting. Clean audio is restored automatically if processing cannot start.</div>
+        </div>
+        <div id="audio-info" class="fx-panel" hidden></div>
+      </div>
+      <div class="end-bar"><button class="primary red" id="end">☎ &nbsp; END CALL</button></div>
+    </section>`;
+  $('#end').onclick = endCall;
+  $('#mute').onclick = toggleMute;
+  $('#keypad').onclick = () => {
+    dtmfOpen = !dtmfOpen; const pad = $('#dtmf'); pad.hidden = !dtmfOpen; $('#keypad').classList.toggle('on', dtmfOpen);
+    haptic(); syncBackButton();
+  };
+  $('#fx').onclick = async () => {
+    fxOpen = !fxOpen; $('#fx-panel').hidden = !fxOpen; $('#fx').classList.toggle('on', fxOpen);
+    if (fxOpen) { try { await ensureFx(); } catch (error) { toast(`Voice FX unavailable: ${error.message}`); } }
+    updateCallView();
+  };
+  $('#audio').onclick = () => { audioInfoOpen = !audioInfoOpen; $('#audio-info').hidden = !audioInfoOpen; $('#audio').classList.toggle('on', audioInfoOpen); updateCallView(); };
+  document.querySelectorAll('[data-tone]').forEach(button => button.onclick = () => sendDtmf(button.dataset.tone));
+  document.querySelectorAll('[data-fx-label]').forEach(button => button.onclick = () => {
+    fxSettings.semitones = Number(button.dataset.pitch); fxSettings.gain = Number(button.dataset.gain);
+    const pitch = $('#pitch'), gain = $('#gain'); if (pitch) pitch.value = fxSettings.semitones; if (gain) gain.value = fxSettings.gain;
+    applyFxSettings().catch(error => toast(error.message)); updateCallView();
+  });
+  if ($('#pitch')) $('#pitch').oninput = event => {
+    fxSettings.semitones = Number(event.target.value); $('#pitch-val').textContent = fxSettings.semitones.toFixed(1);
+    applyFxSettings().catch(error => toast(error.message));
+  };
+  if ($('#gain')) $('#gain').oninput = event => {
+    fxSettings.gain = Number(event.target.value); $('#gain-val').textContent = fxSettings.gain.toFixed(2);
+    applyFxSettings().catch(error => toast(error.message));
+  };
+  updateCallView();
+  syncBackButton();
+}
+
+function callElapsed(call) {
+  if (!call?.started_at) return 0;
+  return Math.min(call.max_seconds, Math.floor((Date.now() - new Date(call.started_at).getTime()) / 1000));
+}
+function callMessage() {
+  if (!current) return '';
+  if (current.state === 'queued' || current.state === 'connecting') return 'Preparing the carrier leg';
+  if (current.state === 'ringing') return 'Destination is ringing';
+  if (current.state === 'connected') {
+    if (config.carrier === 'mock') return 'Connected through local carrier adapter';
+    return media.session ? 'Encrypted media active' : 'Waiting for browser media session';
+  }
+  if (current.state === 'ending') return 'Waiting for carrier confirmation';
+  if (current.state === 'review') return 'Operator review required before settlement';
+  return current.reason || '';
+}
+
+function updateCallView() {
+  if (!current || !$('#call-state')) return;
+  const stateEl = $('#call-state'); if (!stateEl) return;
+  stateEl.textContent = stateLabel(current.state); stateEl.className = `state ${current.state === 'connected' ? 'live' : ''}`;
+  const timer = $('#call-timer'); if (timer) timer.textContent = clock(callElapsed(current));
+  const message = $('#call-message'); if (message) message.textContent = callMessage();
+  const muteButton = $('#mute'); if (muteButton) {
+    muteButton.classList.toggle('on', muted); muteButton.setAttribute('aria-pressed', String(muted));
+    muteButton.disabled = current.state !== 'connected' || config.carrier === 'mock';
+  }
+  const keypadButton = $('#keypad'); if (keypadButton) keypadButton.disabled = current.state !== 'connected' || config.carrier === 'mock';
+  const endButton = $('#end'); if (endButton) endButton.disabled = current.state === 'ending' || current.state === 'review' || busy;
+  const info = $('#audio-info'); if (info && audioInfoOpen) {
+    const sender = localSender();
+    info.innerHTML = `<div class="row"><span class="small">Carrier</span><strong>${esc(config.carrier === 'freeswitch' ? 'FreeSWITCH → SIPUP' : 'Local adapter')}</strong></div>
+      <div class="row"><span class="small">SIP registration</span><strong>${media.registered ? 'Registered' : config.carrier === 'mock' ? 'Not required' : 'Pending'}</strong></div>
+      <div class="row"><span class="small">Browser media session</span><strong>${media.session ? 'Active' : config.carrier === 'mock' ? 'Simulated' : 'Waiting'}</strong></div>
+      <div class="row"><span class="small">Microphone track</span><strong>${sender?.track ? (sender.track.enabled ? 'Live' : 'Muted') : 'Not attached'}</strong></div>
+      <div class="row"><span class="small">Voice FX</span><strong>${media.fx ? `${fxSettings.semitones.toFixed(1)} st / ${fxSettings.gain.toFixed(2)}×` : `${fxSettings.semitones.toFixed(1)} st (not loaded)`}</strong></div>`;
+  }
+  drawPulse();
+  syncBackButton();
+}
+
+function drawPulse() {
+  const canvas = $('#core'); if (!canvas) return;
+  const ctx = canvas.getContext('2d'); const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const t = performance.now() / 1000;
+  const connected = current?.state === 'connected';
+  const color = connected ? '#5ff1ce' : current?.state === 'ringing' ? '#a38aff' : '#65c6ff';
+  ctx.strokeStyle = '#253a50'; ctx.lineWidth = 2;
+  for (let ring = 0; ring < 3; ring++) { ctx.beginPath(); ctx.arc(w / 2, h / 2, 28 + ring * 17, 0, Math.PI * 2); ctx.stroke(); }
+  for (let i = 0; i < 42; i++) {
+    const x = i * (w - 44) / 41 + 22;
+    const amp = connected ? 12 + Math.abs(Math.sin(i * 0.62 + t * 5.2)) * 30 : 5 + Math.sin(i * 0.4 + t * 2) * 3;
+    ctx.fillStyle = i % 7 === 0 ? '#355a70' : color;
+    ctx.fillRect(x - 1.5, h / 2 - amp / 2, 3, amp);
+  }
+  ctx.beginPath(); ctx.arc(w / 2, h / 2, connected ? 46 + Math.sin(t * 3) * 3 : 44, 0, Math.PI * 2);
+  ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.stroke();
+}
+
+function startCallPolling() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    if (!current) return;
+    try {
+      const fresh = await api(`/calls/${current.id}`);
+      current = fresh; updateCallView();
+      if (fresh.ended_at) await showReceipt(fresh);
+      else if (fresh.state === 'review') updateCallView();
+    } catch (error) { const msg = $('#call-message'); if (msg) msg.textContent = 'Call status unavailable. Server caps remain active.'; }
+  }, 700);
+  if (!window.__dyscoPulse) {
+    window.__dyscoPulse = setInterval(() => {
+      if (current && !current.ended_at) {
+        const timer = $('#call-timer'); if (timer) timer.textContent = clock(callElapsed(current));
+        drawPulse();
+      }
+    }, 280);
+  }
+}
+
+function toggleMute() {
+  if (current?.state !== 'connected' || config.carrier === 'mock') return;
+  const sender = localSender();
+  if (!sender?.track) return toast('Media is not ready yet');
+  muted = !muted;
+  sender.track.enabled = !muted;
+  if (media.fx?.originalTrack) media.fx.originalTrack.enabled = !muted;
+  haptic(); updateCallView();
+}
+
+function sendDtmf(digit) {
+  if (current?.state !== 'connected' || config.carrier === 'mock') return toast('DTMF is available on live media');
+  const sender = localSender();
+  if (!sender?.dtmf) return toast('DTMF is not negotiated on this call');
+  sender.dtmf.insertDTMF(digit, 140, 80);
+  haptic();
+}
+
+async function ensureFx() {
+  if (media.fx) return media.fx;
+  if (config.carrier === 'mock') throw Error('Voice FX needs live browser media');
+  if (media.fxLoading) return media.fxLoading;
+  media.fxLoading = (async () => {
+    if (!media.session) throw Error('Wait for the browser media session to connect');
+    const sender = localSender();
+    if (!sender?.track) throw Error('Microphone track is not attached');
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass || !window.AudioWorkletNode) throw Error('AudioWorklet is not supported by this WebView');
+    const ctx = new AudioContextClass();
+    await ctx.resume();
+    await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
+    const node = new AudioWorkletNode(ctx, 'dysco-fx', { parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain } });
+    const originalTrack = sender.track;
+    const source = ctx.createMediaStreamSource(new MediaStream([originalTrack]));
+    const destination = ctx.createMediaStreamDestination();
+    source.connect(node); node.connect(destination);
+    const processedTrack = destination.stream.getAudioTracks()[0];
+    await sender.replaceTrack(processedTrack);
+    media.fx = { ctx, node, source, destination, sender, originalTrack, processedTrack };
+    return media.fx;
+  })().finally(() => { media.fxLoading = null; });
+  return media.fxLoading;
+}
+
+async function applyFxSettings() {
+  const fx = await ensureFx();
+  fx.node.parameters.get('semitones').value = fxSettings.semitones;
+  fx.node.parameters.get('gain').value = fxSettings.gain;
+  if (fx.ctx.state !== 'running') await fx.ctx.resume();
+  try { if (media.session) media.session.unmute?.(); } catch {}
+  const sender = localSender();
+  if (sender?.track && fx.processedTrack) sender.track.enabled = !muted;
+  updateCallView();
+}
+
+function cleanupFx() {
+  const fx = media.fx; media.fx = null;
+  if (!fx) return;
+  try { fx.source.disconnect(); fx.node.disconnect(); fx.destination?.disconnect?.(); fx.ctx.close(); } catch {}
+}
+
+async function endCall() {
+  if (!current || busy) return;
+  busy = true; haptic('medium'); updateCallView();
+  try {
+    const result = await api(`/calls/${current.id}/end`, {});
+    current = result;
+    await closeMediaSession();
+    if (result.ended_at) await showReceipt(result);
+    else updateCallView();
+  } catch (error) { toast(error.message); }
+  finally { busy = false; updateCallView(); }
+}
+
+async function showReceipt(call) {
+  clearInterval(pollTimer); pollTimer = null;
+  await closeMediaSession();
+  try { await refreshMe(); } catch {}
+  receipt = call; current = null; tab = 'dialer';
+  const wallet = me.wallet;
+  root.classList.remove('call-mode');
+  root.innerHTML = header() + `<section class="view call-receipt">
+    <div class="card">
+      <div class="receipt-check">✓</div>
+      <div class="label">Call settled</div>
+      <h1 class="heading">${esc(call.reason || 'Call ended')}</h1>
+      <div class="timer">${clock(call.seconds || 0)}</div>
+      <div class="call-as">Showing as ${esc(call.caller_id)}</div>
+      <div class="call-target">${esc(call.destination)}</div>
+      <div class="stats">
+        <div class="stat"><div class="label">Final charge</div><strong>${fmt(call.charge_milli || 0)} NXT</strong></div>
+        <div class="stat"><div class="label">Balance</div><strong>${fmt(wallet.balance_milli - wallet.reserved_milli)} NXT</strong></div>
+        <div class="stat"><div class="label">Duration billed</div><strong>${clock(call.seconds || 0)}</strong></div>
+        <div class="stat"><div class="label">Reference</div><strong>${esc(String(call.id).slice(0, 8))}</strong></div>
+      </div>
+      <div class="small">${dateText(call.created_at)} · ${call.reconciliation_status === 'matched' ? 'Carrier CDR matched' : call.reconciliation_status === 'mismatch' ? 'CDR mismatch under review' : 'CDR reconciliation pending'}</div>
+      <div class="actions"><button class="primary slim" id="return-dialer">New call</button><button class="ghost" id="redial">Redial</button></div>
+    </div>
+    ${nav()}
+  </section>`;
+  document.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => go(button.dataset.tab));
+  $('#return-dialer').onclick = () => { receipt = null; dialerDestination = '+'; dialerCallerId = call.caller_id; renderDialer(); };
+  $('#redial').onclick = () => {
+    receipt = null; dialerDestination = call.destination; dialerCallerId = call.caller_id;
+    localStorage.setItem('dysco-last-caller-id', dialerCallerId); renderDialer(); updateQuote();
+  };
+  syncBackButton();
+}
+
+async function renderHistory() {
+  const calls = await api('/calls');
+  recentCallerIds = [...new Set(calls.map(c => c.caller_id).filter(Boolean))].slice(0, 8);
+  screen(`<h1 class="heading">Call history</h1><div class="small">Every receipt records the caller ID actually transmitted.</div>
+    <div class="card">${calls.length ? calls.map(call => `<div class="row">
+      <div><strong>${esc(call.destination)}</strong><div class="small">Showing as ${esc(call.caller_id)}</div>
+      <div class="small">${dateText(call.created_at)} · ${esc(stateLabel(call.state))} · ${clock(call.seconds || 0)} · ${fmt(call.charge_milli || 0)} NXT</div></div>
+      <button class="ghost small-btn" data-redial="${esc(call.destination)}" data-caller="${esc(call.caller_id)}">Redial</button>
+    </div>`).join('') : '<div class="empty">No calls yet.</div>'}</div>`);
+  document.querySelectorAll('[data-redial]').forEach(button => button.onclick = () => {
+    dialerDestination = button.dataset.redial; dialerCallerId = button.dataset.caller || dialerCallerId;
+    localStorage.setItem('dysco-last-caller-id', dialerCallerId); renderDialer(); updateQuote();
+  });
+}
+
+function coinMeta(coin) { return config.coins?.[coin] || { name: coin.toUpperCase(), network: coin, symbol: coin.toUpperCase() }; }
+
+async function renderWallet() {
+  tab = 'wallet';
+  clearInterval(orderPoll); orderPoll = null;
+  const [wallet, pkgList, orderList] = await Promise.all([api('/wallet'), api('/packages'), api('/orders')]);
+  walletData = wallet; packages = pkgList; orders = orderList;
+  if (!selectedPackage || !packages.some(p => p.id === selectedPackage)) selectedPackage = packages[0]?.id || null;
+  if (!activeOrder || !activeOrder.credited_at) {
+    const pending = orders.find(o => o.provider_id && !o.credited_at && !['failed', 'expired'].includes(o.status));
+    if (pending) activeOrder = pending;
+  }
+  if (activeOrder) activeOrder = orders.find(o => o.id === activeOrder.id) || activeOrder;
+  const available = wallet.balance_milli - wallet.reserved_milli;
+  screen(`<h1 class="heading">Wallet</h1><div class="small">Buy NXT calling credits with crypto, inside Telegram.</div>
+    <div class="card balance"><div><div class="label">Available balance</div><div class="amount">${fmt(available)} <small>NXT</small></div><div class="small">Reserved: ${fmt(wallet.reserved_milli)} NXT</div></div></div>
+    <div id="payment-slot">${activeOrder ? paymentPanel(activeOrder) : ''}</div>
+    <div class="subhead">Choose credit package</div>
+    <div class="package-grid">${packages.map(p => `<button class="choice ${selectedPackage === p.id ? 'selected' : ''}" data-package="${esc(p.id)}"><small>${esc(p.name || p.id)}</small><strong>${usd(p.usd_cents)}</strong><small>${fmt(p.milli_tokens)} NXT</small></button>`).join('')}</div>
+    <div class="subhead">Pay with crypto</div>
+    <div class="coin-grid">${Object.entries(config.coins || {}).map(([coin, meta]) => `<button class="coin ${selectedCoin === coin ? 'selected' : ''}" data-coin="${coin}"><b>${esc(meta.symbol)}</b><small>${esc(meta.name)}</small><small>${esc(meta.network)}</small></button>`).join('')}</div>
+    <div style="margin-top:12px"><button class="primary" id="buy" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? 'CREATING PAYMENT…' : 'CREATE CRYPTO PAYMENT'}</button></div>
+    <div class="small" style="margin-top:8px">Powered by NOWPayments · BTC, LTC and USDT TRC-20 only</div>
+    <div class="subhead">Orders</div>
+    <div class="card">${orders.length ? orders.map(o => `<div class="row"><div><strong>${usd(o.usd_cents)} · ${esc(coinMeta(o.coin).symbol)}</strong><div class="small">${esc(o.status)} · ${dateText(o.created_at)} · ${fmt(o.milli_tokens)} NXT</div></div>${o.address && !o.credited_at ? `<button class="ghost small-btn" data-view-order="${esc(o.id)}">View</button>` : ''}</div>`).join('') : '<div class="empty">No orders yet.</div>'}</div>
+    <div class="subhead">Ledger</div>
+    <div class="card">${wallet.ledger?.length ? wallet.ledger.map(l => `<div class="row"><div><strong>${esc(l.kind)}</strong><div class="small">${dateText(l.created_at)}</div></div><strong style="color:${l.delta_milli >= 0 ? 'var(--mint)' : 'var(--text)'}">${l.delta_milli > 0 ? '+' : ''}${fmt(l.delta_milli)} NXT</strong></div>`).join('') : '<div class="empty">No ledger entries yet.</div>'}</div>`);
+  const bindWallet = () => {
+    document.querySelectorAll('[data-package]').forEach(button => button.onclick = () => { selectedPackage = button.dataset.package; renderWallet(); });
+    document.querySelectorAll('[data-coin]').forEach(button => button.onclick = () => { selectedCoin = button.dataset.coin; renderWallet(); });
+    document.querySelectorAll('[data-view-order]').forEach(button => button.onclick = () => { activeOrder = orders.find(o => o.id === button.dataset.viewOrder); renderWallet(); });
+    const buy = $('#buy'); if (buy) buy.onclick = createOrder;
+    bindPaymentPanel();
+  };
+  bindWallet();
+  if (activeOrder && !activeOrder.credited_at && activeOrder.address) {
+    renderQr(activeOrder.address);
+    startOrderPolling(activeOrder.id);
+  }
+}
+
+function paymentPanel(order) {
+  const meta = coinMeta(order.coin);
+  return `<div class="card payment">
+    <div class="row" style="border:0;padding-top:0"><div><div class="label">Crypto payment</div><strong>${usd(order.usd_cents)} · ${esc(order.package_id)}</strong></div><span class="badge" id="order-status">${esc(String(order.status).toUpperCase())}</span></div>
+    <div class="small">Send exactly this amount on ${esc(meta.network)} (${esc(meta.symbol)}):</div>
+    <div class="pay-amount" id="pay-amount">${esc(order.pay_amount || '—')} ${esc(meta.symbol)}</div>
+    <div class="qr-wrap"><canvas id="order-qr" width="178" height="178" aria-label="Payment address QR code"></canvas></div>
+    <div class="label">Payment address</div><div class="address">${esc(order.address || 'Waiting for provider address')}</div>
+    ${order.payment_uri ? `<div class="small" style="word-break:break-all">URI: ${esc(order.payment_uri)}</div>` : ''}
+    <div class="small">Network: ${esc(order.network || meta.network)}${order.expires_at ? ` · Expires ${dateText(order.expires_at)}` : ''}</div>
+    <div class="notice" style="margin-top:10px">Send only ${esc(meta.symbol)} on ${esc(meta.network)}. Credit appears after NOWPayments confirms the exact payment.</div>
+    <div class="actions"><button class="ghost" id="copy-address">Copy address</button><button class="ghost" id="sync-order">I have sent it</button></div>
+    <div class="small" id="order-message" style="margin-top:8px">${order.credited_at ? 'Payment credited.' : 'Status updates automatically.'}</div>
+  </div>`;
+}
+
+function bindPaymentPanel() {
+  const copy = $('#copy-address'); if (copy) copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(activeOrder.address); toast('Address copied'); }
+    catch { toast('Copy unavailable'); }
+  };
+  const sync = $('#sync-order'); if (sync) sync.onclick = () => syncOrder(activeOrder.id, true).catch(error => toast(error.message));
+}
+
+async function renderQr(address) {
+  try {
+    const { QRCode } = await import('/vendor.js');
+    const canvas = $('#order-qr'); if (canvas && address) await QRCode.toCanvas(canvas, address, { width: 178, margin: 2, color: { dark: '#07101c', light: '#ffffff' } });
+  } catch {}
+}
+
+async function createOrder() {
+  if (walletLoading || !selectedPackage) return;
+  walletLoading = true; haptic('medium');
+  const buy = $('#buy'); if (buy) { buy.disabled = true; buy.textContent = 'CREATING PAYMENT…'; }
+  try {
+    const order = await api('/orders', { packageId: selectedPackage, coin: selectedCoin });
+    activeOrder = order; walletLoading = false; await renderWallet();
+  } catch (error) { toast(error.message); walletLoading = false; await renderWallet(); }
+  finally { walletLoading = false; }
+}
+
+async function syncOrder(orderId, manual = false) {
+  try {
+    const before = activeOrder?.status;
+    const order = await api(`/orders/${orderId}/sync`, {});
+    activeOrder = order;
+    if (order.credited_at) {
+      clearInterval(orderPoll); orderPoll = null;
+      await refreshMe(); toast(`Payment credited: +${fmt(order.milli_tokens)} NXT`);
+      await renderWallet(); return order;
+    }
+    const status = $('#order-status'); if (status) status.textContent = String(order.status).toUpperCase();
+    const msg = $('#order-message'); if (msg) msg.textContent = `Provider status: ${order.status}${order.actually_paid ? ` · received ${order.actually_paid} ${coinMeta(order.coin).symbol}` : ''}`;
+    if (manual) toast(`Payment status: ${order.status}`);
+    return order;
+  } catch (error) { if (manual) toast(error.message); throw error; }
+}
+function startOrderPolling(orderId) {
+  clearInterval(orderPoll);
+  orderPoll = setInterval(() => { if (tab === 'wallet' && activeOrder && !activeOrder.credited_at) syncOrder(orderId).catch(() => {}); }, 4000);
+}
+
+async function renderContacts() {
+  contacts = await api('/contacts');
+  screen(`<h1 class="heading">Contacts</h1><div class="small">Save destinations for faster spoofed calls.</div>
+    <div class="card"><form id="contact-form" class="form-grid"><input name="name" maxlength="100" placeholder="Contact name" required><input name="number" type="tel" inputmode="tel" placeholder="+ international number" required><button class="ghost">Save contact</button></form></div>
+    <div class="card">${contacts.length ? contacts.map(c => `<div class="row"><div><strong>${esc(c.name)}</strong><div class="small">${esc(c.number)}</div></div><button class="ghost small-btn" data-call-contact="${esc(c.number)}">Call</button></div>`).join('') : '<div class="empty">No contacts yet.</div>'}</div>`);
+  $('#contact-form').onsubmit = async event => {
+    event.preventDefault();
+    try { await api('/contacts', Object.fromEntries(new FormData(event.target))); toast('Contact saved'); await renderContacts(); }
+    catch (error) { toast(error.message); }
+  };
+  document.querySelectorAll('[data-call-contact]').forEach(button => button.onclick = () => {
+    dialerDestination = button.dataset.callContact; renderDialer(); updateQuote();
+  });
+}
+
+function renderProfile() {
+  screen(`<h1 class="heading">Profile</h1>
+    <div class="card"><h2 style="margin:0 0 4px">${esc(me.user.name)}</h2><div class="small">${me.admin ? 'Platform owner' : 'Dysco caller'} · Telegram ${esc(me.user.telegram_id)}</div><div class="small" style="margin-top:8px">Workspace: ${esc(me.tenant.name)} · ${esc(me.tenant.role)}</div></div>
+    <div class="card"><div class="label">Spoofing behavior</div><div class="small">Caller ID is free-form on every call. No ownership verification or approval queue limits what number you present. Saved caller IDs are recent suggestions only.</div></div>
+    <div class="card"><div class="label">Carrier &amp; payments</div><div class="row"><span class="small">Call carrier</span><strong>${esc(config.carrier === 'freeswitch' ? 'FreeSWITCH → SIPUP' : 'Local adapter')}</strong></div><div class="row"><span class="small">Payment provider</span><strong>${esc(config.payments === 'nowpayments' ? 'NOWPayments' : 'Local adapter')}</strong></div><div class="row"><span class="small">Coins</span><strong>BTC · LTC · USDT</strong></div></div>
+    <button class="ghost" id="logout" style="width:100%">Sign out of this session</button>`);
+  $('#logout').onclick = async () => { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); location.reload(); };
+}
+
+async function renderAdmin() {
+  adminData = await api('/admin');
+  const d = adminData;
+  screen(`<h1 class="heading">Command center</h1><div class="small">Owner controls for carrier capacity, rates, orders and reconciliation.</div>
+    <div class="stats">
+      <div class="stat"><div class="label">Users</div><strong>${d.stats.users}</strong></div>
+      <div class="stat"><div class="label">Calls</div><strong>${d.stats.calls}</strong></div>
+      <div class="stat"><div class="label">Active calls</div><strong>${d.stats.active_calls}</strong></div>
+      <div class="stat"><div class="label">Outstanding credits</div><strong>${fmt(d.stats.credits_milli)} NXT</strong></div>
+    </div>
+    <div class="subhead">Carrier lines</div>
+    <div class="card">${d.devices.map(device => `<div class="row"><div><strong><span class="dot ${device.healthy && device.registered ? 'ok' : 'warn'}"></span>${esc(device.gateway_name)}</strong><div class="small">${esc(device.description || device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy · ${device.provisioned_caller_id ? `fallback ${esc(device.provisioned_caller_id)}` : 'per-call spoofing'}</div></div><span class="badge">${device.enabled ? (device.registered ? 'REGISTERED' : 'OFFLINE') : 'DISABLED'}</span></div>`).join('')}
+      <div class="actions"><button class="ghost small-btn" id="health">Refresh carrier health</button><button class="ghost small-btn" id="cdr-sync">Sync SIPUP CDR</button></div>
+    </div>
+    <div class="subhead">Line provisioning</div>
+    <div class="card"><form id="line-form" class="form-grid"><select name="deviceId">${d.devices.map(device => `<option value="${device.id}">${esc(device.gateway_name)}</option>`).join('')}</select><div class="form-grid two"><input name="callerId" placeholder="Fallback +number" type="tel"><input name="maxConcurrent" placeholder="Max calls" type="number" min="1" max="100" value="1"></div><input name="description" placeholder="Description"><button class="ghost">Update line</button></form><div class="small">Provisioning is optional for spoofing. Per-call caller ID is sent in SIP headers; the device ID is only a fallback.</div></div>
+    <div class="subhead">Destination rates</div>
+    <div class="card">${d.rates.map(r => `<div class="row"><div><strong>${esc(r.label)}</strong><div class="small">${esc(r.prefix)} · cost ${fmt(r.provider_cost_micros_per_min)}</div></div><strong>${fmt(r.milli_per_min)} NXT/min</strong></div>`).join('')}</div>
+    <div class="card"><form id="rate-form" class="form-grid"><div class="form-grid two"><input name="prefix" placeholder="+44" required><input name="label" placeholder="United Kingdom" required></div><div class="form-grid two"><input name="rate" type="number" min="1" placeholder="Retail milli-NXT/min" required><input name="providerCost" type="number" min="0" placeholder="Provider cost micros/min" value="0"></div><button class="ghost">Save rate</button></form></div>
+    <div class="subhead">Active calls</div>
+    <div class="card">${d.activeCalls.length ? d.activeCalls.map(c => `<div class="row"><div><strong>${esc(c.caller_id)} → ${esc(c.destination)}</strong><div class="small">${esc(stateLabel(c.state))} · ${esc(c.gateway_name || '—')} · ${dateText(c.created_at)}</div></div>${c.state === 'review' ? `<button class="ghost small-btn" data-resolve="${c.id}">Resolve</button>` : ''}</div>`).join('') : '<div class="empty">No active calls.</div>'}</div>
+    <div class="subhead">Reconciliation attention</div>
+    <div class="card">${d.mismatches.length ? d.mismatches.map(c => `<div class="row"><div><strong>${esc(c.caller_id)} → ${esc(c.destination)}</strong><div class="small">CDR ${esc(c.reconciliation_status)} · ${esc(c.state)} · ${c.seconds ?? '—'}s · ${fmt(c.charge_milli || 0)} NXT</div></div>${c.state === 'review' ? `<button class="ghost small-btn" data-resolve="${c.id}">Resolve</button>` : ''}</div>`).join('') : '<div class="empty">Nothing needs attention.</div>'}</div>
+    <div class="subhead">Recent orders</div>
+    <div class="card">${d.orders.length ? d.orders.map(o => `<div class="row"><div><strong>${usd(o.usd_cents)} · ${esc(o.coin.toUpperCase())}</strong><div class="small">${esc(o.status)} · ${dateText(o.created_at)} · ${esc(o.provider_id || 'no provider id')}</div></div><span class="badge">${o.credited_at ? 'CREDITED' : 'PENDING'}</span></div>`).join('') : '<div class="empty">No orders yet.</div>'}</div>
+  `);
+  $('#health').onclick = async () => { try { await api('/admin/carrier/health', {}); toast('Carrier health refreshed'); await renderAdmin(); } catch (error) { toast(error.message); } };
+  $('#cdr-sync').onclick = async () => { try { const result = await api('/admin/cdr/sync', { days: 1 }); toast(`CDR rows processed: ${result.imported}`); await renderAdmin(); } catch (error) { toast(error.message); } };
+  $('#rate-form').onsubmit = async event => {
+    event.preventDefault(); const form = new FormData(event.target);
+    try {
+      await api('/admin/rates', { prefix: form.get('prefix'), label: form.get('label'), rate: Number(form.get('rate')), providerCost: Number(form.get('providerCost')), enabled: true });
+      toast('Rate saved'); await renderAdmin();
+    } catch (error) { toast(error.message); }
+  };
+  $('#line-form').onsubmit = async event => {
+    event.preventDefault(); const form = new FormData(event.target);
+    try {
+      await api(`/admin/carrier/${form.get('deviceId')}/provision`, { callerId: form.get('callerId') || undefined, description: form.get('description') || undefined, maxConcurrent: Number(form.get('maxConcurrent') || 1) });
+      toast('Carrier line updated'); await renderAdmin();
+    } catch (error) { toast(error.message); }
+  };
+  document.querySelectorAll('[data-resolve]').forEach(button => button.onclick = async () => {
+    const raw = window.prompt('Verified billable seconds for this call:', '0');
+    if (raw === null) return;
+    try { await api(`/admin/calls/${button.dataset.resolve}/resolve`, { seconds: Number(raw) }); toast('Call settled'); await renderAdmin(); }
+    catch (error) { toast(error.message); }
+  });
+}
+
+window.addEventListener('pagehide', () => {
+  if (!current || current.ended_at || !token) return;
+  try {
+    fetch(`/api/calls/${current.id}/end`, { method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
+  } catch {}
+});
+
 boot();

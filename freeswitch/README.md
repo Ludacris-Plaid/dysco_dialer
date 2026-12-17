@@ -1,7 +1,23 @@
 # FreeSWITCH SIPUP edge
 
-This folder contains gateway and dialplan templates for four independent SIPUP registrations. Render the `.xml.template` files using a deployment secret manager. Do not commit rendered files or SIP passwords.
+The `conf/` tree contains templates for:
 
-The four gateways are independent registrations. Their usernames, passwords, provider device IDs and provisioned caller IDs must remain distinct. Do not change a shared gateway's Caller ID during an active call. A caller identity must match the line's provisioned and approved identity before routing.
+- internal profile with WebSocket `:5066` and WSS `:7443`
+- dynamic directory and dialplan fetched from the Node API by `mod_xml_curl`
+- ESL on private networking
+- four independent SIPUP gateway registrations
+- module list
 
-FreeSWITCH must have `mod_sofia`, `mod_event_socket`, `mod_xml_curl` and a WebRTC-capable internal profile configured. The application ESL port should bind to loopback/private networking only. The sample templates are not a complete WebRTC directory service; use `docs/OPERATIONS.md` for the remaining deployment checks.
+Render with:
+
+```sh
+node --env-file=.env scripts/render-freeswitch.mjs /etc/freeswitch
+```
+
+Provide a valid TLS certificate and key at `/etc/freeswitch/tls/wss.pem` (unless the WSS endpoint is terminated by a proxy that forwards to FreeSWITCH). Set public SIP WSS URL in `SIP_WSS_URL` to the exact browser-reachable URL.
+
+Calls are originated by the Node worker over ESL. The browser never chooses gateway or destination directly. The dialplan rejects direct browser dialing. The outbound caller ID comes from server-supplied FreeSWITCH channel variables and is placed in From, P-Asserted-Identity, and Remote-Party-ID.
+
+Keep ESL and XML-CURL on private networks. Open SIP WSS and RTP only as required. FreeSWITCH registration state is probed through `sofia status gateway sipup_01`.
+
+See `docs/OPERATIONS.md` for firewall, credentials, TLS, and live canary checks.

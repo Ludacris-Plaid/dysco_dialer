@@ -1,0 +1,200 @@
+import { sha256 } from '../core.mjs';
+
+const UUID_RE = /^[0-9a-f-]{36}$/i;
+const secs = ms => Math.floor(Math.max(0, ms) / 1000);
+
+export class CallWorker {
+  constructor({ repo, provider, config, logger = console }) {
+    this.repo = repo;
+    this.provider = provider;
+    this.config = config;
+    this.logger = logger;
+    this.running = false;
+    this.timer = null;
+    this.ticking = false;
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    const loop = async () => {
+      if (!this.running) return;
+      await this.tick().catch(error => this.logger.error?.('call worker tick', error.message));
+      if (this.running) this.timer = setTimeout(loop, this.config.workerPollMs);
+    };
+    void loop();
+  }
+
+  async stop() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    while (this.ticking) await new Promise(r => setTimeout(r, 10));
+  }
+
+  async tick() {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      if (this.config.callProvider === 'mock') await this.#mockTransitions();
+      const next = await this.repo.nextQueuedCall();
+      if (next) await this.#originate(next);
+      if (this.config.callProvider === 'freeswitch') await this.#recoverStale();
+      else await this.#recoverMockStale();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  async #originate(call) {
+    const claimed = await this.repo.claimJob(call.id, this.config.workerId, 45);
+    if (!claimed) return;
+    try {
+      const result = await this.provider.originate({ ...claimed.call, caller_name: claimed.call.caller_name || '' });
+      await this.repo.setLeg(call.id, {
+        aLegUuid: result.aLegUuid,
+        voiceUsername: claimed.call.voice_username,
+        state: this.config.callProvider === 'mock' ? 'ringing' : 'connecting'
+      });
+      await this.repo.markJobDone(call.id);
+      if (this.config.callProvider === 'mock') await this.repo.markRinging(call.id);
+      else await this.repo.extendLease(call.id, claimed.call.max_seconds + 120);
+    } catch (error) {
+      this.logger.error?.('origination failed', call.id, error.message);
+      if (claimed.job.attempts < 2) {
+        await this.repo.requeueCall(call.id);
+        await this.repo.retryJob(call.id, error.message, 1);
+      } else {
+        await this.repo.settleCall(call.id, 0, `Origination failed: ${error.message}`);
+      }
+    }
+  }
+
+  async #mockTransitions() {
+    await this.repo.pool.query(
+      `update calls set state='connected',started_at=coalesce(started_at,now()),updated_at=now()
+       where state='ringing' and updated_at < now()-interval '350 milliseconds'`
+    );
+    const due = (await this.repo.pool.query(
+      `select * from calls where state='connected' and ended_at is null
+         and started_at + make_interval(secs=>max_seconds) <= now() limit 20`
+    )).rows;
+    for (const call of due) await this.repo.settleCall(call.id, call.max_seconds, 'Duration limit reached');
+  }
+
+  async #recoverMockStale() {
+    const staleEnding = (await this.repo.pool.query(
+      `select * from calls where state='ending' and ended_at is null and updated_at < now()-interval '1 second' limit 20`
+    )).rows;
+    for (const call of staleEnding) {
+      const seconds = call.started_at ? Math.min(call.max_seconds, secs(Date.now() - new Date(call.started_at).getTime())) : 0;
+      await this.repo.settleCall(call.id, seconds, 'User ended');
+    }
+  }
+
+  async #recoverStale() {
+    const jobs = await this.repo.staleJobs();
+    for (const job of jobs) {
+      const taken = await this.repo.takeoverJob(job.id, this.config.workerId);
+      if (!taken) continue;
+      if (!job.a_leg_uuid && job.call_state === 'connecting') {
+        await this.repo.requeueCall(job.call_id);
+        await this.repo.retryJob(job.call_id, 'Worker lease expired before origination', 1);
+      } else {
+        await this.repo.markJobDone(job.call_id, 'Recovered after worker lease expiry');
+      }
+    }
+    const stale = (await this.repo.pool.query(
+      `select * from calls where ended_at is null and state not in ('ended','review') and (
+         (state in ('queued','connecting','ringing') and coalesce(started_at,updated_at) < now()-interval '60 seconds') or
+         (state='connected' and started_at + make_interval(secs=>max_seconds+15) < now()) or
+         (state='ending' and updated_at < now()-interval '12 seconds')
+       ) limit 30`
+    )).rows;
+    for (const call of stale) {
+      let seconds = 0;
+      if (call.started_at) {
+        seconds = Math.min(call.max_seconds, secs(Date.now() - new Date(call.started_at).getTime()));
+      }
+      try {
+        await this.provider.hangup(call);
+        if (call.state === 'queued' || !call.a_leg_uuid) {
+          await this.repo.settleCall(call.id, 0, 'No answer');
+        } else {
+          await this.repo.settleCall(call.id, seconds, call.state === 'connected' ? 'Server duration cap' : 'Recovered after missed hangup');
+        }
+      } catch (error) {
+        await this.repo.markReview(call.id, `Recovery hangup failed: ${error.message}`);
+      }
+    }
+  }
+
+  async handleEvent(event) {
+    const name = event['Event-Name'];
+    if (!name || name === 'BACKGROUND_JOB') return;
+    const uniqueId = event['Unique-ID'];
+    const callId = event['variable_dysco_call_id'];
+    let call = callId && UUID_RE.test(callId)
+      ? await this.repo.getCallById(callId)
+      : UUID_RE.test(uniqueId || '') ? await this.repo.findCallByLeg(uniqueId) : null;
+    if (!call) return;
+    const sequence = event['Event-Sequence'] || event['Event-Date-Timestamp'] || uniqueId;
+    const eventKey = sha256(`${name}:${uniqueId || ''}:${sequence}`);
+    await this.repo.recordCallEvent(call.id, eventKey, name, event);
+
+    if (name === 'CHANNEL_PROGRESS' || name === 'CHANNEL_PROGRESS_MEDIA') {
+      if (UUID_RE.test(uniqueId) && uniqueId !== call.a_leg_uuid) {
+        await this.repo.setLeg(call.id, { bLegUuid: uniqueId });
+        await this.repo.markRinging(call.id);
+      }
+      return;
+    }
+
+    if (name === 'CHANNEL_ANSWER') {
+      if (UUID_RE.test(uniqueId) && uniqueId !== call.a_leg_uuid) {
+        const wasConnected = call.state === 'connected' && call.started_at;
+        await this.repo.setLeg(call.id, { bLegUuid: uniqueId });
+        const connected = await this.repo.markConnected(call.id);
+        if (!wasConnected && connected?.started_at) {
+          await this.provider.hardCap(connected, uniqueId);
+          await this.repo.extendLease(call.id, connected.max_seconds + 120);
+        }
+      }
+      return;
+    }
+
+    if (name === 'CHANNEL_BRIDGE') {
+      const a = event['Bridge-A-Unique-ID'];
+      const b = event['Bridge-B-Unique-ID'];
+      const bLeg = [a, b].find(id => UUID_RE.test(id || '') && id !== call.a_leg_uuid) || null;
+      if (bLeg) await this.repo.setLeg(call.id, { bLegUuid: bLeg });
+      const wasConnected = call.state === 'connected' && call.started_at;
+      const connected = await this.repo.markConnected(call.id);
+      if (!wasConnected && connected?.started_at) {
+        const capLeg = bLeg || connected.b_leg_uuid || uniqueId;
+        await this.provider.hardCap(connected, capLeg);
+        await this.repo.extendLease(call.id, connected.max_seconds + 120);
+      }
+      return;
+    }
+
+    if (name === 'CHANNEL_HANGUP_COMPLETE') {
+      call = await this.repo.getCallById(call.id);
+      if (!call || call.ended_at) return;
+      await this.provider.cancelCap(call.id);
+      const isALeg = uniqueId === call.a_leg_uuid;
+      if (isALeg && call.b_leg_uuid && call.started_at && call.state !== 'ending') {
+        await this.repo.markEnding(call.id);
+        try { await this.provider.hangup({ ...call, a_leg_uuid: null }); }
+        catch (error) { await this.repo.markReview(call.id, `Remote hangup failed: ${error.message}`); }
+        return;
+      }
+      const billsec = Number.parseInt(event['variable_billsec'], 10);
+      let seconds = Number.isFinite(billsec) && billsec >= 0
+        ? billsec
+        : call.started_at ? secs(Date.now() - new Date(call.started_at).getTime()) : 0;
+      if (!call.started_at) seconds = 0;
+      const reason = event['variable_hangup_cause'] || event['Hangup-Cause'] || 'completed';
+      await this.repo.settleCall(call.id, seconds, reason);
+    }
+  }
+}

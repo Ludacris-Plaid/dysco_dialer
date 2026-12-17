@@ -1,24 +1,107 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SipupClient} from '../src/carriers/sipup-client.mjs';
-import {GatewayPool} from '../src/voice/gateway-pool.mjs';
+import { SipupClient } from '../src/carriers/sipup-client.mjs';
+import { NowPaymentsClient, MockPaymentsClient } from '../src/carriers/nowpayments.mjs';
+import { buildOriginateCommand } from '../src/voice/freeswitch.mjs';
 
 test('SIPUP client authenticates and reads documented resources', async () => {
-  const seen=[];
-  const client=new SipupClient({apiKey:'test-secret',fetchImpl:async(url,opts)=>{seen.push({url,opts});return new Response(JSON.stringify({ok:true}),{status:200,headers:{'Content-Type':'application/json'}})}});
-  assert.deepEqual(await client.listDevices(),{ok:true});
-  assert.equal(seen[0].url,'https://sipup.org/api/v1/external/devices');
-  assert.equal(seen[0].opts.headers.Authorization,'Bearer test-secret');
+  const seen = [];
+  const client = new SipupClient({
+    apiKey: 'test-secret',
+    fetchImpl: async (url, options) => {
+      seen.push({ url, options });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  assert.deepEqual(await client.listDevices(), { ok: true });
+  assert.equal(seen[0].url, 'https://sipup.org/api/v1/external/devices');
+  assert.equal(seen[0].options.headers.Authorization, 'Bearer test-secret');
 });
 
-test('gateway pool enforces identity, health, registration and capacity',()=>{
-  const pool=new GatewayPool({gateways:[
-    {name:'sipup_01',enabled:true,healthy:true,registered:true,provisionedCallerId:'+17805550100',maxConcurrent:1},
-    {name:'sipup_02',enabled:true,healthy:false,registered:true,provisionedCallerId:'+17805550100',maxConcurrent:1},
-    {name:'sipup_03',enabled:true,healthy:true,registered:true,provisionedCallerId:'+17805550200',maxConcurrent:1}
-  ]});
-  const a=pool.reserve({callerId:'+17805550100'});assert.equal(a.gateway.name,'sipup_01');
-  assert.throws(()=>pool.reserve({callerId:'+17805550100'}),/No registered SIPUP line/);
-  a.release();assert.equal(pool.reserve({callerId:'+17805550100'}).gateway.name,'sipup_01');
-  assert.throws(()=>pool.reserve({callerId:'+17805550999'}),/No registered SIPUP line/);
+test('SIPUP device operations use documented number/name and SRTP payloads', async () => {
+  const seen = [];
+  const client = new SipupClient({
+    apiKey: 'key',
+    fetchImpl: async (url, options) => {
+      seen.push({ url, options, body: options.body ? JSON.parse(options.body) : null });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  await client.updateDeviceCallerId(123, '33787300133', 'Support');
+  await client.updateDeviceSrtp(123, true);
+  assert.deepEqual(seen[0].body, { number: '33787300133', name: 'Support' });
+  assert.equal(seen[1].body.enabled, true);
+  assert.match(seen[1].url, /\/devices\/123\/srtp-encryption$/);
+});
+
+test('SIPUP retries honor Retry-After exactly instead of capping at five seconds', async () => {
+  const sleeps = [];
+  let calls = 0;
+  const client = new SipupClient({
+    apiKey: 'key',
+    sleep: async ms => sleeps.push(ms),
+    fetchImpl: async () => {
+      calls++;
+      if (calls === 1) return new Response(JSON.stringify({ error: 'rate limit' }), { status: 429, headers: { 'retry-after': '60' } });
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  assert.deepEqual(await client.listDevices(), { data: [] });
+  assert.deepEqual(sleeps, [60000]);
+});
+
+test('NOWPayments client creates and reads a normalized payment', async () => {
+  const seen = [];
+  const client = new NowPaymentsClient({
+    apiKey: 'now-key',
+    fetchImpl: async (url, options) => {
+      seen.push({ url, options });
+      return new Response(JSON.stringify({
+        payment_id: '555', payment_status: 'waiting', pay_address: 'bc1qtest', pay_amount: '0.00123456',
+        actually_paid: 0, price_amount: '5.00', price_currency: 'usd', pay_currency: 'btc', order_id: 'order-1'
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  const created = await client.createPayment({ amountUsd: 5, coin: 'btc', orderId: 'order-1', ipnUrl: 'https://x/hooks/nowpayments', description: 'Credits' });
+  assert.equal(created.providerId, '555');
+  assert.equal(created.address, 'bc1qtest');
+  assert.equal(seen[0].options.headers['x-api-key'], 'now-key');
+  assert.equal(JSON.parse(seen[0].options.body).pay_currency, 'btc');
+  const fetched = await client.getPayment('555');
+  assert.equal(fetched.orderId, 'order-1');
+  assert.equal(fetched.priceAmount, '5.00');
+});
+
+test('mock payment provider retains exact order amount and can settle', async () => {
+  const provider = new MockPaymentsClient();
+  const payment = await provider.createPayment({ amountUsd: 12.5, coin: 'usdttrc20', orderId: 'o1' });
+  assert.equal(payment.status, 'waiting');
+  assert.equal(payment.payCurrency, 'usdttrc20');
+  const done = await provider.getPayment(payment.providerId);
+  assert.equal(done.status, 'finished');
+  assert.equal(done.priceAmount, '12.50');
+});
+
+test('FreeSWITCH originate sets requested caller ID on outbound SIP headers', () => {
+  const command = buildOriginateCommand({
+    gateway: 'sipup_01', destination: '+12125550148', callerId: '+442071838750', callerName: 'Support',
+    aUuid: '11111111-1111-4111-8111-111111111111', callId: '22222222-2222-4222-8222-222222222222',
+    extension: 'u1234567890abcdef1234', domain: 'dysco.local', maxSeconds: 300
+  });
+  assert.match(command, /^bgapi originate /);
+  assert.match(command, /origination_caller_id_number=\+442071838750/);
+  assert.match(command, /effective_caller_id_number=\+442071838750/);
+  assert.match(command, /sip_from_user=442071838750/);
+  assert.match(command, /sip_h_P-Asserted-Identity=<sip:\+442071838750@/);
+  assert.match(command, /sip_h_Remote-Party-ID=<sip:\+442071838750@/);
+  assert.match(command, /export_vars=/);
+  assert.match(command, /user\/u1234567890abcdef1234@dysco\.local &bridge\(sofia\/gateway\/sipup_01\/\+12125550148\)$/);
+});
+
+test('FreeSWITCH originate rejects channel-variable and SIP header injection', () => {
+  assert.throws(() => buildOriginateCommand({
+    gateway: 'sipup_01', destination: '+12125550148', callerId: '+1,2',
+    aUuid: '11111111-1111-4111-8111-111111111111', callId: '22222222-2222-4222-8222-222222222222',
+    extension: 'u1234567890abcdef1234', domain: 'dysco.local', maxSeconds: 300
+  }), /Invalid caller ID/);
 });

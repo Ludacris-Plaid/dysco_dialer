@@ -1,0 +1,374 @@
+import http from 'node:http';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  COINS, COIN_META, centsToDecimal, compareDecimal, normalizeNumber, safeEqual, telegramIdentity,
+  verifyIpn, verifySessionToken, sessionToken, uuid
+} from './core.mjs';
+import { publicCall, httpError } from './repository.mjs';
+
+const publicDir = resolve(fileURLToPath(new URL('../public', import.meta.url)));
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.map': 'application/json'
+};
+
+function sendJson(res, status, body) {
+  if (res.writableEnded) return;
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function sendText(res, status, body, type = 'text/plain; charset=utf-8') {
+  if (res.writableEnded) return;
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+async function readBody(req, maxBytes = 65536) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw httpError('Body too large', 413);
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw) return {};
+  const type = req.headers['content-type'] || '';
+  if (type.includes('application/json')) {
+    try { return JSON.parse(raw); } catch { throw httpError('Invalid JSON body', 400); }
+  }
+  if (type.includes('application/x-www-form-urlencoded')) {
+    const params = new URLSearchParams(raw);
+    if (new Set(params.keys()).size !== [...params.keys()].length) throw httpError('Duplicate form fields', 400);
+    return Object.fromEntries(params);
+  }
+  return raw;
+}
+
+function basicAuth(header) {
+  if (!header?.startsWith('Basic ')) return null;
+  const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+  const index = decoded.indexOf(':');
+  return index < 0 ? null : [decoded.slice(0, index), decoded.slice(index + 1)];
+}
+
+function xmlParams(body) {
+  const out = {};
+  for (const match of body.matchAll(/<param\s+name=["']([^"']+)["']\s+value=["']([^"']*)["']\s*\/?>/gi)) out[match[1]] = match[2];
+  return out;
+}
+
+export function createApp({ config, repo, provider, paymentProvider, sipupClient = null, logger = console }) {
+  const isAdmin = user => Boolean(config.ownerTelegramId)
+    ? String(user.telegram_id) === String(config.ownerTelegramId)
+    : Boolean(config.dev && config.devAuth);
+  const publicUser = user => ({
+    id: user.id, name: user.name, telegram_id: user.telegram_id,
+    admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role
+  });
+  const publicOrder = order => ({
+    id: order.id, package_id: order.package_id, usd_cents: order.usd_cents, milli_tokens: order.milli_tokens,
+    coin: order.coin, status: order.status, provider: order.provider, provider_id: order.provider_id,
+    address: order.address, pay_amount: order.pay_amount, actually_paid: order.actually_paid,
+    price_amount: order.price_amount, price_currency: order.price_currency, payment_uri: order.payment_uri,
+    network: order.network, expires_at: order.expires_at, created_at: order.created_at,
+    credited_at: order.credited_at, last_checked_at: order.last_checked_at, error: order.error
+  });
+
+  async function authenticate(req) {
+    const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!raw) throw httpError('Unauthorized', 401);
+    let session;
+    try { session = verifySessionToken(raw, config.sessionSecret); } catch (error) { throw httpError(error.message || 'Unauthorized', 401); }
+    const user = await repo.getSessionUser(session.uid);
+    if (Number(session.sv) !== Number(user.session_version)) throw httpError('Session revoked', 401);
+    return user;
+  }
+
+  async function validatePayment(order, payment) {
+    if (!payment.providerId || String(payment.providerId) !== String(order.provider_id)) throw httpError('Payment ID mismatch', 409);
+    if (String(payment.orderId || '') !== String(order.id)) throw httpError('Payment order mismatch', 409);
+    if (String(payment.payCurrency || '').toLowerCase() !== order.coin) throw httpError('Payment asset mismatch', 409);
+    if (String(payment.priceCurrency || '').toLowerCase() !== 'usd') throw httpError('Payment fiat currency mismatch', 409);
+    if (!payment.priceAmount || compareDecimal(payment.priceAmount, centsToDecimal(order.usd_cents)) !== 0) throw httpError('Payment price mismatch', 409);
+    if (payment.status === 'finished') {
+      if (!payment.payAmount || !payment.actuallyPaid) throw httpError('Payment amount missing', 409);
+      if (compareDecimal(payment.actuallyPaid, payment.payAmount) < 0) {
+        return { ...payment, status: 'partially_paid' };
+      }
+    }
+    return payment;
+  }
+
+  async function syncOrderById(orderId, { force = false } = {}) {
+    const order = await repo.getOrderById(orderId);
+    if (order.credited_at) return order;
+    if (!order.provider_id) throw httpError('Payment provider has not created this order yet', 409);
+    if (!force && order.last_checked_at && Date.now() - new Date(order.last_checked_at).getTime() < config.paymentPollMinMs) return order;
+    const payment = await paymentProvider.getPayment(order.provider_id);
+    const validated = await validatePayment(order, payment);
+    if (validated.status === 'finished') return repo.creditOrder(order.id, validated);
+    return repo.updateOrderStatus(order.id, validated);
+  }
+
+  async function syncCdr(days = 1) {
+    if (!sipupClient) throw httpError('SIPUP API key is not configured', 409);
+    const end = new Date();
+    const start = new Date(end.getTime() - Math.max(1, Math.min(31, days)) * 86400000);
+    const format = date => date.toISOString().slice(0, 19).replace('T', ' ');
+    let cursor = null;
+    let imported = 0;
+    for (let page = 0; page < 20; page++) {
+      const result = await sipupClient.cdr({ date_from: format(start), date_to: format(end), limit: 500, ...(cursor ? { cursor } : {}) });
+      for (const row of result.data || []) {
+        await repo.importCdrRow(row);
+        imported++;
+      }
+      cursor = result.meta?.next_cursor || null;
+      if (!cursor) break;
+    }
+    return { imported };
+  }
+
+  async function route(req, res, url) {
+    const method = req.method || 'GET';
+    const path = url.pathname;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+    res.setHeader('Content-Security-Policy',
+      `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; ` +
+      `img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ${config.sipWssUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
+
+    if (path.startsWith('/api/') && method !== 'GET' && req.headers.origin && req.headers.origin !== config.origin) {
+      throw httpError('Cross-origin request rejected', 403);
+    }
+
+    if (path === '/health' && method === 'GET') {
+      const dbOk = await repo.pool.query('select 1').then(() => true).catch(() => false);
+      return sendJson(res, 200, { ok: dbOk, carrier: config.callProvider, payments: config.paymentsProvider });
+    }
+
+    if (path.startsWith('/hooks/') === false && path !== '/freeswitch/xml' && !path.startsWith('/api/')) {
+      const relative = path === '/' ? 'index.html' : decodeURIComponent(path.slice(1));
+      const file = resolve(publicDir, relative);
+      if (!file.startsWith(publicDir) || !existsSync(file) || !statSync(file).isFile()) throw httpError('Not found', 404);
+      return sendText(res, 200, readFileSync(file), MIME[extname(file)] || 'application/octet-stream');
+    }
+
+    if (path === '/api/config' && method === 'GET') {
+      return sendJson(res, 200, {
+        devAuth: config.devAuth,
+        telegramBotUsername: config.telegramBotUsername,
+        carrier: config.callProvider,
+        payments: config.paymentsProvider,
+        coins: COIN_META,
+        maxCallSeconds: config.maxCallSeconds,
+        currency: 'NXT'
+      });
+    }
+
+    if (path === '/api/auth' && method === 'POST') {
+      const body = await readBody(req);
+      let identity;
+      if (config.devAuth && !body.initData) {
+        identity = { id: config.devTelegramId, name: config.devName, hash: null };
+      } else {
+        try { identity = telegramIdentity(body.initData, config.telegramBotToken); }
+        catch (error) { throw httpError(error.message || 'Authentication failed', 401); }
+        await repo.authReplay(identity.hash);
+      }
+      const user = await repo.bootstrapUser(identity);
+      return sendJson(res, 200, { token: sessionToken(user, config.sessionSecret), user: publicUser(user) });
+    }
+
+    if (path === '/freeswitch/xml' && method === 'POST') {
+      const credentials = basicAuth(req.headers.authorization || '');
+      if (!config.freeswitch.xmlPassword || !credentials ||
+          !safeEqual(credentials[0], config.freeswitch.xmlUsername) ||
+          !safeEqual(credentials[1], config.freeswitch.xmlPassword)) throw httpError('Forbidden', 403);
+      const body = await readBody(req, 262144);
+      const params = xmlParams(String(body));
+      const section = params.section || '';
+      if (section === 'directory') {
+        const username = params.user || params.username || '';
+        const credential = await repo.getSipCredential(username);
+        const wrongPassword = params.pass && credential && !safeEqual(credential.password, params.pass);
+        if (!credential || wrongPassword) {
+          return sendText(res, 200, '<document type="freeswitch/xml"><section name="result"><result status="not found"/></section></document>', 'text/xml');
+        }
+        return sendText(res, 200, provider.directoryXml({ username: credential.username, password: credential.password, name: credential.name }), 'text/xml');
+      }
+      if (section === 'dialplan') {
+        return sendText(res, 200, provider.emptyDialplanXml ? provider.emptyDialplanXml() : '<document type="freeswitch/xml"><section name="dialplan"></section></document>', 'text/xml');
+      }
+      return sendText(res, 200, '<document type="freeswitch/xml"><section name="result"><result status="not found"/></section></document>', 'text/xml');
+    }
+
+    if (path === '/hooks/nowpayments' && method === 'POST') {
+      if (config.paymentsProvider !== 'nowpayments') throw httpError('Payment hook disabled', 403);
+      const body = await readBody(req);
+      if (!verifyIpn(body, req.headers['x-nowpayments-sig'], config.nowpayments.ipnSecret)) throw httpError('Invalid payment signature', 403);
+      const order = (await repo.pool.query('select id from orders where provider_id=$1', [String(body.payment_id || '')])).rows[0];
+      if (!order) return sendJson(res, 200, { ok: true, ignored: true });
+      const updated = await syncOrderById(order.id, { force: true });
+      return sendJson(res, 200, { ok: true, status: updated.status });
+    }
+
+    const user = await authenticate(req);
+    const admin = isAdmin(user);
+
+    if (path === '/api/me' && method === 'GET') {
+      const data = await repo.me(user);
+      return sendJson(res, 200, { ...data, user: { ...data.user, admin }, admin });
+    }
+    if (path === '/api/rates' && method === 'GET') {
+      return sendJson(res, 200, (await repo.pool.query('select prefix,label,milli_per_min from rates where enabled order by label')).rows);
+    }
+    if (path === '/api/voice/credentials' && method === 'POST') {
+      return sendJson(res, 200, await repo.voiceCredentials(user));
+    }
+    if (path === '/api/quote' && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await repo.quote(user, body.destination));
+    }
+    if (path === '/api/calls' && method === 'GET') {
+      return sendJson(res, 200, await repo.listCalls(user));
+    }
+    if (path === '/api/calls' && method === 'POST') {
+      const body = await readBody(req);
+      const call = await repo.reserveCall(user, {
+        callerId: body.callerId, destination: body.destination, idempotencyKey: body.idempotencyKey
+      });
+      return sendJson(res, call.duplicate ? 200 : 201, { call: publicCall(call), duplicate: call.duplicate });
+    }
+    const callEnd = path.match(/^\/api\/calls\/([\w-]+)\/end$/);
+    if (callEnd && method === 'POST') {
+      const result = await repo.requestEnd(user, callEnd[1]);
+      if (result.action === 'none' || result.action === 'settled') return sendJson(res, 200, publicCall(result.call));
+      if (config.callProvider === 'mock') {
+        const seconds = result.call.started_at
+          ? Math.min(result.call.max_seconds, Math.floor((Date.now() - new Date(result.call.started_at).getTime()) / 1000)) : 0;
+        return sendJson(res, 200, publicCall(await repo.settleCall(result.call.id, seconds, 'User ended')));
+      }
+      try { await provider.hangup(result.call); }
+      catch (error) { throw httpError(`Carrier hangup unconfirmed: ${error.message}`, 502); }
+      return sendJson(res, 202, publicCall(result.call));
+    }
+    const callGet = path.match(/^\/api\/calls\/([\w-]+)$/);
+    if (callGet && method === 'GET') {
+      return sendJson(res, 200, publicCall(await repo.getCall(user, callGet[1])));
+    }
+    if (path === '/api/wallet' && method === 'GET') return sendJson(res, 200, await repo.wallet(user));
+    if (path === '/api/packages' && method === 'GET') {
+      return sendJson(res, 200, (await repo.pool.query('select * from packages where enabled order by usd_cents')).rows);
+    }
+    if (path === '/api/contacts' && method === 'GET') return sendJson(res, 200, await repo.listContacts(user));
+    if (path === '/api/contacts' && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 201, await repo.saveContact(user, body.name, body.number));
+    }
+    if (path === '/api/orders' && method === 'GET') return sendJson(res, 200, (await repo.listOrders(user)).map(publicOrder));
+    if (path === '/api/orders' && method === 'POST') {
+      const body = await readBody(req);
+      if (!COINS.includes(body.coin)) throw httpError('Unsupported coin', 400);
+      const order = await repo.createOrder(user, body.packageId, body.coin);
+      try {
+        const payment = await paymentProvider.createPayment({
+          amountUsd: order.usd_cents / 100, coin: order.coin, orderId: order.id,
+          ipnUrl: config.nowpayments.ipnUrl, description: `Dysco Dialer ${order.package_id} calling credits`
+        });
+        if (!payment.providerId || !payment.address || !payment.payAmount) throw httpError('Payment provider returned incomplete instructions', 502);
+        return sendJson(res, 201, publicOrder(await repo.attachOrderProvider(order.id, payment)));
+      } catch (error) {
+        await repo.failOrder(order.id, error.message);
+        throw httpError(error.message, error.status || 502);
+      }
+    }
+    const orderSync = path.match(/^\/api\/orders\/([\w-]+)\/sync$/);
+    if (orderSync && method === 'POST') {
+      await repo.getOrder(user, orderSync[1]);
+      return sendJson(res, 200, publicOrder(await syncOrderById(orderSync[1], { force: true })));
+    }
+    const orderGet = path.match(/^\/api\/orders\/([\w-]+)$/);
+    if (orderGet && method === 'GET') return sendJson(res, 200, publicOrder(await repo.getOrder(user, orderGet[1])));
+
+    if (path.startsWith('/api/admin')) {
+      if (!admin) throw httpError('Forbidden', 403);
+      if (path === '/api/admin' && method === 'GET') {
+        return sendJson(res, 200, { ...(await repo.adminOverview()), services: { carrier: config.callProvider, payments: config.paymentsProvider, sipupConfigured: Boolean(sipupClient) } });
+      }
+      if (path === '/api/admin/rates' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, await repo.adminSetRate(body));
+      }
+      const provision = path.match(/^\/api\/admin\/carrier\/([\w-]+)\/provision$/);
+      if (provision && method === 'POST') {
+        const body = await readBody(req);
+        const device = (await repo.pool.query('select * from carrier_devices where id=$1', [provision[1]])).rows[0];
+        if (!device) throw httpError('Carrier line not found', 404);
+        const busy = (await repo.pool.query(
+          `select count(*)::int n from gateway_leases where carrier_device_id=$1 and released_at is null and expires_at>now()`, [device.id]
+        )).rows[0].n;
+        if (body.callerId && busy > 0) throw httpError('Line is busy; wait before changing its provisioned caller ID', 409);
+        let callerId = null;
+        if (body.callerId) {
+          callerId = normalizeNumber(body.callerId).replace(/^\+/, '');
+        }
+        if (body.callerId && device.provider === 'sipup') {
+          if (!sipupClient) throw httpError('SIPUP API key not configured', 409);
+          await sipupClient.updateDeviceCallerId(device.provider_device_id, callerId, body.description || '');
+        }
+        const updated = await repo.updateDevice(device.id, {
+          provisionedCallerId: body.callerId ? normalizeNumber(body.callerId) : null,
+          description: body.description,
+          maxConcurrent: body.maxConcurrent === undefined ? null : Number(body.maxConcurrent),
+          enabled: body.enabled === undefined ? null : Boolean(body.enabled)
+        });
+        return sendJson(res, 200, updated);
+      }
+      const resolve = path.match(/^\/api\/admin\/calls\/([\w-]+)\/resolve$/);
+      if (resolve && method === 'POST') {
+        const body = await readBody(req);
+        if (!Number.isInteger(body.seconds) || body.seconds < 0) throw httpError('seconds must be a non-negative integer', 400);
+        return sendJson(res, 200, publicCall(await repo.resolveReview(resolve[1], body.seconds)));
+      }
+      if (path === '/api/admin/cdr/sync' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, await syncCdr(Number(body.days || 1)));
+      }
+      if (path === '/api/admin/carrier/health' && method === 'POST') {
+        const devices = await repo.listDevices();
+        for (const device of devices) {
+          if (device.provider === 'sipup' && provider.gatewayRegistered) {
+            const registered = await provider.gatewayRegistered(device.gateway_name);
+            await repo.setDeviceHealth(device.gateway_name, { healthy: registered, registered });
+          }
+        }
+        return sendJson(res, 200, { devices: await repo.listDevices() });
+      }
+    }
+
+    throw httpError('Not found', 404);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', config.origin);
+      await route(req, res, url);
+    } catch (error) {
+      const status = Number.isInteger(error.status) ? error.status : error.code === '23505' ? 409 : 400;
+      if (status >= 500) logger.error?.('request error', error.message);
+      if (!res.headersSent) {
+        const message = status >= 500 ? 'Service temporarily unavailable' : error.code === '23505' ? 'Request already exists' : error.message;
+        sendJson(res, status, { error: message || 'Request failed' });
+      } else if (!res.writableEnded) res.end();
+    }
+  });
+
+  return { server, syncOrderById, syncCdr, isAdmin, publicUser, publicOrder };
+}

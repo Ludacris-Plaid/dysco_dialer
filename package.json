@@ -1,1 +1,24 @@
-{"name":"dysco-dialer","version":"0.1.0","private":true,"type":"module","engines":{"node":">=22.13"},"scripts":{"start":"node --env-file-if-exists=.env src/server.mjs","dev":"node --watch --env-file-if-exists=.env src/server.mjs","test":"node --test tests/*.test.mjs","build:voice":"esbuild src/voice-client.mjs --bundle --format=esm --outfile=public/voice-sdk.js","check":"node --check src/server.mjs && node --check public/app.js && node --test tests/*.test.mjs"},"dependencies":{"@twilio/voice-sdk":"^2.15.0","qrcode":"^1.5.4"},"devDependencies":{"esbuild":"^0.25.0"}}
+{
+  "name": "dysco-dialer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.mjs",
+    "dev": "node --watch --env-file-if-exists=.env src/server.mjs",
+    "build:client": "esbuild src/browser-entry.mjs --bundle --format=esm --minify --outfile=public/vendor.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "check": "node --check src/server.mjs && node --check src/app.mjs && node --check public/app.js && npm run build:client && npm test"
+  },
+  "dependencies": {
+    "pg": "^8.16.3",
+    "qrcode": "^1.5.4",
+    "sip.js": "^0.21.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.6"
+  }
+}

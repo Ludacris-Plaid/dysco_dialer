@@ -1,59 +1,107 @@
-import http from 'node:http';import {readFileSync,existsSync} from 'node:fs';import {createHash,randomBytes} from 'node:crypto';import {openStore} from './store.mjs';import {uuid,hmac,safeEqual,telegramIdentity,widgetIdentity,verifyIpn,twilioSignature,xml,voiceJwt,COINS,normalizeNumber} from './core.mjs';import {SipupClient} from './carriers/sipup-client.mjs';import {FreeSwitchESL} from './voice/freeswitch-esl.mjs';
-const E=process.env, mode=E.MODE||'demo', surface=E.SURFACE||'web', host=E.HOST||'127.0.0.1',port=Number(E.PORT||8787),origin=E.PUBLIC_ORIGIN||`http://${host}:${port}`,demo=mode==='demo';
-if(!['demo','live'].includes(mode)||!['web','telegram'].includes(surface))throw Error('Invalid MODE/SURFACE');if(demo&&!['127.0.0.1','localhost','::1'].includes(host))throw Error('Demo must bind to loopback');if(!demo&&(!origin.startsWith('https://')||!E.TELEGRAM_BOT_TOKEN||!E.SESSION_SECRET||E.SESSION_SECRET.length<32))throw Error('Live requires HTTPS origin, bot token and strong session secret');
-const cryptoEnabled=surface==='web'&&(demo||E.WEB_CRYPTO_ENABLED==='true');const liveVoice=!demo&&E.LIVE_CALLS_ENABLED==='true';const cap=Number(E.MAX_CALL_SECONDS||600);if(!Number.isInteger(cap)||cap<1||cap>3600)throw Error('Invalid call cap');
-const tw={accountSid:E.TWILIO_ACCOUNT_SID,keySid:E.TWILIO_API_KEY_SID,keySecret:E.TWILIO_API_KEY_SECRET,appSid:E.TWILIO_TWIML_APP_SID};if(liveVoice&&(!Object.values(tw).every(Boolean)||!E.TWILIO_AUTH_TOKEN||!E.TWILIO_CALLER_ID))throw Error('Missing Twilio config');if(!demo&&cryptoEnabled&&(!E.NOWPAYMENTS_API_KEY||!E.NOWPAYMENTS_IPN_SECRET))throw Error('Missing NOWPayments config');
-const store=openStore(E.DB_PATH||`./data/${mode}.sqlite`,mode,cap),{get,run,all,tx,now}=store;const sipupClient=E.SIPUP_API_KEY?new SipupClient({apiKey:E.SIPUP_API_KEY,baseUrl:E.SIPUP_API_BASE||'https://sipup.org'}):null;const fsClient=E.FREESWITCH_ESL_PASSWORD?new FreeSwitchESL({host:E.FREESWITCH_ESL_HOST||'127.0.0.1',port:Number(E.FREESWITCH_ESL_PORT||8021),password:E.FREESWITCH_ESL_PASSWORD}):null;const secret=E.SESSION_SECRET||randomBytes(32).toString('hex');
-const json=(res,status,obj)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj))};const text=(res,status,body,type='text/plain')=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
-function err(msg,status=400){throw Object.assign(Error(msg),{status})}function assert(x,msg,status=400){if(!x)err(msg,status)}
-async function body(req){let size=0,parts=[];for await(const p of req){size+=p.length;if(size>65536)err('Body too large',413);parts.push(p)}const raw=Buffer.concat(parts).toString();if(!raw)return {};if(req.headers['content-type']?.includes('application/x-www-form-urlencoded')){const p=new URLSearchParams(raw);assert(new Set(p.keys()).size===[...p.keys()].length,'Duplicate fields');return Object.fromEntries(p)}return JSON.parse(raw)}
-function session(user){const p=Buffer.from(JSON.stringify({uid:user.id,exp:now()+3600000,surface,nonce:uuid()})).toString('base64url');return p+'.'+hmac('sha256',secret,p,'base64url')}
-function auth(req){const raw=(req.headers.authorization||'').replace(/^Bearer /,'');const [p,s,...rest]=raw.split('.');assert(p&&s&&!rest.length&&safeEqual(hmac('sha256',secret,p,'base64url'),s),'Unauthorized',401);let v;try{v=JSON.parse(Buffer.from(p,'base64url'))}catch{err('Unauthorized',401)}assert(v.exp>now()&&v.surface===surface,'Session expired',401);const u=get('SELECT * FROM users WHERE id=?',v.uid);assert(u,'Unauthorized',401);const tenant=req.headers['x-tenant-id']||get('SELECT t.id FROM tenants t JOIN memberships m ON m.tenant_id=t.id WHERE m.user_id=? AND t.kind=\'personal\' LIMIT 1',u.id).id;const membership=store.scope(u.id,tenant);return{u,tenant,membership,admin:demo?E.DEMO_ADMIN!=='false':!!E.OWNER_TELEGRAM_ID&&u.telegram_id===E.OWNER_TELEGRAM_ID}}
-function owner(a){assert(a.admin,'Forbidden',403);/* Live admin mutation disabled pending step-up auth. */}
-function audit(a,action,target,detail){run('INSERT INTO audit VALUES(?,?,?,?,?,?)',uuid(),a.u.id,action,target,JSON.stringify(detail),now())}
-const throttle=new Map();function limit(key,max,window=60000){const t=now(),v=throttle.get(key);if(!v||v.until<t){throttle.set(key,{n:1,until:t+window});return}assert(++v.n<=max,'Too many requests',429)}
-function callFor(a,id){const c=get('SELECT * FROM calls WHERE id=? AND tenant_id=? AND user_id=?',id,a.tenant,a.u.id);assert(c,'Call not found',404);return c}
-function publicCall(c){if(!c)return null;const {parent_sid,child_sid,hold,...safe}=c;return safe}
-function advance(c){if(!c||c.mode!=='demo'||c.ended_at)return c;let dt=now()-c.created_at;if(dt>=2500&&['reserved','connecting','ringing'].includes(c.state))run("UPDATE calls SET state='connected',started_at=? WHERE id=? AND started_at IS NULL",c.created_at+2500,c.id);else if(dt>=1000&&c.state==='reserved')run("UPDATE calls SET state='ringing' WHERE id=? AND state='reserved'",c.id);c=get('SELECT * FROM calls WHERE id=?',c.id);if(c.started_at&&now()-c.started_at>=c.max_seconds*1000)return store.settle(c.id,c.max_seconds,'balance or duration limit');return c}
-async function np(path,opts={}){const r=await fetch((E.NOWPAYMENTS_BASE||'https://api.nowpayments.io/v1')+path,{...opts,headers:{'x-api-key':E.NOWPAYMENTS_API_KEY,'Content-Type':'application/json',...opts.headers},signal:AbortSignal.timeout(15000)});if(!r.ok)err('Payment provider unavailable or package below minimum',502);return r.json()}
-async function reconcilePayment(id){const p=await np('/payment/'+encodeURIComponent(id));const o=get('SELECT * FROM orders WHERE provider_id=?',String(id));assert(o,'Unknown payment',404);assert(String(p.order_id)===o.id&&String(p.payment_id)===String(o.provider_id)&&String(p.pay_currency).toLowerCase()===o.coin&&String(p.price_currency).toLowerCase()==='usd'&&Math.round(Number(p.price_amount)*100)===o.usd_cents,'Payment mismatch',409);if(o.credited_at)return o;const status=String(p.payment_status);if(status==='finished'){if(!Number.isFinite(Number(p.actually_paid))||Number(p.actually_paid)<Number(o.pay_amount)||Number(o.pay_amount)<=0){run("UPDATE orders SET status='review' WHERE id=? AND credited_at IS NULL",o.id);return get('SELECT * FROM orders WHERE id=?',o.id)}return store.credit(o.id)}run('UPDATE orders SET status=? WHERE id=? AND credited_at IS NULL',status,o.id);return get('SELECT * FROM orders WHERE id=?',o.id)}
-function twAuth(req,b){assert(liveVoice&&safeEqual(twilioSignature(origin+req.url,b,E.TWILIO_AUTH_TOKEN),req.headers['x-twilio-signature']||''),'Invalid carrier signature',403)}
-async function stopCarrier(c){if(!c.parent_sid)return;const url=`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(tw.accountSid)}/Calls/${encodeURIComponent(c.parent_sid)}.json`;const r=await fetch(url,{method:'POST',headers:{Authorization:'Basic '+Buffer.from(`${tw.accountSid}:${E.TWILIO_AUTH_TOKEN}`).toString('base64'),'Content-Type':'application/x-www-form-urlencoded'},body:'Status=completed',signal:AbortSignal.timeout(10000)});assert(r.ok,'Carrier termination unconfirmed',502)}
-const staticFiles={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/voice-sdk.js':['voice-sdk.js','text/javascript']};
-const server=http.createServer(async(req,res)=>{try{
- res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');res.setHeader('Permissions-Policy','microphone=(self), camera=(), geolocation=()');
- const url=new URL(req.url,origin),p=url.pathname,m=req.method;limit('ip:'+req.socket.remoteAddress,900);if(m==='GET'&&staticFiles[p]){const [f,t]=staticFiles[p],file=new URL('../public/'+f,import.meta.url);if(!existsSync(file))return text(res,404,'Asset unavailable; run npm run build:voice');return text(res,200,readFileSync(file),t)}
- if(p==='/health'&&m==='GET')return json(res,200,{ok:true});if(p==='/api/config'&&m==='GET')return json(res,200,{demo,surface,cryptoEnabled,voiceEnabled:demo||liveVoice,botUsername:E.TELEGRAM_BOT_USERNAME||'',callerIdRequired:true});
- if(m==='POST'&&!p.startsWith('/hooks/'))assert(!req.headers.origin||req.headers.origin===origin,'Cross-origin request rejected',403);
- if(p==='/api/auth'&&m==='POST'){limit('auth:'+req.socket.remoteAddress,20);const b=await body(req);let info;if(demo)info={id:'10001',name:'Demo Operator'};else{try{info=surface==='telegram'?telegramIdentity(b.initData||'',E.TELEGRAM_BOT_TOKEN):widgetIdentity(b.widget||{},E.TELEGRAM_BOT_TOKEN)}catch{err('Authentication failed',401)}const fingerprint=surface==='telegram'?new URLSearchParams(b.initData).get('hash'):b.widget.hash;try{run('INSERT INTO auth_replay VALUES(?,?)',String(fingerprint),now())}catch{err('Login already used; reopen or sign in again',401)}}const u=store.identity(info);return json(res,200,{token:session(u)})}
- if(p==='/hooks/nowpayments'&&m==='POST'){assert(!demo&&cryptoEnabled,'Payment hook disabled',403);const b=await body(req);assert(verifyIpn(b,req.headers['x-nowpayments-sig'],E.NOWPAYMENTS_IPN_SECRET),'Invalid IPN',403);await reconcilePayment(b.payment_id);return json(res,200,{ok:true})}
- if(p.startsWith('/hooks/twilio/')&&m==='POST'){const b=await body(req);twAuth(req,b);const id=url.searchParams.get('id')||b.sessionId;
-  if(p.endsWith('/voice')){let c;try{c=tx(()=>{const v=get('SELECT * FROM calls WHERE id=?',id);assert(v&&v.mode==='live'&&v.state==='reserved'&&now()-v.created_at<90000&&b.From===`client:${v.user_id.replaceAll('-','')}`&&/^CA[0-9a-f]{32}$/i.test(b.CallSid||''),'Invalid call authorization',403);run("UPDATE calls SET state='connecting',parent_sid=? WHERE id=?",b.CallSid,id);return v})}catch{return text(res,200,'<Response><Hangup/></Response>','text/xml')}
-   const cb=origin+'/hooks/twilio/child?id='+id,action=origin+'/hooks/twilio/dial-end?id='+id;return text(res,200,`<Response><Dial answerOnBridge="true" callerId="${xml(E.TWILIO_CALLER_ID)}" timeout="25" timeLimit="${c.max_seconds}" action="${xml(action)}" method="POST"><Number statusCallback="${xml(cb)}" statusCallbackMethod="POST" statusCallbackEvent="initiated ringing answered completed">${xml(c.destination)}</Number></Dial><Hangup/></Response>`,'text/xml')}
-  const c=get('SELECT * FROM calls WHERE id=?',id);assert(c&&c.mode==='live','Unknown call',404);
-  if(p.endsWith('/child')){assert(b.ParentCallSid===c.parent_sid&&(!c.child_sid||c.child_sid===b.CallSid),'Wrong call leg',403);if(!c.ended_at){run('UPDATE calls SET child_sid=COALESCE(child_sid,?) WHERE id=?',b.CallSid,id);if(b.CallStatus==='in-progress')run("UPDATE calls SET state=CASE WHEN state='ending' THEN state ELSE 'connected' END,started_at=COALESCE(started_at,?) WHERE id=? AND ended_at IS NULL",now(),id);if(b.CallStatus==='ringing')run("UPDATE calls SET state='ringing' WHERE id=? AND state='connecting'",id);/* Final settlement uses Dial action; missing action requires review. */}return json(res,200,{ok:true})}
-  if(p.endsWith('/dial-end')){assert(b.CallSid===c.parent_sid&&(!c.child_sid||b.DialCallSid===c.child_sid),'Wrong call leg',403);const noAnswer=['busy','no-answer','failed','canceled'].includes(b.DialCallStatus);const duration=noAnswer?0:(b.DialCallDuration==null||b.DialCallDuration===''?NaN:Number(b.DialCallDuration));if(!Number.isSafeInteger(duration)||duration<0)run("UPDATE calls SET state='review',reason='Missing final duration' WHERE id=? AND ended_at IS NULL",id);else store.settle(id,duration,b.DialCallStatus||'completed');return text(res,200,'<Response><Hangup/></Response>','text/xml')}
-  err('Unknown callback',404)}
- const a=auth(req);limit('user:'+a.u.id,240);const {tenant,u}=a;const b=m==='POST'?await body(req):{};
- if(p==='/api/me'&&m==='GET')return json(res,200,{user:{id:u.id,name:u.name},admin:a.admin,tenant:a.membership,workspaces:all('SELECT t.id,t.name,t.kind,m.role FROM tenants t JOIN memberships m ON t.id=m.tenant_id WHERE m.user_id=?',u.id),wallet:get('SELECT balance,reserved FROM wallets WHERE tenant_id=?',tenant)});
- if(p==='/api/rates'&&m==='GET')return json(res,200,all('SELECT * FROM rates WHERE enabled=1 ORDER BY label'));
- if(p==='/api/quote'&&m==='POST')return json(res,200,store.quote(tenant,b.callerId,b.destination||b.number));
- if(p==='/api/caller-ids'&&m==='GET')return json(res,200,{callerIds:store.listCallerIds(tenant,u.id)});
- if(p==='/api/caller-ids'&&m==='POST'){assert(typeof b.number==='string','Caller ID required');const item=store.submitCallerId(tenant,u.id,b.number,b.displayName||'');audit(a,'caller_id.submit',item.id,{number:item.number});return json(res,201,{callerId:item})};
- if(p==='/api/calls'&&m==='GET')return json(res,200,all('SELECT * FROM calls WHERE tenant_id=? AND user_id=? ORDER BY created_at DESC LIMIT 100',tenant,u.id).map(publicCall));
- if(p==='/api/calls'&&m==='POST'){assert(demo||liveVoice,'Live calling disabled',403);limit('call:'+u.id,10);const c=store.reserve(tenant,u.id,b.callerId,b.destination||b.number);return json(res,201,{call:publicCall(c),voiceToken:demo?null:voiceJwt(tw,u.id.replaceAll('-',''))})}
- const cm=p.match(/^\/api\/calls\/([\w-]+)(\/end)?$/);if(cm){let c=advance(callFor(a,cm[1]));if(m==='GET'&&!cm[2])return json(res,200,publicCall(c));if(m==='POST'&&cm[2]){if(c.ended_at)return json(res,200,publicCall(c));if(demo)return json(res,200,publicCall(store.settle(c.id,c.started_at?Math.min(c.max_seconds,Math.floor((now()-c.started_at)/1000)):0,'user ended')));if(c.state==='reserved') {const result=tx(()=>{const current=get('SELECT * FROM calls WHERE id=?',c.id);if(current.state!=='reserved')return null;run("UPDATE calls SET state='ending' WHERE id=?",c.id);return current});if(result)return json(res,200,publicCall(store.settle(c.id,0,'cancelled before carrier authorization')))}c=get('SELECT * FROM calls WHERE id=?',c.id);if(c.ended_at)return json(res,200,publicCall(c));run("UPDATE calls SET state='ending' WHERE id=? AND ended_at IS NULL",c.id);await stopCarrier(c);return json(res,202,publicCall(get('SELECT * FROM calls WHERE id=?',c.id)))}}
- if(p==='/api/wallet'&&m==='GET')return json(res,200,{...get('SELECT balance,reserved FROM wallets WHERE tenant_id=?',tenant),ledger:all('SELECT kind,delta,created_at FROM ledger WHERE tenant_id=? ORDER BY created_at DESC LIMIT 100',tenant)});
- if(p==='/api/packages'&&m==='GET')return json(res,200,cryptoEnabled?all('SELECT * FROM packages WHERE enabled=1 ORDER BY usd_cents'):[]);
- if(p==='/api/orders'&&m==='GET')return json(res,200,cryptoEnabled?all('SELECT * FROM orders WHERE tenant_id=? AND user_id=? ORDER BY created_at DESC LIMIT 50',tenant,u.id):[]);
- if(p==='/api/orders'&&m==='POST'){assert(cryptoEnabled,'Checkout unavailable on this surface',403);assert(['owner','billing'].includes(a.membership.role),'Billing permission required',403);limit('orders:'+u.id,8);assert(COINS.includes(b.coin),'Unsupported currency');const pkg=get('SELECT * FROM packages WHERE id=? AND enabled=1',b.packageId);assert(pkg,'Unknown package');const id=uuid();run('INSERT INTO orders(id,tenant_id,user_id,package_id,usd_cents,milli_tokens,coin,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)',id,tenant,u.id,pkg.id,pkg.usd_cents,pkg.milli_tokens,b.coin,'creating',now());if(demo){run("UPDATE orders SET status='waiting',provider_id=? WHERE id=?",'demo-'+id,id)}else{try{const result=await np('/payment',{method:'POST',body:JSON.stringify({price_amount:pkg.usd_cents/100,price_currency:'usd',pay_currency:b.coin,order_id:id,order_description:'Prepaid calling credits',ipn_callback_url:origin+'/hooks/nowpayments'})});assert(result.payment_id&&result.pay_address&&Number(result.pay_amount)>0&&String(result.pay_currency).toLowerCase()===b.coin,'Invalid provider response',502);run('UPDATE orders SET provider_id=?,address=?,pay_amount=?,status=? WHERE id=?',String(result.payment_id),result.pay_address,String(result.pay_amount),result.payment_status||'waiting',id)}catch(e){run("UPDATE orders SET status='review' WHERE id=?",id);throw e}}return json(res,201,get('SELECT * FROM orders WHERE id=?',id))}
- const om=p.match(/^\/api\/orders\/([\w-]+)(\/simulate)?$/);if(om){assert(cryptoEnabled,'Checkout unavailable',403);const o=get('SELECT * FROM orders WHERE id=? AND tenant_id=? AND user_id=?',om[1],tenant,u.id);assert(o,'Order not found',404);if(m==='GET'&&!om[2])return json(res,200,o);if(m==='POST'&&om[2]){assert(demo,'Unavailable',403);return json(res,200,store.credit(o.id))}}
- if(p==='/api/contacts'&&m==='GET')return json(res,200,all('SELECT * FROM contacts WHERE tenant_id=? AND user_id=? ORDER BY name',tenant,u.id));if(p==='/api/contacts'&&m==='POST'){assert(typeof b.name==='string'&&b.name.trim().length>0&&b.name.length<=100,'Invalid name');run('INSERT INTO contacts VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,user_id,number) DO UPDATE SET name=excluded.name',uuid(),tenant,u.id,b.name.trim(),normalizeNumber(b.number));return json(res,201,{ok:true})}
- if(p==='/api/carrier/status'&&m==='GET'){owner(a);const result={sipupConfigured:!!sipupClient,freeSwitchConfigured:!!fsClient,devices:null,balance:null,registrations:null,errors:[]};if(sipupClient){try{result.devices=await sipupClient.listDevices();result.balance=await sipupClient.accountBalance()}catch(e){result.errors.push('SIPUP API check failed: '+String(e.message).slice(0,120))}}if(fsClient){try{result.registrations=await fsClient.showRegistrations()}catch(e){result.errors.push('FreeSWITCH ESL check failed: '+String(e.message).slice(0,120))}}return json(res,200,result)}
- if(p==='/api/admin'&&m==='GET'){owner(a);return json(res,200,{callerIds:all("SELECT id,tenant_id,user_id,number,display_name,status,created_at FROM caller_id_numbers WHERE status='pending' ORDER BY created_at ASC LIMIT 100"),users:get('SELECT count(*) n FROM users').n,tenants:get('SELECT count(*) n FROM tenants').n,active:get("SELECT count(*) n FROM calls WHERE ended_at IS NULL").n,purchases:get('SELECT COALESCE(sum(usd_cents),0) n FROM orders WHERE credited_at IS NOT NULL').n,credits:get('SELECT COALESCE(sum(balance),0) n FROM wallets').n,rates:all('SELECT * FROM rates ORDER BY prefix'),packages:all('SELECT * FROM packages ORDER BY usd_cents'),calls:all('SELECT id,state,label,created_at,reason FROM calls ORDER BY created_at DESC LIMIT 50'),orders:all('SELECT id,status,coin,usd_cents,created_at FROM orders ORDER BY created_at DESC LIMIT 50')})}
- const verifyMatch=p.match(/^\/api\/admin\/caller-ids\/([\w-]+)\/verify$/);if(verifyMatch&&m==='POST'){owner(a);assert(typeof b.method==='string'&&b.method.trim().length>0,'Verification method required');assert(typeof b.evidence==='string'&&b.evidence.trim().length>0,'Evidence reference required');const item=store.verifyCallerId(verifyMatch[1],a.u.id,b.method,b.evidence);audit(a,'caller_id.verify',item.id,{method:b.method,evidence:b.evidence});return json(res,200,{callerId:item})}
- if(p==='/api/admin/rates'&&m==='POST'){owner(a);assert(demo,'Live administrative writes require step-up implementation',403);assert(/^\+[1-9]\d{0,14}$/.test(b.prefix)&&typeof b.label==='string'&&b.label.length<=80&&Number.isSafeInteger(b.rate)&&b.rate>0&&b.rate<=100000000,'Invalid rate');tx(()=>{run('INSERT INTO rates VALUES(?,?,?,?) ON CONFLICT(prefix) DO UPDATE SET label=excluded.label,milli_per_min=excluded.milli_per_min,enabled=excluded.enabled',b.prefix,b.label,b.rate,b.enabled?1:0);audit(a,'rate.update',b.prefix,b)});return json(res,200,{ok:true})}
- err('Not found',404);
- }catch(e){const status=e.status||((e.code||'').startsWith('SQLITE')||e.message?.includes('UNIQUE constraint')?409:400);if(status>=500)console.error('Request error',e.message);json(res,status,{error:status>=500?'Service temporarily unavailable':e.message?.includes('UNIQUE constraint')?'An active item already exists':e.message||'Request failed'})}});
-setInterval(()=>{try{for(const c of all("SELECT * FROM calls WHERE ended_at IS NULL AND mode='demo'"))advance(c);for(const c of all("SELECT * FROM calls WHERE ended_at IS NULL AND mode='live' AND state='reserved' AND created_at<?",now()-90000)){const expired=tx(()=>{const v=get('SELECT * FROM calls WHERE id=?',c.id);if(v.state!=='reserved')return false;run("UPDATE calls SET state='ending' WHERE id=?",c.id);return true});if(expired)store.settle(c.id,0,'authorization expired')}run("UPDATE calls SET state='review',reason='Carrier reconciliation required' WHERE mode='live' AND ended_at IS NULL AND state NOT IN ('reserved','review') AND created_at+((max_seconds+180)*1000)<?",now());run('DELETE FROM auth_replay WHERE created_at<?',now()-600000);for(const [k,v] of throttle)if(v.until<now())throttle.delete(k)}catch(e){console.error('maintenance',e.message)}},1000).unref();
-server.listen(port,host,()=>console.log(`Dysco Dialer ${mode}/${surface} on ${origin}`));
+import { loadConfig } from './config.mjs';
+import { createPool, migrate } from './db.mjs';
+import { createRepository, httpError } from './repository.mjs';
+import { createApp } from './app.mjs';
+import { SipupClient } from './carriers/sipup-client.mjs';
+import { createPaymentProvider } from './carriers/nowpayments.mjs';
+import { FreeSwitchESL, EslEventClient } from './voice/freeswitch-esl.mjs';
+import { FreeSwitchProvider, MockProvider } from './voice/freeswitch.mjs';
+import { CallWorker } from './voice/worker.mjs';
+
+function configuredDevices(config, env = process.env) {
+  if (config.callProvider === 'mock') {
+    return [1, 2, 3, 4].map(n => ({
+      provider: 'mock', gateway_name: `mock_0${n}`, provider_device_id: `mock-${n}`,
+      description: `Virtual line ${n}`, provisioned_caller_id: null, max_concurrent: 1, enabled: true, healthy: true, registered: true
+    }));
+  }
+  const devices = [];
+  for (let n = 1; n <= 4; n++) {
+    const id = String(n).padStart(2, '0');
+    const username = env[`SIPUP_${id}_USERNAME`] || '';
+    const providerDeviceId = env[`SIPUP_${id}_DEVICE_ID`] || '';
+    if (!username || !providerDeviceId) continue;
+    const callerId = env[`SIPUP_${id}_PROVISIONED_CALLER_ID`] || null;
+    devices.push({
+      provider: 'sipup', gateway_name: `sipup_${id}`, provider_device_id: providerDeviceId,
+      description: env[`SIPUP_${id}_DESCRIPTION`] || `SIPUP line ${n}`,
+      provisioned_caller_id: callerId,
+      max_concurrent: Number(env[`SIPUP_${id}_MAX_CONCURRENT`] || 1),
+      enabled: true, healthy: false, registered: false
+    });
+  }
+  return devices;
+}
+
+async function main() {
+  const env = process.env;
+  const config = loadConfig(env);
+  const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl });
+  await migrate(pool);
+  const repo = createRepository(pool, config);
+  await repo.syncDevices(configuredDevices(config, env));
+
+  const sipupClient = config.sipup.apiKey
+    ? new SipupClient({ apiKey: config.sipup.apiKey, baseUrl: config.sipup.apiBase }) : null;
+  const paymentProvider = createPaymentProvider(config);
+  let provider;
+  let eventClient = null;
+  if (config.callProvider === 'freeswitch') {
+    const esl = new FreeSwitchESL(config.freeswitch);
+    provider = new FreeSwitchProvider({
+      esl, domain: config.sipDomain, sipupRealm: env.SIPUP_SIP_REALM || 'sip.sipup.org'
+    });
+    eventClient = new EslEventClient(config.freeswitch);
+  } else {
+    provider = new MockProvider();
+  }
+  const worker = new CallWorker({ repo, provider, config });
+  if (eventClient) {
+    eventClient.on('event', event => worker.handleEvent(event).catch(error => console.error('ESL event error', error.message)));
+    eventClient.on('error', error => console.error('ESL event connection', error.message));
+    eventClient.start();
+  }
+
+  const app = createApp({ config, repo, provider, paymentProvider, sipupClient });
+  worker.start();
+
+  const intervals = [];
+  const every = (ms, fn) => {
+    const timer = setInterval(() => Promise.resolve(fn()).catch(error => console.error('maintenance', error.message)), ms);
+    timer.unref();
+    intervals.push(timer);
+  };
+  every(config.paymentReconcileMs, async () => {
+    for (const order of await repo.pendingOrders()) await app.syncOrderById(order.id);
+  });
+  every(60000, () => pool.query("delete from auth_replay where created_at < now()-interval '15 minutes'"));
+  every(15000, async () => {
+    if (!provider.gatewayRegistered) return;
+    for (const device of await repo.listDevices()) {
+      if (device.provider !== 'sipup' || !device.enabled) continue;
+      const registered = await provider.gatewayRegistered(device.gateway_name);
+      await repo.setDeviceHealth(device.gateway_name, { healthy: registered, registered });
+    }
+  });
+
+  const shutdown = async () => {
+    for (const timer of intervals) clearInterval(timer);
+    eventClient?.stop();
+    await worker.stop();
+    await new Promise(resolve => app.server.close(resolve));
+    await pool.end();
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+
+  await new Promise((resolve, reject) => {
+    app.server.once('error', reject);
+    app.server.listen(config.port, config.host, resolve);
+  });
+  console.log(`Dysco Dialer MVP on ${config.origin} (${config.callProvider}/${config.paymentsProvider})`);
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

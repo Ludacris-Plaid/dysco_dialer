@@ -1,76 +1,27 @@
+npm run check
+- syntax checks passed
+- SIP.js + qrcode browser bundle built
+- 22 tests passed, 0 failed
 
-> dysco-dialer@0.1.0 check
-> node --check src/server.mjs && node --check public/app.js && node --test tests/*.test.mjs
+Coverage:
+- Telegram Mini App HMAC, freshness, session signing, replay table
+- arbitrary caller-ID normalization and SIP injection rejection
+- exact NOWPayments decimal comparisons and canonical IPN signature
+- SIPUP number/name and SRTP payloads, Retry-After handling
+- FreeSWITCH originate CLI headers and command construction
+- idempotent reservation, conflicting idempotency key, single active call
+- concurrent capacity: one line, two callers, exactly one lease
+- arbitrary different caller IDs on the same carrier line
+- balanced immutable double-entry ledger and malformed journal rejection
+- payment credit exactly once and underpayment/wrong-asset rejection
+- PostgreSQL RLS enabled on every public table
+- mock carrier ring/connect/duration-cap lifecycle
+- FreeSWITCH B-leg answer starts billing; A-leg answer does not
+- duplicate answer events do not schedule duplicate hard caps
+- A-leg hangup triggers B-leg hangup and waits for final B-leg billing
+- full HTTP workflow: auth, quote, crypto order, credit, spoofed call, end, contacts, admin
+- Playwright browser smoke: dialer, spoofed call screen, receipt, wallet QR checkout, contacts, zero console errors
 
-TAP version 13
-# Subtest: SIPUP client authenticates and reads documented resources
-ok 1 - SIPUP client authenticates and reads documented resources
-  ---
-  duration_ms: 28.290569
-  type: 'test'
-  ...
-# Subtest: gateway pool enforces identity, health, registration and capacity
-ok 2 - gateway pool enforces identity, health, registration and capacity
-  ---
-  duration_ms: 0.578657
-  type: 'test'
-  ...
-# (node:1958) ExperimentalWarning: SQLite is an experimental feature and might change at any time
-# (Use `node --trace-warnings ...` to show where the warning was created)
-# Subtest: Telegram signature and freshness
-ok 3 - Telegram signature and freshness
-  ---
-  duration_ms: 1.724506
-  type: 'test'
-  ...
-# Subtest: IPN canonical signature rejects modification
-ok 4 - IPN canonical signature rejects modification
-  ---
-  duration_ms: 0.378161
-  type: 'test'
-  ...
-# Subtest: integer billing and E.164 syntax
-ok 5 - integer billing and E.164 syntax
-  ---
-  duration_ms: 0.22944
-  type: 'test'
-  ...
-# Subtest: atomic reserve, duplicate active call rejection, immutable ledger, idempotent settle
-ok 6 - atomic reserve, duplicate active call rejection, immutable ledger, idempotent settle
-  ---
-  duration_ms: 3.750459
-  type: 'test'
-  ...
-# Subtest: tenant isolation and idempotent payment credit
-ok 7 - tenant isolation and idempotent payment credit
-  ---
-  duration_ms: 2.388952
-  type: 'test'
-  ...
-# Subtest: live rates fail closed and duration mismatch preserves reservation
-ok 8 - live rates fail closed and duration mismatch preserves reservation
-  ---
-  duration_ms: 1.613342
-  type: 'test'
-  ...
-# Subtest: caller ID must be submitted and verified before quote or reserve
-ok 9 - caller ID must be submitted and verified before quote or reserve
-  ---
-  duration_ms: 1.547324
-  type: 'test'
-  ...
-# Subtest: HTTP demo workflow, server admin guard, and payment surface restriction
-ok 10 - HTTP demo workflow, server admin guard, and payment surface restriction
-  ---
-  duration_ms: 442.037784
-  type: 'test'
-  ...
-1..10
-# tests 10
-# suites 0
-# pass 10
-# fail 0
-# cancelled 0
-# skipped 0
-# todo 0
-# duration_ms 664.26774
+Provider adapters used for local tests:
+- Supabase PostgreSQL schema applied to the configured project.
+- Real SIPUP, FreeSWITCH, Telegram bot, and NOWPayments canary calls still require their live credentials.

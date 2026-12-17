@@ -1,0 +1,33 @@
+<include>
+  <profile name="internal">
+    <domains>
+      <domain name="@@SIP_DOMAIN@@" alias="true" parse="true"/>
+    </domains>
+    <settings>
+      <param name="context" value="default"/>
+      <param name="rfc3319" value="true"/>
+      <param name="rtp-ip" value="$${local_ip_v4}"/>
+      <param name="sip-ip" value="$${local_ip_v4}"/>
+      <param name="sip-port" value="$${internal_sip_port}"/>
+      <param name="ws-binding" value=":5066"/>
+      <param name="wss-binding" value=":7443"/>
+      <param name="tls-cert-dir" value="$${internal_ssl_dir}"/>
+      <param name="tls-version" value="tlsv1.2,tlsv1.3"/>
+      <param name="auth-calls" value="true"/>
+      <param name="accept-blind-reg" value="false"/>
+      <param name="accept-blind-auth" value="false"/>
+      <param name="inbound-codec-prefs" value="OPUS,PCMU,PCMA"/>
+      <param name="outbound-codec-prefs" value="PCMU,PCMA,OPUS"/>
+      <param name="inbound-codec-negotiation" value="generous"/>
+      <param name="dtmf-type" value="rfc2833"/>
+      <param name="media-timeout" value="60"/>
+      <param name="rtp-timeout-sec" value="300"/>
+      <param name="rtp-hold-timeout-sec" value="1800"/>
+      <param name="watchdog-enabled" value="true"/>
+      <param name="watchdog-seconds" value="20"/>
+      <param name="enable-100rel" value="true"/>
+      <param name="aggressive-nat-detection" value="true"/>
+      <param name="apply-inbound-acl" value="lan"/>
+    </settings>
+  </profile>
+</include>

@@ -1,0 +1,9 @@
+<include>
+  <context name="default">
+    <extension name="reject-direct-browser-dial">
+      <condition field="destination_number" expression="^.*$">
+        <action application="respond" data="403 Dialing is authorized by the Dysco API"/>
+      </condition>
+    </extension>
+  </context>
+</include>

@@ -1,5 +1,11 @@
-# Supabase production database
+# Supabase migrations
 
-Apply `migrations/202612150001_dysco_core.sql` with the Supabase CLI against a staging project first. It creates the tenant schema, RLS policies, immutable ledger, caller-ID approval guard, signup bootstrap trigger, atomic `reserve_call` RPC and service-role-only `settle_call` RPC.
+Apply with either:
 
-The current Node runtime still uses SQLite (`src/store.mjs`). This migration is the production schema foundation, not an active persistence adapter. Do not point production traffic at Supabase until repository calls, wallet operations, auth identity mapping, provider event ingestion and tests have been migrated to Postgres. Keep the service-role key server-only.
+```sh
+supabase db push
+```
+
+or start the Node app; `src/server.mjs` applies unapplied SQL files in filename order and records them in `public.schema_migrations`.
+
+Migrations create all MVP tables, seeds, ledger balance trigger, audit immutability, RLS enablement, and Data API privilege revocation. The Node API uses the PostgreSQL connection string directly for transactions and `FOR UPDATE SKIP LOCKED` jobs. Supabase Auth is not required for Telegram-authenticated users.

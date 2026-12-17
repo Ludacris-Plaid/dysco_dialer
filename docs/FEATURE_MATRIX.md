@@ -1,26 +1,26 @@
-# Delivered vs. planned
+# Feature matrix
 
-| Feature | Status |
+| Feature | State |
 |---|---|
-| Responsive animated Dysco Dialer UI | Implemented; browser visual QA pending |
-| Separate Caller ID and Destination fields | Implemented |
-| Tenant-scoped caller-ID inventory | Implemented in SQLite runtime; verified/pending/rejected/suspended states in schema |
-| Caller-ID submission and owner verification workflow | Implemented; evidence/method required |
-| Caller ID persisted in calls/history/receipt | Implemented |
-| Demo call lifecycle, wallet, cap, history | Implemented and API-tested |
-| Integer wallet reservations and immutable ledger | Implemented and tested in SQLite runtime |
-| Telegram signed authentication | Implemented; live bot-domain test pending |
-| NOWPayments checkout/IPN | Integration code; live/sandbox validation pending |
-| SIPUP account/device/CDR API client | Implemented as server module; credentials and live API validation pending |
-| FreeSWITCH ESL command client | Implemented as server module; live daemon validation pending |
-| Four SIPUP gateway templates | Included; host-specific transport and secrets must be rendered |
-| Four-line gateway pool allocator | Implemented and unit-tested |
-| Supabase PostgreSQL migration, RLS, reserve/settle RPCs | SQL implemented; not applied to a live project or wired into app repositories |
-| Supabase active persistence in Node runtime | Planned, not implemented |
-| Browser WebRTC SIP.js registration and call media | Planned, not implemented |
-| FreeSWITCH originate/event/settlement pipeline | Planned, not end-to-end wired |
-| Active live voice adapter | Legacy Twilio path; SIPUP path not production-connected |
-| Admin dashboard and caller-ID verification queue | Implemented in current SQLite runtime |
-| Redis, WebSockets, production deployment | Planned |
-
-All rates and demo credits are illustrative. Ten automated tests pass locally. No external carrier call, live payment, live Supabase migration, or browser media test was performed.
+| Telegram Mini App authentication and owner role | Implemented |
+| Arbitrary caller ID plus destination dialer | Implemented |
+| Saved recent caller IDs as suggestions | Implemented |
+| Destination quotes and line availability | Implemented |
+| Idempotent call reservation and wallet hold | Implemented and tested |
+| Atomic gateway capacity leases | Implemented and tested |
+| SIP.js browser media over FreeSWITCH WSS | Implemented; live hardware validation pending |
+| FreeSWITCH arbitrary CLI on From/PAI/RPID | Implemented; live SIPUP validation pending |
+| Remote-answer billing and server duration cap | Implemented and tested |
+| Dual-leg hangup and stale call recovery | Implemented |
+| Mute and DTMF | Implemented for live SIP media |
+| Voice FX presets with AudioWorklet | Implemented for live SIP media |
+| Reload recovery and Telegram BackButton | Implemented |
+| Call history, receipts, contacts | Implemented |
+| NOWPayments BTC/LTC/USDT in-app checkout | Implemented; live provider validation pending |
+| QR, address, exact amount, expiry, polling | Implemented |
+| Signed IPN and active payment reconciliation | Implemented and tested |
+| Exact asset/price/amount credit validation | Implemented and tested |
+| Supabase migrations with RLS lockdown | Implemented and tested |
+| SIPUP CDR pagination, matching, mismatch queue | Implemented |
+| Admin rates, lines, calls, orders, reconciliation | Implemented |
+| Recording, transcription, HLR add-ons, teams/resellers | Post-MVP |

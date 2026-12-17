@@ -1,9 +1,60 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {createHmac} from 'node:crypto';import {telegramIdentity,verifyIpn,hmac,sorted,bill,maxSeconds,normalizeNumber} from '../src/core.mjs';import {openStore} from '../src/store.mjs';
-test('Telegram signature and freshness',()=>{const p=new URLSearchParams({auth_date:'1000',user:JSON.stringify({id:123,first_name:'A'})});const secret=createHmac('sha256','WebAppData').update('bot').digest();p.set('hash',hmac('sha256',secret,[...p].sort().map(([k,v])=>`${k}=${v}`).join('\n')));assert.equal(telegramIdentity(p.toString(),'bot',1001).id,'123');assert.throws(()=>telegramIdentity(p.toString(),'bot',1400));assert.throws(()=>telegramIdentity(p.toString(),'wrong',1001))});
-test('IPN canonical signature rejects modification',()=>{const body={z:{b:1,a:2},a:'finished'};const sig=hmac('sha512','secret',JSON.stringify(sorted(body)));assert.equal(verifyIpn(body,sig,'secret'),true);assert.equal(verifyIpn({...body,a:'waiting'},sig,'secret'),false)});
-test('integer billing and E.164 syntax',()=>{assert.equal(bill(10000,1),167);assert.equal(bill(10000,60),10000);assert.equal(maxSeconds(10000,166,600),0);assert.equal(normalizeNumber('+1 (212) 555-0148'),'+12125550148');assert.throws(()=>normalizeNumber('911'))});
-test('atomic reserve, duplicate active call rejection, immutable ledger, idempotent settle',()=>{const s=openStore(':memory:','demo',600),u=s.identity({id:'1',name:'A'}),t=s.get('SELECT tenant_id FROM memberships WHERE user_id=?',u.id).tenant_id;const c=s.reserve(t,u.id,'+17805550100','+12125550148');assert.equal(c.hold,100000);assert.throws(()=>s.reserve(t,u.id,'+17805550100','+12125550148'));assert.equal(s.get('SELECT reserved FROM wallets WHERE tenant_id=?',t).reserved,100000);s.settle(c.id,30,'test');s.settle(c.id,60,'duplicate');assert.deepEqual({...s.get('SELECT balance,reserved FROM wallets WHERE tenant_id=?',t)},{balance:2445000,reserved:0});assert.throws(()=>s.run('UPDATE ledger SET delta=0'));assert.equal(s.get('SELECT sum(amount) n FROM ledger_postings').n,0);s.db.close()});
-test('tenant isolation and idempotent payment credit',()=>{const s=openStore(':memory:','demo'),a=s.identity({id:'1',name:'A'}),b=s.identity({id:'2',name:'B'}),t=s.get('SELECT tenant_id FROM memberships WHERE user_id=?',a.id).tenant_id;assert.throws(()=>s.scope(b.id,t));s.run('INSERT INTO orders(id,tenant_id,user_id,package_id,usd_cents,milli_tokens,coin,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)','o',t,a.id,'starter',500,500000,'btc','waiting',Date.now());s.credit('o');s.credit('o');assert.equal(s.get('SELECT balance FROM wallets WHERE tenant_id=?',t).balance,2950000);s.db.close()});
-test('live rates fail closed and duration mismatch preserves reservation',()=>{const s=openStore(':memory:','live'),u=s.identity({id:'1',name:'A'}),t=s.get('SELECT tenant_id FROM memberships WHERE user_id=?',u.id).tenant_id;assert.throws(()=>s.quote(t,'+17805550100','+12125550148'));s.verifyCallerId(s.submitCallerId(t,u.id,'+17805550100','Test line').id,'admin','carrier assignment','test-case-1');s.run("UPDATE rates SET enabled=1 WHERE prefix='+1'");s.tx(()=>s.journal(t,'test','grant',1000000));const c=s.reserve(t,u.id,'+17805550100','+12125550148');assert.equal(s.settle(c.id,601,'bad duration').state,'review');assert.equal(s.get('SELECT reserved FROM wallets WHERE tenant_id=?',t).reserved,c.hold);s.db.close()});
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import {
+  telegramIdentity, verifyIpn, hmac, sorted, bill, maxSeconds, normalizeNumber,
+  normalizeCallerId, compareDecimal, centsToDecimal, sessionToken, verifySessionToken
+} from '../src/core.mjs';
 
-test('caller ID must be submitted and verified before quote or reserve',()=>{const s=openStore(':memory:','live'),u=s.identity({id:'7',name:'B'}),t=s.get('SELECT tenant_id FROM memberships WHERE user_id=?',u.id).tenant_id;s.run("UPDATE rates SET enabled=1 WHERE prefix='+1'");s.tx(()=>s.journal(t,'grant-caller-test','grant',1000000));assert.throws(()=>s.quote(t,'+17805550199','+12125550148'),/not verified/);const pending=s.submitCallerId(t,u.id,'+17805550199','Test');assert.equal(pending.status,'pending');assert.throws(()=>s.quote(t,'+17805550199','+12125550148'),/not verified/);s.verifyCallerId(pending.id,'admin','carrier authorization','case-22');assert.equal(s.quote(t,'+17805550199','+12125550148').callerId,'+17805550199');s.db.close()});
+test('Telegram Mini App signature, freshness, and user extraction', () => {
+  const p = new URLSearchParams({ auth_date: '1000', user: JSON.stringify({ id: 123, first_name: 'Ada' }) });
+  const secret = createHmac('sha256', 'WebAppData').update('bot').digest();
+  p.set('hash', hmac('sha256', secret, [...p].sort().map(([k, v]) => `${k}=${v}`).join('\n')));
+  const id = telegramIdentity(p.toString(), 'bot', 1001);
+  assert.equal(id.id, '123');
+  assert.equal(id.name, 'Ada');
+  assert.equal(id.hash.length, 64);
+  assert.throws(() => telegramIdentity(p.toString(), 'bot', 1400), /Invalid Telegram/);
+  assert.throws(() => telegramIdentity(p.toString(), 'wrong', 1001), /Invalid Telegram/);
+});
+
+test('NOWPayments canonical IPN verification', () => {
+  const body = { z: { b: 1, a: 2 }, a: 'finished' };
+  const signature = hmac('sha512', 'secret', JSON.stringify(sorted(body)));
+  assert.equal(verifyIpn(body, signature, 'secret'), true);
+  assert.equal(verifyIpn({ ...body, a: 'waiting' }, signature, 'secret'), false);
+});
+
+test('integer billing and destination validation', () => {
+  assert.equal(bill(10000, 1), 167);
+  assert.equal(bill(10000, 60), 10000);
+  assert.equal(maxSeconds(10000, 166, 600), 0);
+  assert.equal(normalizeNumber('+1 (212) 555-0148'), '+12125550148');
+  assert.throws(() => normalizeNumber('911'));
+});
+
+test('caller ID is arbitrary and safe for carrier channel variables', () => {
+  assert.equal(normalizeCallerId('+44 20 7183 8750'), '+442071838750');
+  assert.equal(normalizeCallerId('1-780-555-0100'), '17805550100');
+  assert.equal(normalizeCallerId('911'), '911');
+  assert.throws(() => normalizeCallerId('+1\r\nuuid_kill 123'), /3 to 32/);
+  assert.throws(() => normalizeCallerId('ab'), /3 to 32/);
+  assert.throws(() => normalizeCallerId('1'.repeat(33)), /3 to 32/);
+});
+
+test('exact decimal comparisons prevent float payment errors', () => {
+  assert.equal(compareDecimal('0.1', '0.10000000'), 0);
+  assert.equal(compareDecimal('10.00000001', '10'), 1);
+  assert.equal(compareDecimal('0.00000009', '0.0000001'), -1);
+  assert.equal(centsToDecimal(1250), '12.50');
+  assert.throws(() => compareDecimal('1e3', '1000'));
+});
+
+test('signed session round trip and tamper rejection', () => {
+  const user = { id: '0b5c2b60-79ef-4a0e-8c37-c31ca0d68452', session_version: 2 };
+  const token = sessionToken(user, 'secret');
+  assert.equal(verifySessionToken(token, 'secret').uid, user.id);
+  assert.equal(verifySessionToken(token, 'secret').sv, 2);
+  assert.throws(() => verifySessionToken(`${token}x`, 'secret'));
+  assert.throws(() => verifySessionToken(token, 'other'));
+});

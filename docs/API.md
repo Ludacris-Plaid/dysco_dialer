@@ -1,35 +1,43 @@
-# HTTP API contract (starter)
-All `/api` endpoints except config/auth require `Authorization: Bearer <token>`. Optional `X-Tenant-Id` must refer to authenticated membership; default personal. All token values are integer milli-NXT; times are Unix milliseconds unless `max_seconds` or `seconds`. Error format `{ "error": "..." }`. Endpoints are same-origin. IDs are opaque. Never send an admin flag from the client. Current call polling is 1s.
+# HTTP API
 
-| Method | Endpoint | Input / result |
+All `/api` routes except `/api/config` and `/api/auth` require `Authorization: Bearer <session-token>`. Bodies are JSON. IDs are opaque. Errors return `{ "error": "message" }`.
+
+| Method | Route | Purpose |
 |---|---|---|
-| GET | /health | `{ok:true}` |
-| GET | /api/config | surface, demo, cryptoEnabled, voiceEnabled, botUsername |
-| POST | /api/auth | `{initData}` Telegram or `{widget}` signed web login; demo `{}`; returns token |
-| GET | /api/me | user, admin, membership, workspaces, wallet balance/reserved |
-| GET | /api/rates | enabled rate rows |
-| POST | /api/quote | `{callerId,destination}` → both normalized numbers, label, rate, maxSeconds, available; caller ID must be verified |
-| POST | /api/calls | `{callerId,destination}` → `{call,voiceToken}`; revalidates caller ID and reserves wallet |
-| GET | /api/calls | recent scoped calls |
-| GET | /api/calls/:id | scoped call status; demo advances time |
-| POST | /api/calls/:id/end | `{}`; release after verified termination, 202 pending live |
-| GET | /api/wallet | balance, reserved, ledger |
-| GET | /api/packages | configured packages on crypto-enabled web |
-| GET | /api/orders | scoped orders on crypto-enabled web |
-| POST | /api/orders | `{packageId,coin}`; create payment, web only |
-| GET | /api/orders/:id | order status and payment fields, web only |
-| POST | /api/orders/:id/simulate | `{}`; loopback demo only, idempotent |
-| GET | /api/caller-ids | current user caller-ID inventory and verification status |
-| POST | /api/caller-ids | `{number,displayName}`; creates a pending verification request |
-| GET | /api/carrier/status | owner-only SIPUP API and FreeSWITCH ESL health probes |
-| POST | /api/admin/caller-ids/:id/verify | `{method,evidence}`; owner-only verification with audit record |
-| GET | /api/contacts | personal contacts in tenant |
-| POST | /api/contacts | `{name,number}` upsert |
-| GET | /api/admin | owner-only aggregate counts/rates/packages/orders/calls |
-| POST | /api/admin/rates | `{prefix,label,rate,enabled}`; demo owner only |
-| POST | /hooks/nowpayments | signed JSON, backend provider re-fetch; live web only |
-| POST | /hooks/twilio/voice | signed form; sessionId; returns TwiML |
-| POST | /hooks/twilio/child?id=... | signed form, child status |
-| POST | /hooks/twilio/dial-end?id=... | signed form, final duration settlement |
+| GET | `/health` | Database and adapter health |
+| GET | `/api/config` | Surface config, coins, carrier/payment adapter names |
+| POST | `/api/auth` | Verify Telegram `initData`, create/load user and personal workspace, return session token |
+| GET | `/api/me` | User, workspace, wallet, admin flag |
+| POST | `/api/voice/credentials` | Short-lived SIP.js credentials for the current user |
+| POST | `/api/quote` | `{destination}` returns tariff, max seconds, available balance, configured lines |
+| GET | `/api/calls` | User/workspace call history |
+| POST | `/api/calls` | `{callerId,destination,idempotencyKey}` creates wallet hold, call, job, and line lease atomically |
+| GET | `/api/calls/:id` | Current call state and receipt fields |
+| POST | `/api/calls/:id/end` | Cancel before origination or hang up live call |
+| GET | `/api/wallet` | Balance, reserved amount, ledger entries |
+| GET | `/api/packages` | Enabled credit packages |
+| GET | `/api/orders` | Current user's orders |
+| POST | `/api/orders` | `{packageId,coin}` creates order and NOWPayments payment instructions |
+| GET | `/api/orders/:id` | Current order |
+| POST | `/api/orders/:id/sync` | Force provider status lookup and exact reconciliation |
+| GET/POST | `/api/contacts` | List or upsert contacts |
+| GET | `/api/admin` | Owner overview: stats, devices, rates, packages, active calls, orders, mismatches |
+| POST | `/api/admin/rates` | Upsert destination tariff |
+| POST | `/api/admin/carrier/:id/provision` | Optional device fallback caller ID and capacity update |
+| POST | `/api/admin/carrier/health` | Probe FreeSWITCH gateway registration state |
+| POST | `/api/admin/cdr/sync` | Import recent paginated SIPUP CDR rows |
+| POST | `/api/admin/calls/:id/resolve` | Settle a call held in `review` with operator-verified seconds |
+| POST | `/hooks/nowpayments` | Signed IPN callback; same reconciliation as status sync |
+| POST | `/freeswitch/xml` | Basic-authenticated XML-CURL directory and dialplan provider |
 
-Runtime persistence remains SQLite in this build; the Supabase migration is not yet wired into the running repositories. SIPUP API/FreeSWITCH utilities are included, but the active live call handler remains Twilio. Live integration contracts are subject to actual provider sandbox validation. Provider paths must match public origin exactly. Call charge calculated from finalized server duration. Order credit requires `finished` and matching provider data. No endpoint for client-side live balance modification.
+## Call creation
+
+`callerId` accepts 3 to 32 digits with optional `+`. No verification list applies. `destination` must be E.164. The same user, idempotency key, caller ID, and destination returns the original call. Reusing the key for different inputs returns 409.
+
+A tenant has one active call. Gateway allocation locks a line and counts unexpired leases atomically. Exhausted capacity rejects before a wallet hold is created.
+
+## Order states
+
+`creating`, `waiting`, `confirming`, `confirmed`, `sending`, `partially_paid`, `finished`, `failed`, `expired`, `refunded`, `review`.
+
+Only `finished` with exact provider evidence credits the wallet. The order row and `payment:<order-id>` ledger reference are unique, so repeated polling and IPN callbacks are harmless.
