@@ -20,8 +20,39 @@ let fxSettings = { semitones: 0, gain: 1 };
 
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
-  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null
+  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null, ringback: null
 };
+
+function startRingback() {
+  if (media.ringback) return;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  try {
+    const ctx = new Ctx();
+    const gain = ctx.createGain(); gain.gain.value = 0; gain.connect(ctx.destination);
+    const o1 = ctx.createOscillator(); o1.frequency.value = 440;
+    const o2 = ctx.createOscillator(); o2.frequency.value = 480;
+    o1.connect(gain); o2.connect(gain); o1.start(); o2.start();
+    const cycle = () => {
+      if (!media.ringback) return;
+      const t = ctx.currentTime;
+      gain.gain.cancelScheduledValues(t);
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.04);
+      gain.gain.setValueAtTime(0.14, t + 2);
+      gain.gain.linearRampToValueAtTime(0, t + 2.05);
+    };
+    cycle();
+    media.ringback = { ctx, gain, o1, o2, timer: setInterval(cycle, 6000) };
+  } catch {}
+}
+
+function stopRingback() {
+  const rb = media.ringback; if (!rb) return;
+  media.ringback = null;
+  clearInterval(rb.timer);
+  try { rb.gain.gain.value = 0; rb.o1.stop(); rb.o2.stop(); rb.ctx.close(); } catch {}
+}
 
 function ensureMic() {
   if (media.micStream && media.micStream.getAudioTracks().some(track => track.readyState === 'live')) {
@@ -360,6 +391,7 @@ async function closeMediaSession() {
 }
 
 async function stopMedia() {
+  stopRingback();
   await closeMediaSession();
   try { await media.registerer?.unregister(); } catch {}
   try { await media.ua?.stop(); } catch {}
@@ -464,6 +496,8 @@ function callMessage() {
 function updateCallView() {
   if (!current || !$('#call-state')) return;
   const stateEl = $('#call-state'); if (!stateEl) return;
+  if (current.state === 'ringing' || current.state === 'connecting' || current.state === 'queued') startRingback();
+  else stopRingback();
   stateEl.textContent = stateLabel(current.state); stateEl.className = `state ${current.state === 'connected' ? 'live' : ''}`;
   const timer = $('#call-timer'); if (timer) timer.textContent = clock(callElapsed(current));
   const message = $('#call-message'); if (message) message.textContent = callMessage();
@@ -592,6 +626,7 @@ function cleanupFx() {
 
 async function endCall() {
   if (!current || busy) return;
+  stopRingback();
   busy = true; haptic('medium'); updateCallView();
   try {
     const result = await api(`/calls/${current.id}/end`, {});
@@ -604,6 +639,7 @@ async function endCall() {
 }
 
 async function showReceipt(call) {
+  stopRingback();
   clearInterval(pollTimer); pollTimer = null;
   await closeMediaSession();
   try { await refreshMe(); } catch {}
