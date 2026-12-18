@@ -404,7 +404,7 @@ function updateMotionButton() {
 }
 function render() {
   updateHeader(); updateNav();
-  document.body.classList.toggle('dialer-page', tab === 'dialer');
+  document.body.classList.toggle('dialer-page', tab === 'dialer' && !current);
   const main = $('main'); if (!main) return;
   if (tab === 'dialer') main.innerHTML = current ? callScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
@@ -441,7 +441,6 @@ function dialer() {
       </div>
       ${keys()}
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
-      <div class="center muted" style="font-size:11px;margin-top:2px">1 DTK per started minute · minimum 1 billed minute</div>
     </div>
   </div>`;
 }
