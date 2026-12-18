@@ -29,7 +29,7 @@ function displayDigits(value) {
 
 let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
-let calls = [], current = null, summary = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
+let calls = [], current = null, summary = null, postCall = null, postCallTimer = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
 let recentCallerIds = [], dialerDestination = '', dialerCallerId = displayDigits(localStorage.getItem('dysco-last-caller-id') || '');
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
@@ -56,7 +56,7 @@ let cnamTimer = null, cnamCycle = null;
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
   fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null, ringback: null,
-  remoteAudioBlocked: false
+  remoteAudioBlocked: false, remotePlayback: null
 };
 
 function haptic(type = 'light') { try { tg?.HapticFeedback?.impactOccurred(type); } catch {} }
@@ -138,9 +138,39 @@ function attachRemoteAudio(session) {
   if (played?.catch) played.catch(() => {
     if (media.session !== session) return;
     media.remoteAudioBlocked = true;
+    if (attachWebAudioPlayback(session) && media.remotePlayback?.ctx?.state === 'running') { media.remoteAudioBlocked = false; return; }
     if (!held) toast('Tap screen to enable call audio');
   });
   return true;
+}
+function attachWebAudioPlayback(session) {
+  const pc = session?.sessionDescriptionHandler?.peerConnection;
+  if (!pc || media.session !== session) return false;
+  const tracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio' && t.readyState !== 'ended');
+  if (!tracks.length) return false;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return false;
+  try {
+    let ctx, gain;
+    const existing = media.remotePlayback;
+    if (existing && existing.ctx && existing.ctx.state !== 'closed') {
+      ctx = existing.ctx; gain = existing.gain || ctx.createGain();
+      try { existing.source?.disconnect(); } catch {}
+    } else {
+      ctx = new Ctx(); gain = ctx.createGain(); gain.gain.value = 1; gain.connect(ctx.destination);
+    }
+    const source = ctx.createMediaStreamSource(new MediaStream(tracks));
+    source.connect(gain);
+    media.remotePlayback = { ctx, source, gain, session };
+    media.remoteAudioBlocked = false;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return true;
+  } catch { return false; }
+}
+function closeWebAudioPlayback() {
+  const p = media.remotePlayback; media.remotePlayback = null;
+  if (!p) return;
+  try { p.source?.disconnect(); p.gain?.disconnect(); p.ctx?.close(); } catch {}
 }
 function unlockRemoteAudio() {
   const audio = $('remote-audio');
@@ -161,10 +191,11 @@ function unlockRemoteAudio() {
 function retryRemoteAudio() {
   const audio = $('remote-audio');
   if (!audio || !media.session || held) return;
-  if (media.remoteAudioBlocked || !audio.srcObject) {
-    if (!attachRemoteAudio(media.session)) return;
-  } else if (audio.paused) {
-    audio.play().catch(() => {});
+  const rp = media.remotePlayback;
+  if (rp?.ctx && rp.ctx.state === 'suspended') rp.ctx.resume().catch(() => {});
+  if (media.remoteAudioBlocked || !audio.srcObject || audio.paused) {
+    attachRemoteAudio(media.session);
+    attachWebAudioPlayback(media.session);
   }
 }
 function ensureMic() {
@@ -248,7 +279,8 @@ function onSessionEstablished(invite) {
       pc.addEventListener('track', () => { if (media.session === invite) attachRemoteAudio(invite); });
     }
     attachRemoteAudio(invite);
-    setTimeout(() => { if (media.session === invite) attachRemoteAudio(invite); }, 200);
+    attachWebAudioPlayback(invite);
+    setTimeout(() => { if (media.session === invite) { attachRemoteAudio(invite); attachWebAudioPlayback(invite); } }, 250);
     attachScopeStreams();
     updateCallView();
   } catch (error) { toast(`Audio attachment failed: ${error.message}`); }
@@ -256,6 +288,7 @@ function onSessionEstablished(invite) {
 function onSessionTerminated(invite) {
   if (media.session !== invite) return;
   cleanupFx();
+  closeWebAudioPlayback();
   media.session = null;
   media.remoteAudioBlocked = false;
   const audio = $('remote-audio');
@@ -271,6 +304,7 @@ async function closeMediaSession() {
     else if (session.state === sip.SessionState.Initial || session.state === sip.SessionState.Establishing) await session.reject?.();
   } catch {}
   cleanupFx();
+  closeWebAudioPlayback();
   media.remoteAudioBlocked = false;
   const audio = $('remote-audio');
   if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
@@ -663,9 +697,10 @@ function updateMotionButton() {
 function render() {
   stopCnamCycle();
   updateHeader(); updateNav();
-  document.body.classList.toggle('dialer-page', tab === 'dialer' && !current);
+  document.body.classList.toggle('dialer-page', tab === 'dialer' && !current && !postCall);
+  document.body.classList.toggle('call-page', tab === 'dialer' && (Boolean(current) || Boolean(postCall)));
   const main = $('main'); if (!main) return;
-  if (tab === 'dialer') main.innerHTML = current ? callScreen() : dialer();
+  if (tab === 'dialer') main.innerHTML = current ? callScreen() : postCall ? postCallScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
   else if (tab === 'wallet') main.innerHTML = walletView();
   else if (tab === 'profile') main.innerHTML = profileView();
@@ -763,7 +798,7 @@ function callScreen() {
       </div>
     </div>
     <div class="panel">
-      <div class="between"><h2>Dysco Signal Intelligence</h2><span class="chip cyan">${media.session ? 'LIVE' : 'WAITING'}</span></div>
+      <div class="between"><h2>Dysco Signal Intelligence</h2><span class="chip cyan signal-live-chip">${media.session ? 'LIVE' : 'WAITING'}</span></div>
       <canvas id="scope" class="scope" width="720" height="210" aria-label="Outbound and inbound audio waveform"></canvas>
       <div class="between"><span class="violet overline">● Outbound</span><span class="cyan overline">● Inbound</span></div>
       <div class="scope-metrics">
@@ -781,13 +816,38 @@ function callScreen() {
         ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${!active ? 'disabled' : ''}`)}
         ${config.carrier === 'mock' ? '' : btn('Media info', 'media-info', '', 'disabled title="Shown in the Signal Intelligence panel"')}
       </div>
-      ${dtmfOpen ? keys('send-dtmf') : ''}
-      ${fxOpen ? `<div class="fx-grid">
-        <label>Semitones <input id="fx-sem" type="range" min="-9" max="9" step="0.5" value="${fxSettings.semitones}"></label>
-        <label>Gain <input id="fx-gain" type="range" min="0.2" max="2.5" step="0.05" value="${fxSettings.gain}"></label>
-      </div>` : ''}
       ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
       <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
+      ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? keys('send-dtmf') : ''}${fxOpen ? `<div class="fx-grid">
+        <label>Semitones <input id="fx-sem" type="range" min="-9" max="9" step="0.5" value="${fxSettings.semitones}"></label>
+        <label>Gain <input id="fx-gain" type="range" min="0.2" max="2.5" step="0.05" value="${fxSettings.gain}"></label>
+      </div>` : ''}</div>` : ''}
+    </div>
+  </div>`;
+}
+function postCallScreen() {
+  const c = postCall;
+  if (!c) return '';
+  const connected = Boolean(c.started_at);
+  const status = callStatusOf(c);
+  return head('Call complete', 'Session summary') + `
+  <div class="active-call stack post-call">
+    <div class="panel center">
+      <div class="overline">Last call</div>
+      <h1 style="margin:6px 0">${esc(c.destination)}</h1>
+      <div class="row wrap" style="justify-content:center">
+        <span class="chip ${connected ? 'green' : 'amber'}">${esc(status)}</span>
+        <span class="mono violet">${fmtDtk(c.charge_milli || 0)} DTK</span>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="listrow between"><span class="muted">Showing as</span><b class="mono">${esc(c.caller_id || '—')}</b></div>
+      <div class="listrow between"><span class="muted">Destination</span><b class="mono">${esc(c.destination || '—')}</b></div>
+      <div class="listrow between"><span class="muted">Connected duration</span><b class="mono">${clock(c.seconds || 0)}</b></div>
+      <div class="listrow between"><span class="muted">Billed</span><b class="mono">${fmtDtk(c.charge_milli || 0)} DTK</b></div>
+      <div class="listrow between"><span class="muted">Reason</span><b>${esc(c.reason || '—')}</b></div>
+      <div class="listrow between"><span class="muted">Call ID</span><span class="mono small">${esc(short(c.id || ''))}</span></div>
+      <div class="row" style="justify-content:center;margin-top:10px"><span class="mini-note">Returning to dialer…</span></div>
     </div>
   </div>`;
 }
@@ -804,6 +864,21 @@ function updateCallView() {
   const next = $('next-charge');
   if (next) next.textContent = active ? `Next minute in ${Math.max(0, Math.ceil((callElapsed(current) + 1) / 60) * 60 - callElapsed(current))}s` : '';
   const end = $('end'); if (end) end.disabled = busy || current.state === 'ending' || current.state === 'review';
+  const mock = config?.carrier === 'mock';
+  const ctl = (action, enabled, label, pressed) => {
+    const b = document.querySelector(`.call-controls button[data-action="${action}"]`);
+    if (!b) return;
+    b.disabled = !enabled;
+    if (label !== undefined) b.innerHTML = label;
+    if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
+  };
+  ctl('mute', active && !mock, muted ? 'Unmute' : 'Mute', muted);
+  ctl('hold', active && !mock, held ? 'Resume' : 'Hold', held);
+  ctl('dtmf', active && !mock, 'Keypad', dtmfOpen);
+  ctl('fx', active && !mock, 'Voice FX', fxOpen);
+  ctl('speaker', active, 'Speaker', false);
+  const liveChip = document.querySelector('.signal-live-chip');
+  if (liveChip) liveChip.textContent = media.session ? 'LIVE' : 'WAITING';
   if (scope) { scope.active = active; scope.muted = muted; scope.held = held; }
   const dot = $('active-call-dot'); if (dot) dot.hidden = !(current && !current.ended_at);
 }
@@ -894,12 +969,25 @@ async function startCall() {
     const audio = $('remote-audio');
     if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
     media.remoteAudioBlocked = false;
+    closeWebAudioPlayback();
+    {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) {
+        try {
+          const ctx = new Ctx();
+          const gain = ctx.createGain(); gain.gain.value = 1; gain.connect(ctx.destination);
+          if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+          media.remotePlayback = { ctx, source: null, gain, session: null };
+        } catch {}
+      }
+    }
     startRingback();
     if (config.carrier === 'freeswitch') await ensureRegistered();
     localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId));
     const pending = requestKey(caller, destination);
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
     sessionStorage.removeItem('dysco-call-request');
+    clearTimeout(postCallTimer); postCall = null; postCallTimer = null;
     current = result.call; summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
     ambient?.setMode('active');
     render(); startCallPolling();
@@ -943,6 +1031,9 @@ async function handleCallEnded(call) {
   const audio = $('remote-audio'); if (audio) audio.muted = false;
   ambient?.setMode('idle');
   await Promise.allSettled([refreshMe(), refreshCalls()]);
+  postCall = call;
+  clearTimeout(postCallTimer);
+  postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
   render();
   const connected = Boolean(call.started_at);
   toast(connected ? `Call ended · ${fmtDtk(call.charge_milli || 0)} DTK charged` : 'Session ended · no charge');
@@ -967,6 +1058,7 @@ function toggleHold() {
     audio.muted = held;
     if (!held && audio.srcObject) audio.play().catch(() => { media.remoteAudioBlocked = true; attachRemoteAudio(media.session); });
   }
+  if (media.remotePlayback?.gain) media.remotePlayback.gain.gain.value = held ? 0 : 1;
   haptic(); render();
 }
 function sendDtmf(digit) {
@@ -1375,6 +1467,7 @@ async function loadAdmin() {
 }
 
 async function go(nextTab) {
+  if (nextTab !== 'dialer') { clearTimeout(postCallTimer); postCall = null; postCallTimer = null; }
   if (current && !current.ended_at) {
     tab = nextTab; render(); return;
   }

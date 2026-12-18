@@ -214,3 +214,46 @@ body.dialer-page .dial .primary{height:54px;font-size:15px;letter-spacing:1.4px}
 }
 .dialer-page .cnam-stage.glitching::before{opacity:.95;transform:translate(-6px,0)}
 .dialer-page .cnam-stage.glitching::after{opacity:.95;transform:translate(6px,0)}
+
+/* Compact in-call screen: everything visible without scrolling */
+body.call-page{height:100dvh;overflow:hidden}
+body.call-page .shell{overflow:hidden}
+body.call-page main{padding:8px 12px;display:flex;flex-direction:column;overflow:hidden;min-height:0}
+body.call-page .pagehead{display:none}
+body.call-page .active-call{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;justify-content:flex-start;margin:0 auto;max-width:520px;width:100%}
+body.call-page .call-overlays{max-height:24dvh;overflow:auto;margin-top:4px}
+body.call-page .active-call>.panel{padding:10px 12px}
+body.call-page .active-call h1{font-size:21px;margin:4px 0}
+body.call-page .active-call .overline{font-size:9px}
+body.call-page .call-meta{gap:3px;margin:4px 0}
+body.call-page .timer{font-size:34px;letter-spacing:2px}
+body.call-page .scope{height:clamp(58px,9dvh,96px);margin:4px 0}
+body.call-page .scope-metrics{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin:4px 0 6px}
+body.call-page .scope-metrics .metric{padding:5px 6px}
+body.call-page .scope-metrics .metric .overline{font-size:8px;letter-spacing:.6px}
+body.call-page .scope-metrics .metric strong{font-size:13px;margin-top:1px}
+body.call-page .scope-metrics .metric small{font-size:8px}
+body.call-page .call-controls{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:6px 0}
+body.call-page .call-controls button{min-height:38px;padding:5px 6px;font-size:11px;letter-spacing:.4px}
+body.call-page .active-call .danger.wide{min-height:44px;height:44px;margin-top:6px}
+body.call-page .active-call .keypad{margin-top:6px}
+body.call-page .active-call .keypad .key{height:40px;font-size:17px}
+body.call-page .active-call .fx-grid{grid-template-columns:1fr 1fr;gap:6px;margin-top:2px}
+body.call-page footer{padding:5px 8px 6px}
+@media(max-width:500px){
+  body.call-page .top{padding:7px 10px;min-height:54px}
+  body.call-page .top .brand{width:128px}
+  body.call-page footer nav button{min-height:36px;padding:4px 6px;font-size:9px}
+  body.call-page main{padding:6px 9px}
+  body.call-page .active-call>.panel{padding:8px 10px}
+  body.call-page .active-call h1{font-size:19px}
+  body.call-page .timer{font-size:30px}
+  body.call-page .scope{height:52px}
+  body.call-page .scope-metrics{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+  body.call-page .scope-metrics .metric{padding:4px 4px}
+  body.call-page .scope-metrics .metric strong{font-size:12px}
+  body.call-page .call-controls button{min-height:36px;font-size:10.5px}
+  body.call-page .active-call .danger.wide{min-height:42px;height:42px}
+  body.call-page .active-call .keypad .key{height:34px;font-size:15px}
+}
+.post-call .listrow{padding:10px 0}
