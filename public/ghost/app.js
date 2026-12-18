@@ -30,7 +30,7 @@ function displayDigits(value) {
 let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
 let calls = [], current = null, summary = null, postCall = null, postCallTimer = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
-let recentCallerIds = [], dialerDestination = '', dialerCallerId = displayDigits(localStorage.getItem('dysco-last-caller-id') || '');
+let recentCallerIds = [], dialerDestination = '', dialerCallerId = '';
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
 let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = null, adminHealth = null;
@@ -39,6 +39,8 @@ let activeField = 'destination';
 let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
+let statsPage = 1, ledgerPage = 1;
+const PAGE_SIZE = 25;
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
 let signalSnapshot = null;
@@ -852,6 +854,7 @@ function postCallScreen() {
         <span class="chip ${connected ? 'green' : 'amber'}">${esc(status)}</span>
         <span class="mono violet">${fmtDtk(c.charge_milli || 0)} DTK</span>
       </div>
+      <div class="small muted" style="margin-top:6px">${connected ? `Call ended · ${fmtDtk(c.charge_milli || 0)} DTK charged` : 'Session ended · no charge'}</div>
     </div>
     <div class="panel">
       <div class="listrow between"><span class="muted">Showing as</span><b class="mono">${esc(c.caller_id || '—')}</b></div>
@@ -864,6 +867,7 @@ function postCallScreen() {
       <div class="listrow between"><span class="muted">Call ID</span><span class="mono small">${esc(short(c.id || ''))}</span></div>
       <div class="row" style="justify-content:center;margin-top:10px"><span class="mini-note">Returning to dialer…</span></div>
     </div>
+    <button class="primary wide" id="post-call-done" data-action="post-call-done">Return to dialer</button>
   </div>`;
 }
 function updateCallView() {
@@ -1074,12 +1078,19 @@ async function handleCallEnded(call) {
   const audio = $('remote-audio'); if (audio) audio.muted = false;
   ambient?.setMode('idle');
   await Promise.allSettled([refreshMe(), refreshCalls()]);
+  const toastEl = $('toast'); if (toastEl) toastEl.style.display = 'none';
+  dialerCallerId = '';
+  dialerDestination = '';
+  cnamPreviewName = null;
+  localStorage.removeItem('dysco-last-caller-id');
+  const callerInput = $('caller-id'), destInput = $('number');
+  if (callerInput) callerInput.value = '';
+  if (destInput) destInput.value = '';
   postCall = call;
   clearTimeout(postCallTimer);
   postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
+  if (scope) { scope.destroy(); scope = null; }
   render();
-  const connected = Boolean(call.started_at);
-  toast(connected ? `Call ended · ${fmtDtk(call.charge_milli || 0)} DTK charged` : 'Session ended · no charge');
 }
 function toggleMute() {
   if (current?.state !== 'connected' || config.carrier === 'mock') return;
@@ -1124,15 +1135,29 @@ function callsFiltered() {
     return true;
   });
 }
-function callTable(list) {
+function pager(kind, total, page) {
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (pages <= 1) return '';
+  const cur = Math.min(Math.max(1, page), pages);
+  return `<div class="pager" data-pager="${kind}">
+    <button class="subtle" data-action="page" data-value="${kind}:${cur - 1}" ${cur <= 1 ? 'disabled' : ''}>← Prev</button>
+    <span class="mono small">Page ${cur} / ${pages} · ${total} rows</span>
+    <button class="subtle" data-action="page" data-value="${kind}:${cur + 1}" ${cur >= pages ? 'disabled' : ''}>Next →</button>
+  </div>`;
+}
+function callTable(list, page = 1) {
   if (!list.length) return empty('No calls match this view.');
-  return table(['Destination', 'Showing as', 'CNAM preview', 'Duration', 'Cost', 'Quality', 'Status', 'Date', ''],
-    list.map(c => [
+  const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  const cur = Math.min(Math.max(1, page), pages);
+  const slice = list.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
+  const rows = table(['Destination', 'Showing as', 'CNAM preview', 'Duration', 'Cost', 'Quality', 'Status', 'Date', ''],
+    slice.map(c => [
       esc(c.destination), esc(c.caller_id), esc(c.cnam_preview || '—'), clock(c.seconds || 0), `${fmtDtk(c.charge_milli || 0)} DTK`,
       `<span class="mono" style="font-size:10px">${esc(qualitySummary(c.signal_quality))}</span>`,
       chipFor(callStatusOf(c)), dateText(c.created_at),
       btn('Redial', 'redial', '', `data-id="${esc(c.id)}"`)
     ]));
+  return rows + pager('stats', list.length, cur);
 }
 function statsView() {
   const list = callsFiltered();
@@ -1158,7 +1183,7 @@ function statsView() {
          ${metric('Answer rate', list.length ? `${Math.round(answered.length / list.length * 100)}%` : '—')}
        </div>
        <div class="panel" style="margin-bottom:15px"><h2>Call activity · last 7 days</h2><div class="chart">${values.map(v => `<div class="chart-col"><span>${v.count}</span><div class="bar" style="height:${Math.max(2, 82 * v.count / max)}%"></div><span>${v.label}</span></div>`).join('')}</div></div>
-       <div class="panel"><h2>Call history</h2>${callTable(list)}</div>`;
+       <div class="panel"><h2>Call history</h2>${callTable(list, statsPage)}</div>`;
 }
 function exportCalls() {
   const csvCell = v => '"' + String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""') + '"';
@@ -1215,10 +1240,18 @@ function walletView() {
          <h2>Order history</h2>
          ${orders.length ? table(['Order', 'Package', 'Amount', 'Coin', 'Status', 'Date'], orders.map(o => [esc(short(o.id)), esc(o.package_id), usd(o.usd_cents), esc(coinMeta(o.coin).symbol), orderStatusChip(o), dateText(o.created_at)])) : empty('No orders yet.')}
        </div>
-       <div class="panel" style="margin-top:14px">
-         <h2>Token ledger</h2>
-         ${walletData.ledger?.length ? table(['Date', 'Type', 'Reference', 'Change'], walletData.ledger.map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`])) : empty('No ledger entries yet.')}
-       </div>`;
+       ${(() => {
+         const ledger = walletData.ledger || [];
+         if (!ledger.length) return `<div class="panel" style="margin-top:14px"><h2>Token ledger</h2>${empty('No ledger entries yet.')}</div>`;
+         const pages = Math.max(1, Math.ceil(ledger.length / PAGE_SIZE));
+         const cur = Math.min(Math.max(1, ledgerPage), pages);
+         const slice = ledger.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
+         return `<div class="panel" style="margin-top:14px">
+           <h2>Token ledger</h2>
+           ${table(['Date', 'Type', 'Reference', 'Change'], slice.map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`]))}
+           ${pager('ledger', ledger.length, cur)}
+         </div>`;
+       })()}`;
 }
 function paymentPanel(order) {
   const meta = coinMeta(order.coin);
@@ -1649,6 +1682,14 @@ document.addEventListener('click', async e => {
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
+      case 'page': {
+        const [kind, page] = String(v || '').split(':');
+        if (kind === 'stats') statsPage = Math.max(1, Number(page) || 1);
+        else if (kind === 'ledger') ledgerPage = Math.max(1, Number(page) || 1);
+        render();
+        const panel = document.querySelector('[data-pager]'); panel?.scrollIntoView({ block: 'nearest' });
+        break;
+      }
       case 'export': exportCalls(); break;
       case 'surge': ambient?.burst(18); break;
       case 'motion': if (ambient) { ambient.setEnabled(!ambient.enabled); if (scope) scope.enabled = ambient.enabled; updateMotionButton(); } break;
@@ -1656,6 +1697,7 @@ document.addEventListener('click', async e => {
       case 'status': openStatus(); break;
       case 'close-modal': $('modal').close(); modalAction = null; break;
       case 'confirm': { const fn = modalAction; modalAction = null; $('modal').close(); if (fn) await fn(); render(); break; }
+      case 'post-call-done': { clearTimeout(postCallTimer); postCallTimer = null; postCall = null; render(); break; }
       case 'package': selectedPackage = v; render(); break;
       case 'coin': selectedCoin = v; render(); break;
       case 'buy': await createOrder(); break;
@@ -1765,11 +1807,11 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'filter') {
-    filter = e.target.value; const cursor = e.target.selectionStart; render();
+    filter = e.target.value; statsPage = 1; const cursor = e.target.selectionStart; render();
     const el = $('filter'); if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
   }
 });
-document.addEventListener('change', e => { if (e.target.id === 'range') { range = e.target.value; render(); } });
+document.addEventListener('change', e => { if (e.target.id === 'range') { range = e.target.value; statsPage = 1; render(); } });
 if ($('modal')) $('modal').addEventListener('cancel', () => { modalAction = null; });
 for (const event of ['pointerdown', 'touchstart', 'keydown']) {
   document.addEventListener(event, () => { unlockRemoteAudio(); retryRemoteAudio(); }, { capture: true, passive: true });
