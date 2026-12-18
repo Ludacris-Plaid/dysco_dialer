@@ -109,24 +109,27 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (cached && cached.expires > Date.now()) return Promise.resolve(cached);
     if (cnamInflight.has(q10)) return cnamInflight.get(q10);
     const task = cnamChain.then(async () => {
-      const wait = Math.max(0, 1600 - (Date.now() - cnamLastCall));
+      const wait = Math.max(0, 350 - (Date.now() - cnamLastCall));
       if (wait) await sleep(wait);
       cnamLastCall = Date.now();
       let name = null, ok = false;
-      const controller = new AbortController();
-      const abort = setTimeout(() => controller.abort(), 8000);
-      try {
-        const response = await fetch(`https://freecnam.org/dip?q=${encodeURIComponent(q10)}`, {
-          signal: controller.signal,
-          headers: { Accept: 'text/plain', 'User-Agent': 'DyscoDialer/1.0' }
-        });
-        const text = (await response.text()).trim().replace(/\s+/g, ' ');
-        if (response.ok && !/ratelimit|error/i.test(text)) {
-          ok = true;
-          if (text && text.length <= 40 && !/[<>]/.test(text)) name = text.toUpperCase().slice(0, 32);
-        }
-      } catch {}
-      clearTimeout(abort);
+      if (config.parseApiKey) {
+        const controller = new AbortController();
+        const abort = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(`https://api.parseapi.com/caller/${encodeURIComponent('+1' + q10)}`, {
+            signal: controller.signal,
+            headers: { Accept: 'application/json', 'X-API-Key': config.parseApiKey, 'X-API-Version': '2.5.0' }
+          });
+          const data = await response.json().catch(() => null);
+          if (response.ok && data && typeof data === 'object') {
+            ok = true;
+            const caller = typeof data.caller === 'string' ? data.caller.trim() : '';
+            if (data.valid !== false && caller && caller.length <= 40 && !/[<>]/.test(caller)) name = caller.toUpperCase().slice(0, 32);
+          }
+        } catch {}
+        clearTimeout(abort);
+      }
       const ttl = name ? 7 * 24 * 3600e3 : ok ? 24 * 3600e3 : 5 * 60e3;
       const entry = { name, ok, expires: Date.now() + ttl };
       cnamCache.set(q10, entry);

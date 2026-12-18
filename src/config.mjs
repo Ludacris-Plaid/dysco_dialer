@@ -27,6 +27,7 @@ export function loadConfig(env = process.env) {
     sessionSecret: env.SESSION_SECRET || (dev ? 'development-only-session-secret-change-me-32chars' : ''),
     telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
     telegramBotUsername: env.TELEGRAM_BOT_USERNAME || '',
+    parseApiKey: env.PARSEAPI_KEY || '',
     ownerTelegramId: env.OWNER_TELEGRAM_ID || '',
     devAuth: dev && bool(env.DEV_AUTH, true),
     devTelegramId: env.DEV_TELEGRAM_ID || '900000001',
