@@ -20,6 +20,7 @@ let calls = [], current = null, summary = null, quote = null, quoteSeq = 0, quot
 let recentCallerIds = [], dialerDestination = '', dialerCallerId = localStorage.getItem('dysco-last-caller-id') || '';
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
+let activeField = 'caller';
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
@@ -430,19 +431,53 @@ function keys(action = 'key') {
 function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
-      <div class="between"><span class="overline">Secure line</span><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      <div class="field-stack">
+      <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
+      <div class="field-stack" data-field-wrap="caller">
         <label for="caller-id">Show this caller ID</label>
-        <input id="caller-id" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="+17805550100" aria-label="Caller ID to display">
+        <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="+17805550100" data-field="caller" aria-label="Caller ID to display">
       </div>
-      <div class="field-stack">
+      <div class="field-stack" data-field-wrap="destination">
         <label for="number">Destination number</label>
-        <input id="number" type="tel" inputmode="tel" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="+15873358767" value="${esc(dialerDestination)}">
+        <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="+15873358767" value="${esc(dialerDestination)}" data-field="destination">
       </div>
       ${keys()}
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
     </div>
   </div>`;
+}
+
+function updateActiveField() {
+  document.querySelectorAll('.dial-input').forEach(input => {
+    input.classList.toggle('active', input.dataset.field === activeField);
+  });
+  document.querySelectorAll('[data-field-wrap]').forEach(wrap => {
+    wrap.classList.toggle('active', wrap.dataset.fieldWrap === activeField);
+  });
+}
+
+function pressKey(v) {
+  const plusRule = str => (v === '+' ? (str.startsWith('+') ? str : '+' + str) : (str + v));
+  if (activeField === 'caller') {
+    if (dialerCallerId.length < 33) dialerCallerId = plusRule(dialerCallerId);
+  } else {
+    if (dialerDestination.length < 25) {
+      if (v === '+') dialerDestination = dialerDestination.startsWith('+') ? dialerDestination : '+' + dialerDestination;
+      else dialerDestination = (dialerDestination || '+') + v;
+    }
+  }
+  const callerInput = $('caller-id'), destInput = $('number');
+  if (callerInput) callerInput.value = dialerCallerId;
+  if (destInput) destInput.value = dialerDestination;
+  haptic(); syncStartButton();
+}
+
+function backspaceKey() {
+  if (activeField === 'caller') dialerCallerId = dialerCallerId.length > 1 ? dialerCallerId.slice(0, -1) : '';
+  else dialerDestination = dialerDestination.length > 1 ? dialerDestination.slice(0, -1) : '';
+  const callerInput = $('caller-id'), destInput = $('number');
+  if (callerInput) callerInput.value = dialerCallerId;
+  if (destInput) destInput.value = dialerDestination;
+  syncStartButton();
 }
 function callScreen() {
   const c = current, active = c.state === 'connected';
@@ -590,6 +625,7 @@ async function startCall() {
     haptic('medium');
     startRingback();
     if (config.carrier === 'freeswitch') await ensureRegistered();
+    localStorage.setItem('dysco-last-caller-id', caller);
     const pending = requestKey(caller, destination);
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
     sessionStorage.removeItem('dysco-call-request');
@@ -1014,9 +1050,7 @@ function openStatus() {
 function bindRendered() {
   if (tab === 'wallet' && activeOrder && !activeOrder.credited_at && activeOrder.address) renderQr(activeOrder.address);
   if (tab === 'dialer' && !current) {
-    const callerInput = $('caller-id'), destInput = $('number');
-    if (callerInput) callerInput.oninput = e => { dialerCallerId = e.target.value; localStorage.setItem('dysco-last-caller-id', dialerCallerId); syncStartButton(); };
-    if (destInput) destInput.oninput = e => { dialerDestination = e.target.value; syncStartButton(); };
+    updateActiveField();
     syncStartButton();
   }
   if (tab === 'dialer' && current && fxOpen) {
@@ -1028,6 +1062,13 @@ function bindRendered() {
 
 /* ---------------- events ---------------- */
 document.addEventListener('click', async e => {
+  const dialInput = e.target.closest('.dial-input');
+  if (dialInput) {
+    activeField = dialInput.dataset.field === 'destination' ? 'destination' : 'caller';
+    updateActiveField();
+    haptic();
+    return;
+  }
   const b = e.target.closest('button');
   if (!b) return;
   const a = b.dataset.action, id = b.dataset.id, v = b.dataset.value;
@@ -1035,12 +1076,8 @@ document.addEventListener('click', async e => {
     if (b.dataset.tab) { await go(b.dataset.tab); return; }
     if (b.dataset.admin) { if (!me?.admin) throw Error('Admin role required'); adminTab = b.dataset.admin; render(); return; }
     switch (a) {
-      case 'key': if (dialerDestination.length < 25) {
-        if (v === '+') { if (!dialerDestination.startsWith('+')) dialerDestination = '+' + dialerDestination; }
-        else { if (!dialerDestination) dialerDestination = '+'; dialerDestination += v; }
-        const input = $('number'); if (input) input.value = dialerDestination; haptic(); syncStartButton();
-      } break;
-      case 'backspace': dialerDestination = dialerDestination.length > 1 ? dialerDestination.slice(0, -1) : ''; { const input = $('number'); if (input) input.value = dialerDestination; } syncStartButton(); break;
+      case 'key': pressKey(v); break;
+      case 'backspace': backspaceKey(); break;
       case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); } syncStartButton(); break;
       case 'call': await startCall(); break;
       case 'end': await endCall(); break;

@@ -122,3 +122,16 @@ body.dialer-page .dial .primary{margin:2px 0 0;height:48px;flex:0 0 auto}
 .dial .dialer-balance img{width:24px;height:24px}
 .dial .dialer-balance small{font-size:10px;font-family:var(--mono)}
 @media(max-width:500px){.dial .dialer-balance{font-size:16px}.dial .dialer-balance img{width:22px;height:22px}}
+
+/* Dialer inputs: taller, stylized, tap-selected, keypad-only entry */
+body.dialer-page .dialer-top{display:flex;justify-content:flex-end;align-items:center;margin-bottom:-2px}
+.dialer-page .field-stack{gap:6px}
+.dialer-page .field-stack label{transition:color .15s}
+.dialer-page .field-stack.active label{color:var(--violet)}
+.dialer-page .field-stack .dial-input{height:58px;min-height:58px;padding:10px 15px;font-family:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace;font-size:23px;font-weight:600;letter-spacing:2px;font-variant-numeric:tabular-nums;color:#eadfff;text-shadow:0 0 16px rgba(185,138,255,.18);caret-color:transparent;cursor:pointer;user-select:none;transition:border-color .15s,box-shadow .15s,background .15s}
+.dialer-page .field-stack .dial-input::placeholder{font-weight:500;color:#6c7186;letter-spacing:1.5px;text-shadow:none}
+.dialer-page .field-stack .dial-input.active{border-color:var(--violet);background:rgba(44,32,67,.55);box-shadow:0 0 0 1px rgba(185,138,255,.35),0 0 20px rgba(185,138,255,.14),inset 0 1px #ffffff0e}
+.dialer-page .field-stack .dial-input:focus{outline:none}
+@media(max-width:500px){
+  .dialer-page .field-stack .dial-input{height:54px;min-height:54px;font-size:21px;letter-spacing:1.8px;padding:9px 13px}
+}
