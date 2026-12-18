@@ -39,7 +39,7 @@ let activeField = 'destination';
 let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
-let statsPage = 1, ledgerPage = 1;
+const pageState = { stats: 1, ledger: 1 };
 const PAGE_SIZE = 25;
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
@@ -1135,29 +1135,38 @@ function callsFiltered() {
     return true;
   });
 }
-function pager(kind, total, page) {
+function pageSlice(kind, list) {
+  const items = list || [];
+  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const cur = Math.min(Math.max(1, Number(pageState[kind]) || 1), pages);
+  pageState[kind] = cur;
+  return { items: items.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE), total: items.length, cur, pages };
+}
+function pager(kind, total) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (pages <= 1) return '';
-  const cur = Math.min(Math.max(1, page), pages);
+  const cur = Math.min(Math.max(1, Number(pageState[kind]) || 1), pages);
   return `<div class="pager" data-pager="${kind}">
     <button class="subtle" data-action="page" data-value="${kind}:${cur - 1}" ${cur <= 1 ? 'disabled' : ''}>← Prev</button>
     <span class="mono small">Page ${cur} / ${pages} · ${total} rows</span>
     <button class="subtle" data-action="page" data-value="${kind}:${cur + 1}" ${cur >= pages ? 'disabled' : ''}>Next →</button>
   </div>`;
 }
-function callTable(list, page = 1) {
+function pagedTable(kind, headers, rows, emptyMsg = 'Nothing here.') {
+  if (!rows?.length) return empty(emptyMsg);
+  const part = pageSlice(kind, rows);
+  return table(headers, part.items) + pager(kind, part.total);
+}
+function callTable(list) {
   if (!list.length) return empty('No calls match this view.');
-  const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
-  const cur = Math.min(Math.max(1, page), pages);
-  const slice = list.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
-  const rows = table(['Destination', 'Showing as', 'CNAM preview', 'Duration', 'Cost', 'Quality', 'Status', 'Date', ''],
-    slice.map(c => [
+  return pagedTable('stats',
+    ['Destination', 'Showing as', 'CNAM preview', 'Duration', 'Cost', 'Quality', 'Status', 'Date', ''],
+    list.map(c => [
       esc(c.destination), esc(c.caller_id), esc(c.cnam_preview || '—'), clock(c.seconds || 0), `${fmtDtk(c.charge_milli || 0)} DTK`,
       `<span class="mono" style="font-size:10px">${esc(qualitySummary(c.signal_quality))}</span>`,
       chipFor(callStatusOf(c)), dateText(c.created_at),
       btn('Redial', 'redial', '', `data-id="${esc(c.id)}"`)
     ]));
-  return rows + pager('stats', list.length, cur);
 }
 function statsView() {
   const list = callsFiltered();
@@ -1183,7 +1192,7 @@ function statsView() {
          ${metric('Answer rate', list.length ? `${Math.round(answered.length / list.length * 100)}%` : '—')}
        </div>
        <div class="panel" style="margin-bottom:15px"><h2>Call activity · last 7 days</h2><div class="chart">${values.map(v => `<div class="chart-col"><span>${v.count}</span><div class="bar" style="height:${Math.max(2, 82 * v.count / max)}%"></div><span>${v.label}</span></div>`).join('')}</div></div>
-       <div class="panel"><h2>Call history</h2>${callTable(list, statsPage)}</div>`;
+       <div class="panel"><h2>Call history</h2>${callTable(list)}</div>`;
 }
 function exportCalls() {
   const csvCell = v => '"' + String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""') + '"';
@@ -1238,18 +1247,16 @@ function walletView() {
        ${pendingOrder ? paymentPanel(pendingOrder) : ''}
        <div class="panel" style="margin-top:14px">
          <h2>Order history</h2>
-         ${orders.length ? table(['Order', 'Package', 'Amount', 'Coin', 'Status', 'Date'], orders.map(o => [esc(short(o.id)), esc(o.package_id), usd(o.usd_cents), esc(coinMeta(o.coin).symbol), orderStatusChip(o), dateText(o.created_at)])) : empty('No orders yet.')}
+         ${pagedTable('orders', ['Order', 'Package', 'Amount', 'Coin', 'Status', 'Date'], orders.map(o => [esc(short(o.id)), esc(o.package_id), usd(o.usd_cents), esc(coinMeta(o.coin).symbol), orderStatusChip(o), dateText(o.created_at)]), 'No orders yet.')}
        </div>
        ${(() => {
          const ledger = walletData.ledger || [];
          if (!ledger.length) return `<div class="panel" style="margin-top:14px"><h2>Token ledger</h2>${empty('No ledger entries yet.')}</div>`;
-         const pages = Math.max(1, Math.ceil(ledger.length / PAGE_SIZE));
-         const cur = Math.min(Math.max(1, ledgerPage), pages);
-         const slice = ledger.slice((cur - 1) * PAGE_SIZE, cur * PAGE_SIZE);
+         const part = pageSlice('ledger', ledger);
          return `<div class="panel" style="margin-top:14px">
            <h2>Token ledger</h2>
-           ${table(['Date', 'Type', 'Reference', 'Change'], slice.map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`]))}
-           ${pager('ledger', ledger.length, cur)}
+           ${table(['Date', 'Type', 'Reference', 'Change'], part.items.map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`]))}
+           ${pager('ledger', part.total)}
          </div>`;
        })()}`;
 }
@@ -1350,7 +1357,7 @@ function adminContent() {
           </select>
           <button class="ghost">Search</button>
         </form>
-        ${list.length ? table(['User', 'Telegram ID', 'Balance', 'Reserved', 'Calls', 'Status', ''], list.map(u => [
+        ${pagedTable('adminUsers', ['User', 'Telegram ID', 'Balance', 'Reserved', 'Calls', 'Status', ''], list.map(u => [
           esc(u.name),
           `<span class="mono">${esc(u.telegram_id)}</span>`,
           `${fmtDtk(u.balance_milli)} DTK`,
@@ -1358,7 +1365,7 @@ function adminContent() {
           String(u.call_count ?? 0),
           chipFor(u.status),
           btn('Manage', 'manage-user', '', `data-id="${esc(u.id)}"`)
-        ])) : empty('No users match this filter.')}
+        ]), 'No users match this filter.')}
         <p class="mini-note">${adminUsers?.total ?? list.length} user(s). Balance adjustments are ledger-backed and require a reason.</p>
       </div>`;
   }
@@ -1382,7 +1389,7 @@ function adminContent() {
         </div>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Ledger</h2>
-        ${f.ledger?.length ? table(['Date', 'Kind', 'Reference', 'Tenant', 'Change'], f.ledger.map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), esc(l.tenant_name || '—'), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`])) : empty('No ledger entries yet.')}
+        ${pagedTable('adminFinance', ['Date', 'Kind', 'Reference', 'Tenant', 'Change'], (f.ledger || []).map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), esc(l.tenant_name || '—'), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`]), 'No ledger entries yet.')}
       </div>`;
   }
   if (adminTab === 'vouchers') {
@@ -1396,13 +1403,13 @@ function adminContent() {
         <p class="mini-note">Server-side crypto-random codes: DYSCO-10-XXXXXXXX. One-time use, atomic redemption. DTK credits.</p>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Voucher inventory</h2>
-        ${adminVouchers?.length ? table(['Code', 'Value', 'Status', 'Note / expiry', ''], adminVouchers.map(v => [
+        ${pagedTable('adminVouchers', ['Code', 'Value', 'Status', 'Note / expiry', ''], (adminVouchers || []).map(v => [
           `<span class="mono">${esc(v.code)}</span>`,
           `${fmtDtk(v.amount_milli)} DTK`,
           chipFor(v.status),
           `${esc(v.note || '')}${v.expires_at ? ` · exp ${dateText(v.expires_at)}` : ''}${v.redeemer_name ? ` · by ${esc(v.redeemer_name)}` : ''}`,
           `${btn('Copy', 'copy-voucher', '', `data-value="${esc(v.code)}"`)}${v.status === 'available' ? ' ' + btn('Revoke', 'revoke-voucher', '', `data-id="${esc(v.id)}"`) : ''}`
-        ])) : empty('No vouchers yet.')}
+        ]), 'No vouchers yet.')}
       </div>`;
   }
   if (adminTab === 'lines') {
@@ -1422,14 +1429,16 @@ function adminContent() {
       </div>`;
   }
   if (adminTab === 'rates') {
+    const ratesPart = pageSlice('adminRates', d.rates);
     return `<div class="panel"><h2>Destination rates</h2>
-        ${d.rates.map(r => {
+        ${ratesPart.items.map(r => {
           const costUsd = r.provider_cost_micros_per_min / 1000000;
           const retailUsd = r.milli_per_min / 100000;
           const multiple = costUsd > 0 ? `${(retailUsd / costUsd).toFixed(1)}x` : '—';
           const minRate = Math.ceil(r.provider_cost_micros_per_min * 3 / 10);
           return `<div class="listrow between"><div><strong>${esc(r.label)}</strong><small>${esc(r.prefix)} · cost $${costUsd.toFixed(4)}/min · minimum 3x = ${fmt(minRate)} milli-NXT/min · margin ${multiple}</small></div><strong class="mono">${fmtDtk(r.milli_per_min)} DTK/min</strong></div>`;
-        }).join('')}
+        }).join('') || empty('No rates configured.')}
+        ${pager('adminRates', ratesPart.total)}
       </div>
       <div class="panel" style="margin-top:14px"><h2>Add / update rate</h2>
         <form id="rate-form" class="stack">
@@ -1442,10 +1451,10 @@ function adminContent() {
   }
   if (adminTab === 'calls') {
     return `<div class="panel"><div class="between"><h2>Active calls</h2><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div>
-      ${d.activeCalls.length ? table(['Caller ID', 'Destination', 'State', 'Line', 'Created', ''], d.activeCalls.map(c => [esc(c.caller_id), esc(c.destination), chipFor(c.state), esc(c.gateway_name || '—'), dateText(c.created_at), c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : btn('Terminate', 'terminate-call', 'danger', `data-id="${esc(c.id)}"`)])) : empty('No active calls.')}
+      ${pagedTable('adminCalls', ['Caller ID', 'Destination', 'State', 'Line', 'Created', ''], d.activeCalls.map(c => [esc(c.caller_id), esc(c.destination), chipFor(c.state), esc(c.gateway_name || '—'), dateText(c.created_at), c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : btn('Terminate', 'terminate-call', 'danger', `data-id="${esc(c.id)}"`)]), 'No active calls.')}
     </div>
     <div class="panel" style="margin-top:14px"><h2>Reconciliation attention</h2>
-      ${d.mismatches.length ? table(['Caller ID', 'Destination', 'CDR', 'State', 'Seconds', 'Charge', ''], d.mismatches.map(c => [esc(c.caller_id), esc(c.destination), esc(c.reconciliation_status), chipFor(c.state), c.seconds ?? '—', `${fmtDtk(c.charge_milli || 0)} DTK`, c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : ''])) : empty('Nothing needs attention.')}
+      ${pagedTable('adminMismatch', ['Caller ID', 'Destination', 'CDR', 'State', 'Seconds', 'Charge', ''], d.mismatches.map(c => [esc(c.caller_id), esc(c.destination), esc(c.reconciliation_status), chipFor(c.state), c.seconds ?? '—', `${fmtDtk(c.charge_milli || 0)} DTK`, c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : '']), 'Nothing needs attention.')}
     </div>`;
   }
   if (adminTab === 'invoices') {
@@ -1453,11 +1462,11 @@ function adminContent() {
     return `<div class="panel">
       <div class="between wrap"><h2>Invoices / orders</h2><div class="row"><button class="subtle" data-action="toggle-archived">${showArchivedOrders ? 'Hide archived' : 'Show archived'}</button><button class="subtle" data-action="archive-inactive">Archive expired / cancelled</button></div></div>
       <p class="mini-note">Archiving hides inactive invoices from this view; financial and ledger rows are preserved.</p>
-      ${list.length ? table(['Order', 'Amount', 'Coin', 'Status', 'Provider', 'Date', ''], list.map(o => [
+      ${pagedTable('adminOrders', ['Order', 'Amount', 'Coin', 'Status', 'Provider', 'Date', ''], list.map(o => [
         esc(short(o.id)) + (o.archived_at ? ' <small>archived</small>' : ''),
         usd(o.usd_cents), esc((o.coin || '').toUpperCase()), orderStatusChip(o), esc(o.provider_id || '—'), dateText(o.created_at),
         o.archived_at ? btn('Restore', 'restore-order', '', `data-id="${esc(o.id)}"`) : ['expired', 'cancelled', 'failed'].includes(o.status) ? btn('Archive', 'archive-order', '', `data-id="${esc(o.id)}"`) : '—'
-      ])) : empty('No orders yet.')}
+      ]), 'No orders yet.')}
     </div>`;
   }
   if (adminTab === 'health') {
@@ -1478,7 +1487,7 @@ function adminContent() {
         <p class="mini-note">Health is computed server-side from database, gateway registration, and live channel counts. No simulated latencies.</p>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Gateway registrations</h2>
-        ${d.devices.map(device => `<div class="listrow between"><div><strong>${esc(device.gateway_name)}</strong><small>${esc(device.provider)} · ${esc(device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy</small></div>${chipFor(device.enabled && device.healthy && device.registered ? 'online' : 'offline')}</div>`).join('')}
+        ${(() => { const part = pageSlice('adminDevices', d.devices); return part.items.map(device => `<div class="listrow between"><div><strong>${esc(device.gateway_name)}</strong><small>${esc(device.provider)} · ${esc(device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy</small></div>${chipFor(device.enabled && device.healthy && device.registered ? 'online' : 'offline')}</div>`).join('') + pager('adminDevices', part.total); })()}
       </div>`;
   }
   if (adminTab === 'controls') {
@@ -1499,10 +1508,10 @@ function adminContent() {
     const events = adminAudit?.events || [];
     return `<div class="panel">
         <div class="between"><h2>Administrative audit trail</h2><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div>
-        ${events.length ? table(['When', 'Actor', 'Action', 'Target', 'Detail'], events.map(a => [
+        ${pagedTable('adminAudit', ['When', 'Actor', 'Action', 'Target', 'Detail'], events.map(a => [
           dateText(a.created_at), esc(a.actor_name || 'system'), esc(a.action), esc(short(a.target || '')),
           `<span class="mono" style="font-size:10px">${esc(JSON.stringify(a.detail || {}).slice(0, 140))}</span>`
-        ])) : empty('No audit events yet.')}
+        ]), 'No audit events yet.')}
       </div>`;
   }
   return '';
@@ -1608,7 +1617,11 @@ function profileView() {
       </div>
       <div class="panel" style="margin-top:14px">
         <div class="between"><h2>Contacts</h2><span class="muted" style="font-size:11px">${contacts.length} saved</span></div>
-        ${contacts.length ? contacts.map(c => `<div class="listrow between contact-row"><div><b>${esc(c.name)}</b><small class="mono">${esc(c.number)}</small></div>${btn('Call', 'dial-contact', '', `data-value="${esc(c.number)}"`)}</div>`).join('') : empty('No contacts yet.')}
+        ${(() => {
+          if (!contacts.length) return empty('No contacts yet.');
+          const part = pageSlice('contacts', contacts);
+          return part.items.map(c => `<div class="listrow between contact-row"><div><b>${esc(c.name)}</b><small class="mono">${esc(c.number)}</small></div>${btn('Call', 'dial-contact', '', `data-value="${esc(c.number)}"`)}</div>`).join('') + pager('contacts', part.total);
+        })()}
         <form id="contact-form" class="formrow" style="margin-top:10px">
           <input name="name" maxlength="100" placeholder="Contact name" aria-label="Contact name" required>
           <input name="number" type="tel" inputmode="tel" placeholder="+ international number" aria-label="Contact number" required>
@@ -1684,10 +1697,9 @@ document.addEventListener('click', async e => {
       case 'tab-stats': await go('stats'); break;
       case 'page': {
         const [kind, page] = String(v || '').split(':');
-        if (kind === 'stats') statsPage = Math.max(1, Number(page) || 1);
-        else if (kind === 'ledger') ledgerPage = Math.max(1, Number(page) || 1);
+        if (kind) pageState[kind] = Math.max(1, Number(page) || 1);
         render();
-        const panel = document.querySelector('[data-pager]'); panel?.scrollIntoView({ block: 'nearest' });
+        const panel = document.querySelector(`[data-pager="${kind}"]`); panel?.scrollIntoView({ block: 'nearest' });
         break;
       }
       case 'export': exportCalls(); break;
@@ -1807,11 +1819,11 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'filter') {
-    filter = e.target.value; statsPage = 1; const cursor = e.target.selectionStart; render();
+    filter = e.target.value; pageState.stats = 1; const cursor = e.target.selectionStart; render();
     const el = $('filter'); if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
   }
 });
-document.addEventListener('change', e => { if (e.target.id === 'range') { range = e.target.value; statsPage = 1; render(); } });
+document.addEventListener('change', e => { if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); } });
 if ($('modal')) $('modal').addEventListener('cancel', () => { modalAction = null; });
 for (const event of ['pointerdown', 'touchstart', 'keydown']) {
   document.addEventListener(event, () => { unlockRemoteAudio(); retryRemoteAudio(); }, { capture: true, passive: true });
