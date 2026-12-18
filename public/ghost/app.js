@@ -39,6 +39,11 @@ let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
 let avatarObjectUrl = null, avatarFor = null;
+let cnamCache = {};
+try { cnamCache = JSON.parse(sessionStorage.getItem('dysco-cnam-v1') || '{}') || {}; } catch { cnamCache = {}; }
+const cnamPending = new Map();
+const CNAM_GLYPHS = '01<>/\\[]{}#%&@$?=+*:;';
+let cnamTimer = null, cnamCycle = null;
 
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
@@ -361,6 +366,142 @@ function serviceStatus() {
   if (quote && quote.free_lines === 0) return { key: 'busy', label: 'ALL LINES BUSY' };
   return { key: 'online', label: 'SYSTEM ONLINE' };
 }
+function cnamKey() {
+  const d = digitsOf(dialerDestination);
+  const complete = (d.length === 10 && !d.startsWith('1')) || (d.length === 11 && d.startsWith('1'));
+  const e164 = toE164(d);
+  return complete && /^\+1\d{10}$/.test(e164) ? e164 : null;
+}
+function hasCnam(key) { return Object.prototype.hasOwnProperty.call(cnamCache, key); }
+function saveCnamCache() { try { sessionStorage.setItem('dysco-cnam-v1', JSON.stringify(cnamCache)); } catch {} }
+function markCnamScanning(on) {
+  const wrap = document.querySelector('.input-wrap');
+  if (wrap) wrap.classList.toggle('scanning', Boolean(on));
+}
+function clearCnamOverlay() {
+  stopCnamCycle();
+  markCnamScanning(false);
+  const input = $('number'), stage = $('cnam-stage');
+  if (input) input.classList.remove('cnam-on');
+  if (stage) {
+    stage.hidden = true; stage.textContent = ''; stage.dataset.text = '';
+    stage.classList.remove('num', 'name', 'glitching', 'long');
+  }
+}
+function stopCnamCycle() {
+  if (!cnamCycle) return;
+  clearTimeout(cnamCycle.timer);
+  clearTimeout(cnamCycle.scramble);
+  cnamCycle = null;
+}
+function renderCnam(key, name) {
+  const input = $('number'), stage = $('cnam-stage');
+  if (!input || !stage) return;
+  stopCnamCycle();
+  markCnamScanning(false);
+  const numText = digitsOf(dialerDestination) || key.replace(/^\+1/, '');
+  const label = (name ? String(name).toUpperCase().replace(/\s+/g, ' ').trim().slice(0, 32) : 'UNLISTED') || 'UNLISTED';
+  stage.hidden = false;
+  input.classList.add('cnam-on');
+  stage.classList.toggle('long', Math.max(label.length, numText.length) > 12);
+  const state = { timer: null, scramble: null };
+  cnamCycle = state;
+  const paint = (text, cls) => {
+    stage.dataset.text = text; stage.textContent = text;
+    stage.classList.remove('num', 'name', 'glitching');
+    if (cls) stage.classList.add(cls);
+  };
+  const scramble = (from, to, done) => {
+    if (cnamCycle !== state) return;
+    stage.classList.remove('num', 'name');
+    stage.classList.add('glitching');
+    const len = Math.max(from.length, to.length);
+    const started = performance.now(), duration = 520;
+    const tick = () => {
+      if (cnamCycle !== state) return;
+      const p = Math.min(1, (performance.now() - started) / duration);
+      let out = '';
+      for (let i = 0; i < len; i++) {
+        const target = to[i] || '';
+        if (target === ' ') { out += ' '; continue; }
+        const glyph = CNAM_GLYPHS[Math.floor(Math.random() * CNAM_GLYPHS.length)];
+        const showTarget = target && (p > 0.78 || Math.random() < p * p * 0.85);
+        if (showTarget) out += target;
+        else if (p > 0.55 && from[i] === ' ') out += ' ';
+        else out += glyph;
+      }
+      stage.dataset.text = out; stage.textContent = out;
+      if (p < 1) {
+        state.scramble = setTimeout(tick, 46);
+      } else {
+        state.scramble = null;
+        stage.classList.remove('glitching');
+        paint(to, to === label ? 'name' : 'num');
+        if (done) done();
+      }
+    };
+    tick();
+  };
+  const cycle = () => {
+    if (cnamCycle !== state) return;
+    paint(numText, 'num');
+    state.timer = setTimeout(() => {
+      scramble(numText, label, () => {
+        if (cnamCycle !== state) return;
+        state.timer = setTimeout(() => {
+          scramble(label, numText, () => { if (cnamCycle === state) cycle(); });
+        }, 3200);
+      });
+    }, 2600);
+  };
+  cycle();
+}
+function requestCnam(key) {
+  cnamTimer = null;
+  if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
+  if (!cnamPending.has(key)) {
+    const task = api(`/cnam?number=${encodeURIComponent(key)}`)
+      .then(result => {
+        if (result?.ok === false) return { ok: false, name: null };
+        const name = result?.name ? String(result.name).trim() : null;
+        cnamCache[key] = name;
+        saveCnamCache();
+        return { ok: true, name };
+      })
+      .catch(() => ({ ok: false, name: null }))
+      .finally(() => { if (cnamPending.get(key) === task) cnamPending.delete(key); });
+    cnamPending.set(key, task);
+  }
+  cnamPending.get(key).then(result => {
+    if (cnamKey() !== key) return;
+    if (!result.ok) { markCnamScanning(false); return; }
+    renderCnam(key, result.name);
+  });
+}
+function onDestinationChanged() {
+  clearTimeout(cnamTimer); cnamTimer = null;
+  stopCnamCycle();
+  const input = $('number'), stage = $('cnam-stage');
+  if (input) input.classList.remove('cnam-on');
+  if (stage) { stage.hidden = true; stage.textContent = ''; stage.dataset.text = ''; stage.classList.remove('num', 'name', 'glitching', 'long'); }
+  markCnamScanning(false);
+  if (current) return;
+  const key = cnamKey();
+  if (!key) return;
+  if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
+  markCnamScanning(true);
+  cnamTimer = setTimeout(() => requestCnam(key), 620);
+}
+function resumeCnam() {
+  stopCnamCycle();
+  const key = cnamKey();
+  if (!key) { clearCnamOverlay(); return; }
+  if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
+  markCnamScanning(true);
+  clearTimeout(cnamTimer);
+  if (cnamPending.has(key)) { requestCnam(key); return; }
+  cnamTimer = setTimeout(() => requestCnam(key), 620);
+}
 function initialsFor(name) {
   return String(name || 'DY').trim().split(/\s+/).slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'DY';
 }
@@ -440,6 +581,7 @@ function updateMotionButton() {
   const motion = $('motion'); if (motion && ambient) motion.textContent = ambient.enabled ? 'Pause motion' : 'Resume motion';
 }
 function render() {
+  stopCnamCycle();
   updateHeader(); updateNav();
   document.body.classList.toggle('dialer-page', tab === 'dialer' && !current);
   const main = $('main'); if (!main) return;
@@ -478,7 +620,10 @@ function dialer() {
       </div>
       <div class="field-stack" data-field-wrap="destination">
         <label for="number">Destination number</label>
-        <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
+        <div class="input-wrap">
+          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
+          <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>
+        </div>
       </div>
       ${dialKeys()}
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
@@ -505,6 +650,7 @@ function pressKey(v) {
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
   if (destInput) destInput.value = dialerDestination;
+  if (activeField === 'destination') onDestinationChanged();
   haptic(); syncStartButton();
 }
 
@@ -514,6 +660,7 @@ function backspaceKey() {
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
   if (destInput) destInput.value = dialerDestination;
+  if (activeField === 'destination') onDestinationChanged();
   syncStartButton();
 }
 function callScreen() {
@@ -1089,6 +1236,7 @@ function bindRendered() {
   if (tab === 'dialer' && !current) {
     updateActiveField();
     syncStartButton();
+    resumeCnam();
   }
   if (tab === 'dialer' && current && fxOpen) {
     const sem = $('fx-sem'), gain = $('fx-gain');

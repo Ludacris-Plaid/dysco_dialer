@@ -56,6 +56,10 @@ function basicAuth(header) {
   return index < 0 ? null : [decoded.slice(0, index), decoded.slice(index + 1)];
 }
 
+function digitsOfCnam(value) {
+  return String(value || '').replace(/\D/g, '');
+}
+
 function xmlParams(body) {
   const out = {};
   for (const match of body.matchAll(/<param\s+name=["']([^"']+)["']\s+value=["']([^"']*)["']\s*\/?>/gi)) out[match[1]] = match[2];
@@ -93,6 +97,46 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     const entry = { body, type: imgRes.headers.get('content-type') || 'image/jpeg', at: Date.now() };
     photoCache.set(id, entry);
     return entry;
+  }
+
+  const cnamCache = new Map();
+  const cnamInflight = new Map();
+  let cnamChain = Promise.resolve();
+  let cnamLastCall = 0;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function lookupCnam(q10) {
+    const cached = cnamCache.get(q10);
+    if (cached && cached.expires > Date.now()) return Promise.resolve(cached);
+    if (cnamInflight.has(q10)) return cnamInflight.get(q10);
+    const task = cnamChain.then(async () => {
+      const wait = Math.max(0, 1600 - (Date.now() - cnamLastCall));
+      if (wait) await sleep(wait);
+      cnamLastCall = Date.now();
+      let name = null, ok = false;
+      const controller = new AbortController();
+      const abort = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(`https://freecnam.org/dip?q=${encodeURIComponent(q10)}`, {
+          signal: controller.signal,
+          headers: { Accept: 'text/plain', 'User-Agent': 'DyscoDialer/1.0' }
+        });
+        const text = (await response.text()).trim().replace(/\s+/g, ' ');
+        if (response.ok && !/ratelimit|error/i.test(text)) {
+          ok = true;
+          if (text && text.length <= 40 && !/[<>]/.test(text)) name = text.toUpperCase().slice(0, 32);
+        }
+      } catch {}
+      clearTimeout(abort);
+      const ttl = name ? 7 * 24 * 3600e3 : ok ? 24 * 3600e3 : 5 * 60e3;
+      const entry = { name, ok, expires: Date.now() + ttl };
+      cnamCache.set(q10, entry);
+      if (cnamCache.size > 1000) cnamCache.delete(cnamCache.keys().next().value);
+      return entry;
+    });
+    cnamChain = task.catch(() => {});
+    cnamInflight.set(q10, task);
+    task.finally(() => { if (cnamInflight.get(q10) === task) cnamInflight.delete(q10); });
+    return task;
   }
 
   const publicOrder = order => ({
@@ -274,6 +318,15 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (!photo) return sendJson(res, 404, { error: 'No profile photo' });
       res.writeHead(200, { 'Content-Type': photo.type, 'Content-Length': photo.body.length, 'Cache-Control': 'private, max-age=3600' });
       return res.end(photo.body);
+    }
+    if (path === '/api/cnam' && method === 'GET') {
+      const raw = digitsOfCnam(url.searchParams.get('number') || '');
+      let q10 = null;
+      if (/^1\d{10}$/.test(raw)) q10 = raw.slice(1);
+      else if (/^\d{10}$/.test(raw) && !raw.startsWith('1')) q10 = raw;
+      if (!q10) return sendJson(res, 200, { supported: false, name: null });
+      const entry = await lookupCnam(q10);
+      return sendJson(res, 200, { supported: true, number: `+1${q10}`, name: entry.name, ok: entry.ok });
     }
     if (path === '/api/rates' && method === 'GET') {
       return sendJson(res, 200, (await repo.pool.query('select prefix,label,milli_per_min from rates where enabled order by label')).rows);
