@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#090b10">
+  <title>Dysco Dialer | Ghost Protocol</title>
+  <link rel="icon" href="/ghost/assets/app-icons/favicon.ico">
+  <link rel="stylesheet" href="/ghost/brand.css">
+  <link rel="stylesheet" href="/ghost/ghost-extra.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body class="ghost-ui">
+  <canvas id="ambient" aria-hidden="true"></canvas>
+  <header class="top">
+    <img class="brand" src="/ghost/assets/logos/svg/dysco-dialer-horizontal-on-dark.svg" alt="Dysco Dialer">
+    <button id="status" class="status" data-action="status" aria-label="Service status"></button>
+    <div class="top-right">
+      <button class="balance" data-tab="wallet" aria-label="Wallet balance">
+        <img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">—</span><small>DTK</small>
+        <span id="active-call-dot" class="call-dot" hidden title="Call active"></span>
+      </button>
+      <button class="profile" data-action="profile" aria-label="Profile">
+        <span class="portrait" id="avatar">DY</span>
+        <span class="profile-name" id="profile-name">Dysco<small>loading</small></span>
+      </button>
+    </div>
+  </header>
+  <div class="shell">
+    <nav id="nav" aria-label="Main navigation"></nav>
+    <main id="main" aria-live="polite"></main>
+    <aside id="side" aria-label="Activity"></aside>
+  </div>
+  <footer>
+    <span>GHOST PROTOCOL <span class="muted">/ DYSC0 DIALER</span></span>
+    <div>
+      <button data-action="surge" class="plain">Circuit pulse</button>
+      <button id="motion" data-action="motion" class="plain">Pause motion</button>
+      <a class="plain classic-link" href="/classic">Classic UI</a>
+    </div>
+  </footer>
+  <audio id="remote-audio" autoplay playsinline></audio>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <dialog id="modal"><div id="modal-body"></div><button class="secondary" data-action="close-modal">Close</button></dialog>
+  <script src="/ghost/ambient.js"></script>
+  <script src="/ghost/audio.js"></script>
+  <script type="module" src="/ghost/app.js"></script>
+</body>
+</html>

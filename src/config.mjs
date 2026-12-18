@@ -17,6 +17,7 @@ export function loadConfig(env = process.env) {
     nodeEnv,
     production,
     dev,
+    uiVariant: env.UI_VARIANT === 'classic' ? 'classic' : 'ghost',
     host: env.HOST || '127.0.0.1',
     port,
     origin,

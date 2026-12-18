@@ -167,7 +167,11 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
 
     if (path.startsWith('/hooks/') === false && path !== '/freeswitch/xml' && !path.startsWith('/api/')) {
-      const relative = path === '/' ? 'index.html' : decodeURIComponent(path.slice(1));
+      let relative;
+      if (path === '/') relative = config.uiVariant === 'classic' ? 'index.html' : 'ghost/index.html';
+      else if (path === '/ghost' || path === '/ghost/') relative = 'ghost/index.html';
+      else if (path === '/classic' || path === '/classic/') relative = 'index.html';
+      else relative = decodeURIComponent(path.slice(1));
       const file = resolve(publicDir, relative);
       if (!file.startsWith(publicDir + sep) || !existsSync(file) || !statSync(file).isFile()) throw httpError('Not found', 404);
       return sendText(res, 200, readFileSync(file), MIME[extname(file)] || 'application/octet-stream');

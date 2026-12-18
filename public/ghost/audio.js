@@ -1,0 +1,14 @@
+/* AudioScope: either clearly-labelled demo signals or data from existing,
+ consented WebRTC MediaStreams. Never requests microphone access or records. */
+(function(root){
+class AudioScope{
+ constructor(canvas){this.canvas=canvas;this.ctx=canvas.getContext('2d');this.mode='demo';this.enabled=true;this.phase=0;this.muted=false;this.held=false;this.active=false;this.nodes=[];this.frame=requestAnimationFrame(this.tick.bind(this))}
+ async attachStreams(local,remote){this.detach();this.mode='live';this.audioContext=new AudioContext();await this.audioContext.resume();this.nodes=[local,remote].map(stream=>{if(!stream?.getAudioTracks().length)return null;const source=this.audioContext.createMediaStreamSource(stream),analyser=this.audioContext.createAnalyser();analyser.fftSize=1024;source.connect(analyser);return{source,analyser,time:new Float32Array(analyser.fftSize),freq:new Uint8Array(analyser.frequencyBinCount)}})}
+ detach(){for(const n of this.nodes){n?.source.disconnect();n?.analyser.disconnect()}this.nodes=[];if(this.audioContext){this.audioContext.close().catch(()=>{});this.audioContext=null}}
+ sample(channel,i){const n=this.nodes[channel];if(this.mode==='live')return n?n.time[Math.min(n.time.length-1,Math.floor(i*n.time.length/720))]:0;if(!this.active||this.held||(channel===0&&this.muted))return 0;return Math.sin(i*.25-this.phase*9+channel)*Math.sin(i*.073+this.phase*3)*(.08+.62*Math.sin(i*.012+this.phase+channel)**4)}
+ energy(channel=0){const n=this.nodes[channel];if(this.mode==='live'){if(!n)return null;n.analyser.getFloatTimeDomainData(n.time);return Math.sqrt(n.time.reduce((sum,v)=>sum+v*v,0)/n.time.length)}if(!this.active||this.held||(this.muted&&channel===0))return 0;return .3+.35*Math.abs(Math.sin(this.phase*1.1))}
+ tick(){if(!this.canvas.isConnected){this.destroy();return}if(this.enabled&&!document.hidden){this.phase+=.025;const c=this.ctx,w=this.canvas.width,h=this.canvas.height;c.clearRect(0,0,w,h);c.strokeStyle='#61527e35';c.lineWidth=1;for(let i=0;i<w;i+=24){c.beginPath();c.moveTo(i,0);c.lineTo(i,h);c.stroke()}for(let j=0;j<h;j+=22){c.beginPath();c.moveTo(0,j);c.lineTo(w,j);c.stroke()}for(let ch=0;ch<2;ch++){const n=this.nodes[ch];if(n)n.analyser.getFloatTimeDomainData(n.time);const mid=(ch?.72:.28)*h,color=ch?'#6be6e4':'#b98aff';c.strokeStyle=color;c.shadowColor=color;c.shadowBlur=8;c.lineWidth=1.7;c.beginPath();for(let i=0;i<w;i+=2){const y=mid+this.sample(ch,i*720/w)*h*.31;i?c.lineTo(i,y):c.moveTo(i,y)}c.stroke();c.shadowBlur=0;/* measured or simulated frequency bars */if(n)n.analyser.getByteFrequencyData(n.freq);for(let j=0;j<32;j++){let v=this.mode==='live'?(n?n.freq[j*3]/255:0):Math.abs(this.sample(ch,j*21));c.fillStyle=color+'45';c.fillRect(j*w/32,h*(ch?.98:.48)-v*19,w/32-2,v*19)}}}this.frame=requestAnimationFrame(this.tick.bind(this))}
+ destroy(){cancelAnimationFrame(this.frame);this.detach()}
+}
+root.AudioScope=AudioScope
+})(globalThis);
