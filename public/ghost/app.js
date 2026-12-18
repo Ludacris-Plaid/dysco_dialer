@@ -39,8 +39,14 @@ let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
 let avatarObjectUrl = null, avatarFor = null;
+const CNAM_STORE_KEY = 'dysco-cnam-v2';
+const CNAM_TTL_NAME = 7 * 24 * 3600e3, CNAM_TTL_UNLISTED = 24 * 3600e3;
 let cnamCache = {};
-try { cnamCache = JSON.parse(sessionStorage.getItem('dysco-cnam-v1') || '{}') || {}; } catch { cnamCache = {}; }
+try {
+  const stored = JSON.parse(localStorage.getItem(CNAM_STORE_KEY) || '{}') || {};
+  const now = Date.now();
+  for (const [k, v] of Object.entries(stored)) if (v && typeof v === 'object' && Number(v.exp) > now) cnamCache[k] = v;
+} catch { cnamCache = {}; }
 const cnamPending = new Map();
 const CNAM_GLYPHS = '01<>/\\[]{}#%&@$?=+*:;';
 let cnamTimer = null, cnamCycle = null;
@@ -372,8 +378,19 @@ function cnamKey() {
   const e164 = toE164(d);
   return complete && /^\+1\d{10}$/.test(e164) ? e164 : null;
 }
-function hasCnam(key) { return Object.prototype.hasOwnProperty.call(cnamCache, key); }
-function saveCnamCache() { try { sessionStorage.setItem('dysco-cnam-v1', JSON.stringify(cnamCache)); } catch {} }
+function hasCnam(key) {
+  const entry = cnamCache[key];
+  if (!entry) return false;
+  if (Number(entry.exp) > Date.now()) return true;
+  delete cnamCache[key]; saveCnamCache();
+  return false;
+}
+function cachedCnam(key) { return hasCnam(key) ? cnamCache[key].name : null; }
+function putCnam(key, name) {
+  cnamCache[key] = { name: name || null, exp: Date.now() + (name ? CNAM_TTL_NAME : CNAM_TTL_UNLISTED) };
+  saveCnamCache();
+}
+function saveCnamCache() { try { localStorage.setItem(CNAM_STORE_KEY, JSON.stringify(cnamCache)); } catch {} }
 function setCnamChip(state, text) {
   const chip = $('cnam-chip'); if (!chip) return;
   if (!state) { chip.hidden = true; chip.textContent = ''; chip.removeAttribute('data-state'); return; }
@@ -466,14 +483,13 @@ function renderCnam(key, name) {
 }
 function requestCnam(key) {
   cnamTimer = null;
-  if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
+  if (hasCnam(key)) { renderCnam(key, cachedCnam(key)); return; }
   if (!cnamPending.has(key)) {
     const task = api(`/cnam?number=${encodeURIComponent(key)}`)
       .then(result => {
         if (result?.ok === false) return { ok: false, name: null };
         const name = result?.name ? String(result.name).trim() : null;
-        cnamCache[key] = name;
-        saveCnamCache();
+        putCnam(key, name);
         return { ok: true, name };
       })
       .catch(() => ({ ok: false, name: null }))
@@ -497,7 +513,7 @@ function onCallerChanged() {
   if (current) return;
   const key = cnamKey();
   if (!key) return;
-  if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
+  if (hasCnam(key)) { renderCnam(key, cachedCnam(key)); return; }
   markCnamScanning(true);
   cnamTimer = setTimeout(() => requestCnam(key), 300);
 }
@@ -505,7 +521,7 @@ function resumeCnam() {
   stopCnamCycle();
   const key = cnamKey();
   if (!key) { clearCnamOverlay(); return; }
-  if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
+  if (hasCnam(key)) { renderCnam(key, cachedCnam(key)); return; }
   markCnamScanning(true);
   clearTimeout(cnamTimer);
   if (cnamPending.has(key)) { requestCnam(key); return; }
