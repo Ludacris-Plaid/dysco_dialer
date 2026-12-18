@@ -72,7 +72,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     : Boolean(config.dev && config.devAuth);
   const publicUser = user => ({
     id: user.id, name: user.name, telegram_id: user.telegram_id,
-    admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role
+    admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer'
   });
   const photoCache = new Map();
   async function telegramPhoto(user) {
@@ -547,6 +547,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         return sendJson(res, 200, await repo.adminListUsers({
           q: url.searchParams.get('q') || '',
           status: url.searchParams.get('status') || '',
+          tier: url.searchParams.get('tier') || '',
           includeDeleted: url.searchParams.get('includeDeleted') === 'true' || url.searchParams.get('includeDeleted') === '1',
           limit: url.searchParams.get('limit') || 50,
           offset: url.searchParams.get('offset') || 0
@@ -554,7 +555,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       }
       if (path === '/api/admin/users' && method === 'POST') {
         const body = await readBody(req);
-        return sendJson(res, 201, await repo.adminCreateUser({ actorId: user.id, telegramId: body.telegramId, name: body.name }));
+        return sendJson(res, 201, await repo.adminCreateUser({ actorId: user.id, telegramId: body.telegramId, name: body.name, tier: body.tier || 'customer' }));
       }
       const adminUserAdjust = path.match(/^\/api\/admin\/users\/([\w-]+)\/adjust$/);
       if (adminUserAdjust && method === 'POST') {
@@ -569,7 +570,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (adminUserGet && method === 'POST') {
         const body = await readBody(req);
         return sendJson(res, 200, await repo.adminUpdateUser(adminUserGet[1], {
-          actorId: user.id, name: body.name, status: body.status, reason: body.reason
+          actorId: user.id, name: body.name, status: body.status, reason: body.reason, tier: body.tier
         }));
       }
       if (path === '/api/admin/vouchers' && method === 'GET') {

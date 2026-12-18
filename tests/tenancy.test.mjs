@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setupTestApp, httpClient, fund } from './helpers.mjs';
+import { createHmac } from 'node:crypto';
+import { uuid } from '../src/core.mjs';
+
+function initDataFor(botToken, user, queryId = uuid()) {
+  const fields = { auth_date: String(Math.floor(Date.now() / 1000)), query_id: queryId, user: JSON.stringify(user) };
+  const data = Object.keys(fields).sort().map(k => `${k}=${fields[k]}`).join('\n');
+  const secret = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  fields.hash = createHmac('sha256', secret).update(data).digest('hex');
+  return new URLSearchParams(fields).toString();
+}
+
+test('tenant tiers isolate users and admin is only the configured owner', async () => {
+  const ctx = await setupTestApp({ configOverrides: { TELEGRAM_BOT_TOKEN: 'test-bot-token-123' } });
+  try {
+    const owner = await ctx.repo.bootstrapUser({ id: '900000001', name: 'Test Operator' });
+    const alice = await ctx.repo.bootstrapUser({ id: '111111111', name: 'Alice Tester' });
+    const bob = await ctx.repo.bootstrapUser({ id: '222222222', name: 'Bob VIP' });
+    assert.notEqual(alice.tenant_id, bob.tenant_id);
+
+    // initData auth for real non-owner users
+    const client = await httpClient(ctx.base);
+    const aliceAuth = await client.request('/auth', { body: { initData: initDataFor('test-bot-token-123', { id: 111111111, first_name: 'Alice Tester' }) } });
+    assert.equal(aliceAuth.status, 200);
+    assert.equal(aliceAuth.data.user.admin, false);
+    client.setToken(aliceAuth.data.token);
+    const aliceMe = await client.request('/me');
+    assert.equal(aliceMe.data.admin, false);
+    assert.equal(aliceMe.data.tenant.tier, 'customer');
+
+    const bobClient = await httpClient(ctx.base);
+    const bobAuth = await bobClient.request('/auth', { body: { initData: initDataFor('test-bot-token-123', { id: 222222222, first_name: 'Bob VIP' }) } });
+    assert.equal(bobAuth.status, 200);
+    assert.equal(bobAuth.data.user.admin, false);
+    bobClient.setToken(bobAuth.data.token);
+
+    // owner admin updates tier to tester and vip
+    await ctx.pool.query('update tenants set tier=$1 where id=$2', ['tester', alice.tenant_id]);
+    await ctx.pool.query('update tenants set tier=$1 where id=$2', ['vip', bob.tenant_id]);
+
+    // tier caps quote duration
+    await fund(ctx.repo, alice, 5_000_000);
+    await fund(ctx.repo, bob, 5_000_000);
+    const aliceQuote = await ctx.repo.quote({ ...alice, tenant_tier: 'tester' }, '+12125550148');
+    const bobQuote = await ctx.repo.quote({ ...bob, tenant_tier: 'vip' }, '+12125550148');
+    assert.equal(aliceQuote.max_seconds, 180);
+    assert.equal(bobQuote.max_seconds, 600);
+
+    // contacts isolated
+    await ctx.repo.saveContact(alice, 'Alice Mom', '+12125550001');
+    await ctx.repo.saveContact(bob, 'Bob Dad', '+12125550002');
+    assert.equal((await ctx.repo.listContacts(alice)).length, 1);
+    assert.equal((await ctx.repo.listContacts(bob))[0].name, 'Bob Dad');
+
+    // calls isolated and admin only sees own list
+    const aliceCall = await ctx.repo.reserveCall(alice, { callerId: '+15551110001', destination: '+12125550148', idempotencyKey: uuid() });
+    const bobCall = await ctx.repo.reserveCall(bob, { callerId: '+15552220002', destination: '+12125550148', idempotencyKey: uuid() });
+    const aliceCalls = await ctx.repo.listCalls(alice);
+    const bobCalls = await ctx.repo.listCalls(bob);
+    assert.deepEqual(aliceCalls.map(c => c.id), [aliceCall.id]);
+    assert.deepEqual(bobCalls.map(c => c.id), [bobCall.id]);
+    assert.equal((await ctx.repo.listCalls(owner)).length, 0);
+
+    // wallet and ledger isolated
+    const aliceWallet = await ctx.repo.wallet(alice);
+    const bobWallet = await ctx.repo.wallet(bob);
+    assert.equal(aliceWallet.balance_milli - aliceWallet.reserved_milli >= 0, true);
+    assert.ok(aliceWallet.ledger.every(l => l.id));
+    assert.notEqual(aliceWallet.ledger.length, 0);
+    assert.equal(bobWallet.ledger.length, 1);
+
+    // alice cannot send admin routes
+    const forbidden = await client.request('/admin/users');
+    assert.equal(forbidden.status, 403);
+
+    // admin update tier via API (owner)
+    const ownerClient = await httpClient(ctx.base);
+    const ownerAuth = await ownerClient.request('/auth', { body: {} });
+    ownerClient.setToken(ownerAuth.data.token);
+    const tierUpdate = await ownerClient.request(`/admin/users/${bob.id}`, { body: { tier: 'vip' } });
+    assert.equal(tierUpdate.status, 200);
+    const bobRow = await ctx.pool.query(
+      `select t.tier from memberships m join tenants t on t.id=m.tenant_id where m.user_id=$1 limit 1`, [bob.id]
+    );
+    assert.equal(bobRow.rows[0].tier, 'vip');
+
+    // create user with tier
+    const created = await ownerClient.request('/admin/users', { body: { telegramId: '333333333', name: 'Cara Customer', tier: 'tester' } });
+    assert.equal(created.status, 201);
+    assert.equal(created.data.user.tier, 'tester');
+  } finally {
+    await ctx.close();
+  }
+});

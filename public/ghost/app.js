@@ -34,7 +34,7 @@ let recentCallerIds = [], dialerDestination = '', dialerCallerId = '';
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
 let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = null, adminHealth = null;
-let adminUsersQuery = { q: '', status: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
+let adminUsersQuery = { q: '', status: '', tier: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
 let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
@@ -422,6 +422,8 @@ function chipFor(v) {
   const map = { online: 'green', active: 'green', connected: 'green', answered: 'green', finished: 'green', paid: 'green', ready: 'green', redeemed: 'violet', busy: 'amber', suspended: 'amber', expired: 'amber', missed: 'amber', waiting: 'amber', confirming: 'amber', sending: 'amber', partially_paid: 'amber', queued: 'violet', connecting: 'violet', ringing: 'violet', ending: 'amber', review: 'amber', banned: 'red', deleted: 'red', offline: 'red', cancelled: 'red', failed: 'red', revoked: 'red', unanswered: 'amber', creating: 'violet' };
   return `<span class="chip ${map[v] || 'violet'}">${esc(v)}</span>`;
 }
+function tierLabel(t) { return t === 'vip' ? 'VIP' : t === 'tester' ? 'Tester' : 'Customer'; }
+function tierChip(t) { return `<span class="chip ${t === 'vip' ? 'violet' : t === 'tester' ? 'cyan' : 'green'}">${tierLabel(t)}</span>`; }
 function activeBalance() { return me ? (me.wallet.unlimited ? Infinity : (me.wallet.balance_milli - me.wallet.reserved_milli)) : 0; }
 function availableDtkText() { if (!me) return '—'; return me.wallet.unlimited ? '∞' : fmtDtk(me.wallet.balance_milli - me.wallet.reserved_milli); }
 function coinMeta(coin) { return config?.coins?.[coin] || { name: coin.toUpperCase(), network: coin, symbol: coin.toUpperCase() }; }
@@ -656,7 +658,7 @@ function updateHeader() {
   }
   const bal = $('balance'); if (bal) bal.textContent = availableDtkText();
   const name = $('profile-name');
-  if (name) name.innerHTML = `${esc(me.user.name)}<small>${me.admin ? 'Platform owner' : esc(me.tenant.role || 'caller')} · ${esc(me.tenant.name)}</small>`;
+  if (name) name.innerHTML = `${esc(me.user.name)}<small>${me.admin ? 'Platform owner' : tierLabel(me.tenant.tier)} · ${esc(me.tenant.name)}</small>`;
   const avatar = $('avatar');
   if (avatar) {
     avatar.textContent = initialsFor(me.user.name);
@@ -1355,11 +1357,15 @@ function adminContent() {
           <select name="status" aria-label="Filter user status">
             ${[['', 'All statuses'], ['active', 'Active'], ['suspended', 'Suspended'], ['banned', 'Banned'], ['deleted', 'Deleted']].map(([v, l]) => `<option value="${v}" ${adminUsersQuery.status === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
+          <select name="tier" aria-label="Filter tenant tier">
+            ${[['', 'All tiers'], ['customer', 'Customer'], ['vip', 'VIP'], ['tester', 'Tester']].map(([v, l]) => `<option value="${v}" ${(adminUsersQuery.tier || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
           <button class="ghost">Search</button>
         </form>
-        ${pagedTable('adminUsers', ['User', 'Telegram ID', 'Balance', 'Reserved', 'Calls', 'Status', ''], list.map(u => [
-          esc(u.name),
+        ${pagedTable('adminUsers', ['User', 'Telegram ID', 'Tier', 'Balance', 'Reserved', 'Calls', 'Status', ''], list.map(u => [
+          esc(u.name) + (String(u.telegram_id) === String(me?.user?.telegram_id) ? ' <small>(you)</small>' : ''),
           `<span class="mono">${esc(u.telegram_id)}</span>`,
+          tierChip(u.tenant_tier || 'customer'),
           `${fmtDtk(u.balance_milli)} DTK`,
           `${fmtDtk(u.reserved_milli)} DTK`,
           String(u.call_count ?? 0),
@@ -1542,7 +1548,7 @@ async function loadWalletData() {
 async function loadAdmin() {
   const [overview, users, vouchers, finance, audit, healthData] = await Promise.all([
     api('/admin'),
-    api(`/admin/users?limit=200&q=${encodeURIComponent(adminUsersQuery.q)}&status=${encodeURIComponent(adminUsersQuery.status)}`),
+    api(`/admin/users?limit=200&q=${encodeURIComponent(adminUsersQuery.q)}&status=${encodeURIComponent(adminUsersQuery.status)}&tier=${encodeURIComponent(adminUsersQuery.tier || '')}`),
     api('/admin/vouchers'),
     api('/admin/finance'),
     api('/admin/audit?limit=100'),
@@ -1572,18 +1578,24 @@ function openAddUser() {
   info('Create user', `<div class="stack">
     <label>Telegram ID<input id="new-user-tg" type="text" inputmode="numeric" placeholder="123456789" aria-label="Telegram ID"></label>
     <label>Display name<input id="new-user-name" maxlength="100" placeholder="Caller name" aria-label="Display name"></label>
+    <label>Tenant tier<select id="new-user-tier">
+      <option value="customer">Customer · 10 min max call</option>
+      <option value="vip">VIP · 30 min max call</option>
+      <option value="tester">Tester · 3 min max call</option>
+    </select></label>
     <button class="primary wide" data-action="save-user">Create user</button>
   </div>
-  <p class="mini-note">The account is matched by Telegram ID when this user opens the Mini App.</p>`);
+  <p class="mini-note">Each user gets an isolated personal tenant. The account is matched by Telegram ID when this user opens the Mini App.</p>`);
 }
 function openUserDetail(detail) {
   const u = detail.user;
   adminUserDetail = detail;
-  info(`Manage ${u.name}`, `<p class="muted">Telegram ID <span class="mono">${esc(u.telegram_id)}</span> · ${chipFor(u.status)}${u.unlimited_calls ? ' · unlimited' : ''}</p>
-    <div class="small muted">Balance ${fmtDtk(u.balance_milli)} DTK · Reserved ${fmtDtk(u.reserved_milli)} DTK · ${detail.calls.length} recent calls · ${detail.contacts.length} contacts</div>
+  info(`Manage ${u.name}`, `<p class="muted">Telegram ID <span class="mono">${esc(u.telegram_id)}</span> · ${chipFor(u.status)} · ${tierChip(u.tier || 'customer')}${u.unlimited_calls ? ' · unlimited' : ''}</p>
+    <div class="small muted">Tenant ${esc(u.tenant_name || '—')} · Balance ${fmtDtk(u.balance_milli)} DTK · Reserved ${fmtDtk(u.reserved_milli)} DTK · ${detail.calls.length} recent calls · ${detail.contacts.length} contacts</div>
     <div class="stack" style="margin-top:10px">
       <label>Display name<input id="edit-user-name" value="${esc(u.name)}" maxlength="100"></label>
       <label>Status<select id="edit-user-status">${['active', 'suspended', 'banned', 'deleted'].map(st => `<option value="${st}" ${u.status === st ? 'selected' : ''}>${st}</option>`).join('')}</select></label>
+      <label>Tenant tier<select id="edit-user-tier">${[['customer','Customer · 10 min max call'],['vip','VIP · 30 min max call'],['tester','Tester · 3 min max call']].map(([v,l]) => `<option value="${v}" ${(u.tier || 'customer') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <input id="edit-user-reason" placeholder="Status reason (optional)" maxlength="200">
       <button class="ghost" data-action="update-user" data-id="${esc(u.id)}">Save user</button>
       <label style="margin-top:6px">Adjust tokens (DTK, signed)<input id="adjust-delta" type="number" step="0.01" placeholder="e.g. 10 or -5"></label>
@@ -1601,7 +1613,8 @@ function profileView() {
     + `<div class="grid">
         <div class="panel">
           <h2>${esc(me.user.name)}</h2>
-          <div class="listrow between"><span class="muted">Role</span><b>${me.admin ? 'Platform owner' : esc(me.tenant.role || 'caller')}</b></div>
+          <div class="listrow between"><span class="muted">Access</span><b>${me.admin ? 'Platform owner' : 'Member'}</b></div>
+          <div class="listrow between"><span class="muted">Account tier</span><b>${tierChip(me.tenant.tier || 'customer')}</b></div>
           <div class="listrow between"><span class="muted">Workspace</span><b>${esc(me.tenant.name)}</b></div>
           <div class="listrow between"><span class="muted">Telegram ID</span><span class="mono">${esc(me.user.telegram_id)}</span></div>
           <div class="listrow between"><span class="muted">Balance</span><b>${availableDtkText()} DTK</b></div>
@@ -1721,16 +1734,18 @@ document.addEventListener('click', async e => {
       case 'add-user': openAddUser(); break;
       case 'save-user': {
         const tg = ($('new-user-tg')?.value || '').trim(), name = ($('new-user-name')?.value || '').trim();
+        const tier = $('new-user-tier')?.value || 'customer';
         if (!tg || !name) throw Error('Telegram ID and name are required');
-        await api('/admin/users', { telegramId: tg, name });
+        await api('/admin/users', { telegramId: tg, name, tier });
         $('modal').close(); toast('User created'); await loadAdmin(); render(); break;
       }
       case 'manage-user': { const detail = await api(`/admin/users/${id}`); openUserDetail(detail); break; }
       case 'update-user': {
         const name = ($('edit-user-name')?.value || '').trim();
         const status = $('edit-user-status')?.value;
+        const tier = $('edit-user-tier')?.value;
         const reason = ($('edit-user-reason')?.value || '').trim();
-        await api(`/admin/users/${id}`, { name, status, reason });
+        await api(`/admin/users/${id}`, { name, status, tier, reason });
         $('modal').close(); toast('User updated'); await loadAdmin(); render(); break;
       }
       case 'adjust-user': {
@@ -1789,7 +1804,7 @@ document.addEventListener('click', async e => {
         toast('System controls saved'); await loadAdmin(); render(); break;
       }
       case 'resolve': { const raw = window.prompt('Verified billable seconds for this call:', '0'); if (raw === null) return; await api(`/admin/calls/${id}/resolve`, { seconds: Number(raw) }); toast('Call settled'); await loadAdmin(); render(); break; }
-      case 'logout': { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); location.reload(); break; }
+      case 'logout': { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); localStorage.removeItem('dysco-last-caller-id'); localStorage.removeItem(CNAM_STORE_KEY); location.reload(); break; }
     }
   } catch (error) { toast(error.message || 'Action failed'); }
 });
@@ -1807,7 +1822,7 @@ document.addEventListener('submit', async e => {
     } catch (error) { toast(error.message); }
   } else if (e.target.id === 'admin-user-search') {
     e.preventDefault(); const form = new FormData(e.target);
-    adminUsersQuery = { q: String(form.get('q') || '').trim(), status: String(form.get('status') || '') };
+    adminUsersQuery = { q: String(form.get('q') || '').trim(), status: String(form.get('status') || ''), tier: String(form.get('tier') || '') };
     try { await loadAdmin(); render(); } catch (error) { toast(error.message); }
   } else if (e.target.id === 'line-form') {
     e.preventDefault(); const form = new FormData(e.target);

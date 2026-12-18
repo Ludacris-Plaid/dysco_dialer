@@ -26,6 +26,12 @@ export function publicCall(call) {
 
 const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const USER_STATUSES = ['active', 'suspended', 'banned', 'deleted'];
+const TENANT_TIERS = ['customer', 'vip', 'tester'];
+const TIER_MAX_SECONDS = { tester: 180, customer: 600, vip: 1800 };
+function tierMaxSeconds(tier, base) {
+  const cap = TIER_MAX_SECONDS[tier] || 0;
+  return cap ? Math.min(base, cap) : base;
+}
 
 export function createRepository(pool, config) {
   const deviceProvider = config.callProvider === 'freeswitch' ? 'sipup' : 'mock';
@@ -76,7 +82,7 @@ export function createRepository(pool, config) {
         )).rows[0];
       }
       const membership = (await client.query(
-        `select m.tenant_id,m.role,t.name tenant_name from memberships m join tenants t on t.id=m.tenant_id
+        `select m.tenant_id,m.role,t.name tenant_name,t.tier tenant_tier from memberships m join tenants t on t.id=m.tenant_id
          where m.user_id=$1 order by m.created_at limit 1`, [user.id]
       )).rows[0];
       if (unlimited) {
@@ -94,13 +100,13 @@ export function createRepository(pool, config) {
           await client.query('update wallets set balance_milli=balance_milli+$1,updated_at=now() where tenant_id=$2', [amount, membership.tenant_id]);
         }
       }
-      return { ...user, tenant_id: membership.tenant_id, tenant_name: membership.tenant_name, role: membership.role };
+      return { ...user, tenant_id: membership.tenant_id, tenant_name: membership.tenant_name, role: membership.role, tenant_tier: membership.tenant_tier || 'customer' };
     });
   }
 
   async function getSessionUser(userId) {
     const row = (await pool.query(
-      `select u.*,m.tenant_id,m.role,t.name tenant_name
+      `select u.*,m.tenant_id,m.role,t.name tenant_name,t.tier tenant_tier
        from users u join memberships m on m.user_id=u.id join tenants t on t.id=m.tenant_id
        where u.id=$1 order by m.created_at limit 1`, [userId]
     )).rows[0];
@@ -117,7 +123,7 @@ export function createRepository(pool, config) {
     const wallet = (await pool.query('select balance_milli,reserved_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
     return {
       user: { id: user.id, name: user.name, telegram_id: user.telegram_id, status: user.status || 'active' },
-      tenant: { id: user.tenant_id, name: user.tenant_name, role: user.role },
+      tenant: { id: user.tenant_id, name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer' },
       wallet: { balance_milli: wallet.balance_milli, reserved_milli: wallet.reserved_milli, unlimited: Boolean(user.unlimited_calls) }
     };
   }
@@ -174,7 +180,7 @@ export function createRepository(pool, config) {
       destination,
       label: rate.label,
       rate_milli_per_min: rate.milli_per_min,
-      max_seconds: maxSeconds(rate.milli_per_min, available, config.maxCallSeconds),
+      max_seconds: tierMaxSeconds(user.tenant_tier, maxSeconds(rate.milli_per_min, available, config.maxCallSeconds)),
       available_milli: available,
       available_lines: availableLines,
       free_lines: freeLines,
@@ -234,7 +240,7 @@ export function createRepository(pool, config) {
       const rate = await findRate(destination, client);
       if (!rate) throw httpError('Destination unavailable', 400);
       const available = wallet.balance_milli - wallet.reserved_milli;
-      const seconds = maxSeconds(rate.milli_per_min, available, config.maxCallSeconds);
+      const seconds = tierMaxSeconds(user.tenant_tier, maxSeconds(rate.milli_per_min, available, config.maxCallSeconds));
       if (seconds < 1) throw httpError('Insufficient credits', 402);
       const hold = bill(rate.milli_per_min, seconds);
       if (hold > available) throw httpError('Insufficient credits', 402);
@@ -843,12 +849,16 @@ export function createRepository(pool, config) {
     return result.rows[0] || null;
   }
 
-  async function adminListUsers({ q = '', status = '', includeDeleted = false, limit = 50, offset = 0 } = {}) {
+  async function adminListUsers({ q = '', status = '', tier = '', includeDeleted = false, limit = 50, offset = 0 } = {}) {
     const where = [], params = [];
     if (status) {
       if (!USER_STATUSES.includes(status)) throw httpError('Invalid status filter', 400);
       params.push(status); where.push(`u.status=$${params.length}`);
     } else if (!includeDeleted) where.push("u.status <> 'deleted'");
+    if (tier) {
+      if (!TENANT_TIERS.includes(tier)) throw httpError('Invalid tier filter', 400);
+      params.push(tier); where.push(`t.tier=$${params.length}`);
+    }
     const term = String(q || '').trim().slice(0, 80);
     if (term) {
       params.push(`%${term}%`);
@@ -859,7 +869,7 @@ export function createRepository(pool, config) {
     const off = Math.max(0, Number(offset) || 0);
     const rows = (await pool.query(
       `select u.id,u.name,u.telegram_id,u.status,u.status_reason,u.created_at,u.updated_at,u.deleted_at,
-              u.session_version,u.unlimited_calls,m.tenant_id,m.role,t.name tenant_name,
+              u.session_version,u.unlimited_calls,m.tenant_id,m.role,t.name tenant_name,t.tier tenant_tier,
               coalesce(w.balance_milli,0)::bigint balance_milli, coalesce(w.reserved_milli,0)::bigint reserved_milli,
               (select count(*)::int from calls c where c.user_id=u.id) call_count,
               (select count(*)::int from orders o where o.user_id=u.id) order_count,
@@ -870,13 +880,15 @@ export function createRepository(pool, config) {
        left join wallets w on w.tenant_id=m.tenant_id
        ${whereSql}
        order by u.created_at desc limit ${lim} offset ${off}`, params)).rows;
-    const total = (await pool.query(`select count(*)::int n from users u ${whereSql}`, params)).rows[0].n;
+    const total = (await pool.query(`select count(*)::int n from users u
+       join lateral (select tenant_id from memberships mm where mm.user_id=u.id order by mm.created_at limit 1) m on true
+       join tenants t on t.id=m.tenant_id ${whereSql}`, params)).rows[0].n;
     return { users: rows, total, limit: lim, offset: off };
   }
 
   async function adminUserDetail(userId) {
     const user = (await pool.query(
-      `select u.*, m.tenant_id, m.role, t.name tenant_name,
+      `select u.*, m.tenant_id, m.role, t.name tenant_name, t.tier tenant_tier,
               coalesce(w.balance_milli,0)::bigint balance_milli, coalesce(w.reserved_milli,0)::bigint reserved_milli,
               u.unlimited_calls
        from users u
@@ -905,7 +917,7 @@ export function createRepository(pool, config) {
         id: user.id, name: user.name, telegram_id: user.telegram_id, status: user.status,
         status_reason: user.status_reason, created_at: user.created_at, updated_at: user.updated_at,
         deleted_at: user.deleted_at, session_version: user.session_version, unlimited_calls: user.unlimited_calls,
-        tenant_id: user.tenant_id, role: user.role, tenant_name: user.tenant_name,
+        tenant_id: user.tenant_id, role: user.role, tenant_name: user.tenant_name, tier: user.tenant_tier || 'customer',
         balance_milli: user.balance_milli, reserved_milli: user.reserved_milli
       },
       contacts: contacts.rows,
@@ -916,7 +928,8 @@ export function createRepository(pool, config) {
     };
   }
 
-  async function adminCreateUser({ actorId = null, telegramId, name }) {
+  async function adminCreateUser({ actorId = null, telegramId, name, tier = 'customer' }) {
+    if (!TENANT_TIERS.includes(tier)) throw httpError('Invalid tier', 400);
     const tid = String(telegramId || '').trim();
     if (!/^\d{5,20}$/.test(tid)) throw httpError('Telegram ID must be 5 to 20 digits', 400);
     const cleanName = String(name || '').trim();
@@ -924,18 +937,24 @@ export function createRepository(pool, config) {
     const existing = (await pool.query('select id from users where telegram_id=$1', [tid])).rows[0];
     if (existing) throw httpError('A user with that Telegram ID already exists', 409);
     const created = await bootstrapUser({ id: tid, name: cleanName });
-    await audit(pool, { actorId, action: 'user.create', target: created.id, detail: { telegramId: tid, name: cleanName } });
+    if (tier !== 'customer') await pool.query('update tenants set tier=$1 where id=$2', [tier, created.tenant_id]);
+    await audit(pool, { actorId, action: 'user.create', target: created.id, detail: { telegramId: tid, name: cleanName, tier } });
     return adminUserDetail(created.id);
   }
 
-  async function adminUpdateUser(userId, { actorId = null, name, status, reason }) {
+  async function adminUpdateUser(userId, { actorId = null, name, status, reason, tier }) {
     return withTransaction(pool, async client => {
       const current = (await client.query('select * from users where id=$1 for update', [userId])).rows[0];
       if (!current) throw httpError('User not found', 404);
+      const currentTier = (await client.query(
+        `select t.tier from memberships m join tenants t on t.id=m.tenant_id where m.user_id=$1 order by m.created_at limit 1`, [userId]
+      )).rows[0]?.tier;
       const nextName = name === undefined ? current.name : String(name).trim();
       if (!nextName || nextName.length > 100) throw httpError('Name required (max 100 chars)', 400);
       const nextStatus = status === undefined ? current.status : String(status);
       if (!USER_STATUSES.includes(nextStatus)) throw httpError('Invalid status', 400);
+      const nextTier = tier === undefined ? undefined : String(tier);
+      if (nextTier !== undefined && !TENANT_TIERS.includes(nextTier)) throw httpError('Invalid tier', 400);
       if (nextStatus !== current.status && String(userId) === String(actorId)) throw httpError('You cannot change your own status', 400);
       const nextReason = reason === undefined ? current.status_reason : (String(reason || '').trim().slice(0, 200) || null);
       const bumpSession = nextStatus !== current.status && ['banned', 'deleted'].includes(nextStatus);
@@ -947,9 +966,15 @@ export function createRepository(pool, config) {
          where id=$1 returning *`,
         [userId, nextName, nextStatus, nextReason, bumpSession]
       )).rows[0];
+      if (nextTier !== undefined) {
+        const membership = (await client.query(
+          'select tenant_id from memberships where user_id=$1 order by created_at limit 1', [userId]
+        )).rows[0];
+        if (membership) await client.query('update tenants set tier=$1 where id=$2', [nextTier, membership.tenant_id]);
+      }
       await audit(client, {
         actorId, action: 'user.update', target: userId,
-        detail: { before: { name: current.name, status: current.status }, after: { name: nextName, status: nextStatus, reason: nextReason } }
+        detail: { before: { name: current.name, status: current.status, tier: currentTier }, after: { name: nextName, status: nextStatus, reason: nextReason, tier: nextTier === undefined ? currentTier : nextTier } }
       });
       return updated;
     });
