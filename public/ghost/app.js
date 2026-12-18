@@ -13,11 +13,24 @@ const usd = cents => `$${(Number(cents || 0) / 100).toFixed(2)}`;
 const clock = s => { s = Math.max(0, Math.floor(Number(s) || 0)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const dateText = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 const short = n => { const s = String(n || ''); return s.length > 13 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s; };
+const digitsOf = v => String(v || '').replace(/\D/g, '');
+function toE164(raw) {
+  const d = digitsOf(raw);
+  if (!d) return '';
+  if (d.length === 10) return `+1${d}`;
+  if (d.length === 11 && d.startsWith('1')) return `+${d}`;
+  return `+${d}`;
+}
+function displayDigits(value) {
+  const d = digitsOf(value);
+  if (d.length === 11 && d.startsWith('1')) return d.slice(1);
+  return d;
+}
 
 let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
 let calls = [], current = null, summary = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
-let recentCallerIds = [], dialerDestination = '', dialerCallerId = localStorage.getItem('dysco-last-caller-id') || '';
+let recentCallerIds = [], dialerDestination = '', dialerCallerId = displayDigits(localStorage.getItem('dysco-last-caller-id') || '');
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
 let activeField = 'caller';
@@ -428,19 +441,23 @@ function keys(action = 'key') {
   const layout = [['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'], ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'], ['+', ''], ['0', '+'], ['⌫', '']];
   return `<div class="keypad">${layout.map(([k, s]) => `<button class="key" data-action="${k === '⌫' ? 'backspace' : action}" data-value="${esc(k)}">${esc(k)}<small>${esc(s) || '&nbsp;'}</small></button>`).join('')}</div>`;
 }
+function dialKeys() {
+  const digit = (k, label, cls = '') => `<button class="key ${cls}" data-action="key" data-value="${k}">${label || k}</button>`;
+  return `<div class="keypad dial-pad">${['1','2','3','4','5','6','7','8','9'].map(x => digit(x)).join('')}${digit('0', '0', 'key-zero')}<button class="key" data-action="backspace" aria-label="Delete digit">⌫</button></div>`;
+}
 function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
       <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
       <div class="field-stack" data-field-wrap="caller">
         <label for="caller-id">Show this caller ID</label>
-        <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="+17805550100" data-field="caller" aria-label="Caller ID to display">
+        <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="17805550100" data-field="caller" aria-label="Caller ID to display">
       </div>
       <div class="field-stack" data-field-wrap="destination">
         <label for="number">Destination number</label>
-        <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="+15873358767" value="${esc(dialerDestination)}" data-field="destination">
+        <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
       </div>
-      ${keys()}
+      ${dialKeys()}
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
     </div>
   </div>`;
@@ -456,14 +473,11 @@ function updateActiveField() {
 }
 
 function pressKey(v) {
-  const plusRule = str => (v === '+' ? (str.startsWith('+') ? str : '+' + str) : (str + v));
+  if (!/^\d$/.test(v)) return;
   if (activeField === 'caller') {
-    if (dialerCallerId.length < 33) dialerCallerId = plusRule(dialerCallerId);
+    if (digitsOf(dialerCallerId).length < 32) dialerCallerId = digitsOf(dialerCallerId) + v;
   } else {
-    if (dialerDestination.length < 25) {
-      if (v === '+') dialerDestination = dialerDestination.startsWith('+') ? dialerDestination : '+' + dialerDestination;
-      else dialerDestination = (dialerDestination || '+') + v;
-    }
+    if (digitsOf(dialerDestination).length < 15) dialerDestination = digitsOf(dialerDestination) + v;
   }
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
@@ -472,8 +486,8 @@ function pressKey(v) {
 }
 
 function backspaceKey() {
-  if (activeField === 'caller') dialerCallerId = dialerCallerId.length > 1 ? dialerCallerId.slice(0, -1) : '';
-  else dialerDestination = dialerDestination.length > 1 ? dialerDestination.slice(0, -1) : '';
+  if (activeField === 'caller') dialerCallerId = digitsOf(dialerCallerId).replace(/.$/, '');
+  else dialerDestination = digitsOf(dialerDestination).replace(/.$/, '');
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
   if (destInput) destInput.value = dialerDestination;
@@ -595,12 +609,12 @@ async function updateSignalMetrics() {
 
 /* ---------------- dialer events ---------------- */
 function validCaller() {
-  const digits = (dialerCallerId || '').replace(/\D/g, '');
-  return digits.length >= 3 && digits.length <= 32;
+  const length = digitsOf(dialerCallerId).length;
+  return length >= 3 && length <= 32;
 }
 function validDestination() {
-  const dest = (dialerDestination || '').replace(/[\s().-]/g, '');
-  return /^\+[1-9]\d{6,14}$/.test(dest);
+  const e164 = toE164(dialerDestination);
+  return /^\+[1-9]\d{6,14}$/.test(e164);
 }
 function syncStartButton() {
   const b = $('start');
@@ -617,15 +631,15 @@ function requestKey(caller, destination) {
 }
 async function startCall() {
   if (busy) return;
-  const caller = (dialerCallerId || '').trim(), destination = (dialerDestination || '').replace(/[\s().-]/g, '');
+  const caller = toE164(dialerCallerId), destination = toE164(dialerDestination);
   if (!validCaller()) return toast('Caller ID must contain 3 to 32 digits');
-  if (!validDestination()) return toast('Enter an international destination with + and country code');
+  if (!validDestination()) return toast('Enter a valid destination number (7 to 15 digits)');
   busy = true; const button = $('start'); if (button) button.disabled = true;
   try {
     haptic('medium');
     startRingback();
     if (config.carrier === 'freeswitch') await ensureRegistered();
-    localStorage.setItem('dysco-last-caller-id', caller);
+    localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId));
     const pending = requestKey(caller, destination);
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
     sessionStorage.removeItem('dysco-call-request');
@@ -1087,8 +1101,8 @@ document.addEventListener('click', async e => {
       case 'fx': fxOpen = !fxOpen; render(); if (fxOpen) applyFxSettings().catch(error => toast(error.message)); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': toast('Audio output follows this device'); break;
-      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = c.destination; dialerCallerId = c.caller_id; localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
-      case 'dial-contact': dialerDestination = v; await go('dialer'); syncStartButton(); break;
+      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
+      case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'export': exportCalls(); break;
       case 'surge': ambient?.burst(18); break;

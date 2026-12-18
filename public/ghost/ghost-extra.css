@@ -135,3 +135,10 @@ body.dialer-page .dialer-top{display:flex;justify-content:flex-end;align-items:c
 @media(max-width:500px){
   .dialer-page .field-stack .dial-input{height:54px;min-height:54px;font-size:21px;letter-spacing:1.8px;padding:9px 13px}
 }
+
+/* Cool techy digits */
+.dialer-page .field-stack .dial-input{font-family:'Orbitron',ui-monospace,'SFMono-Regular',Consolas,monospace;font-weight:600;letter-spacing:1.5px;font-size:22px}
+.dialer-page .key{font-family:'Orbitron',ui-monospace,'SFMono-Regular',Consolas,monospace;font-weight:600;letter-spacing:1px}
+.dialer-page .key small{font-family:'Rajdhani','SFMono-Regular',monospace}
+.keypad.dial-pad .key-zero{grid-column:span 2}
+@media(max-width:500px){.dialer-page .field-stack .dial-input{font-size:20px;letter-spacing:1.2px}}
