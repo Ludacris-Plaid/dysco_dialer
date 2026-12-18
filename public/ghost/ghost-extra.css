@@ -221,7 +221,7 @@ body.call-page .shell{overflow:hidden}
 body.call-page main{padding:8px 12px;display:flex;flex-direction:column;overflow:hidden;min-height:0}
 body.call-page .pagehead{display:none}
 body.call-page .active-call{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;justify-content:space-between;margin:0 auto;max-width:520px;width:100%;padding:2.2dvh 0}
-body.call-page .call-overlays{max-height:11dvh;overflow:auto;margin-top:4px}
+body.call-page .call-overlays{max-height:13dvh;overflow:auto;margin-top:4px}
 body.call-page .active-call>.panel{padding:10px 12px}
 body.call-page .active-call h1{font-size:21px;margin:4px 0}
 body.call-page .active-call .overline{font-size:9px}
@@ -238,7 +238,8 @@ body.call-page .call-controls button{min-height:38px;padding:5px 6px;font-size:1
 body.call-page .active-call .danger.wide{min-height:44px;height:44px;margin-top:6px}
 body.call-page .active-call .keypad{margin-top:6px}
 body.call-page .active-call .keypad .key{height:40px;font-size:17px}
-body.call-page .active-call .fx-grid{grid-template-columns:1fr 1fr;gap:6px;margin-top:2px}
+body.call-page .active-call .fx-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:2px}
+body.call-page .active-call .fx-grid label{font-size:8px}
 body.call-page footer{padding:5px 8px 6px}
 @media(max-width:500px){
   body.call-page .top{padding:7px 10px;min-height:54px}

@@ -2,7 +2,8 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
       { name: 'semitones', defaultValue: 0, minValue: -9, maxValue: 9, automationRate: 'k-rate' },
-      { name: 'gain', defaultValue: 1, minValue: 0.2, maxValue: 2.5, automationRate: 'k-rate' }
+      { name: 'gain', defaultValue: 1, minValue: 0.2, maxValue: 2.5, automationRate: 'k-rate' },
+      { name: 'clarity', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
     ];
   }
 
@@ -12,6 +13,9 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     this.buffer = new Float32Array(this.size);
     this.write = 0;
     this.sample = 0;
+    this.hpX = 0; this.hpY = 0;
+    this.presX = 0; this.presY = 0;
+    this.env = 0;
   }
 
   process(inputs, outputs, parameters) {
@@ -21,16 +25,42 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     if (!input) { output.fill(0); return true; }
     const semitones = parameters.semitones[0];
     const gain = parameters.gain[0];
+    const clarity = parameters.clarity[0];
     const ratio = Math.pow(2, semitones / 12);
     const grain = Math.max(128, Math.floor(sampleRate * 0.045));
     const period = grain / ratio;
+
     for (let i = 0; i < output.length; i++) {
-      const sample = input[i] || 0;
-      this.buffer[this.write] = sample;
+      const raw = input[i] || 0;
+      let clean = raw;
+
+      /* Clarity chain: 90 Hz high-pass, gentle presence lift, 3:1 soft compressor. */
+      if (clarity > 0.001) {
+        const hpAlpha = 0.965;
+        this.hpY = hpAlpha * (this.hpY + clean - this.hpX);
+        this.hpX = clean;
+        clean = this.hpY;
+        const pres = clean - 0.72 * this.presX;
+        this.presX = clean;
+        this.presY += 0.18 * (pres - this.presY);
+        const boosted = clean + 0.55 * (pres - this.presY);
+        const level = Math.abs(boosted);
+        this.env = level > this.env ? this.env + 0.35 * (level - this.env) : this.env + 0.02 * (level - this.env);
+        const thresh = 0.125;
+        let compressed = boosted;
+        if (this.env > thresh) {
+          const target = thresh * Math.pow(this.env / thresh, 1 / 3);
+          compressed = boosted * (target / this.env);
+        }
+        clean = raw * (1 - clarity) + compressed * 1.35 * clarity;
+      }
+
+      this.buffer[this.write] = clean;
       this.write = (this.write + 1) & (this.size - 1);
       this.sample++;
+
       if (Math.abs(semitones) < 0.01) {
-        output[i] = sample * gain;
+        output[i] = Math.max(-1, Math.min(1, clean * gain));
         continue;
       }
       let mixed = 0;

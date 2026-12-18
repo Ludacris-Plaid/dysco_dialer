@@ -37,7 +37,8 @@ let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = nul
 let adminUsersQuery = { q: '', status: '', tier: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
 let cnamPreviewName = null;
-let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
+let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0 };
+let audioOutputs = [], audioOutputId = '';
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
 let videoApp = 'telegram';
@@ -390,7 +391,7 @@ async function ensureFx() {
     const ctx = new AudioContextClass();
     await ctx.resume();
     await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
-    const node = new AudioWorkletNode(ctx, 'dysco-fx', { parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain } });
+    const node = new AudioWorkletNode(ctx, 'dysco-fx', { parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
     const originalTrack = sender.track;
     const source = ctx.createMediaStreamSource(new MediaStream([originalTrack]));
     const destination = ctx.createMediaStreamDestination();
@@ -407,6 +408,7 @@ async function applyFxSettings() {
     const fx = await ensureFx();
     fx.node.parameters.get('semitones').value = fxSettings.semitones;
     fx.node.parameters.get('gain').value = fxSettings.gain;
+    fx.node.parameters.get('clarity').value = fxSettings.clarity;
     if (fx.ctx.state !== 'running') await fx.ctx.resume();
     const sender = localSender();
     if (sender?.track) sender.track.enabled = !muted && !held;
@@ -858,6 +860,7 @@ function callScreen() {
       ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? keys('send-dtmf') : ''}${fxOpen ? `<div class="fx-grid">
         <label>Semitones <input id="fx-sem" type="range" min="-9" max="9" step="0.5" value="${fxSettings.semitones}"></label>
         <label>Gain <input id="fx-gain" type="range" min="0.2" max="2.5" step="0.05" value="${fxSettings.gain}"></label>
+        <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
       </div>` : ''}</div>` : ''}
     </div>
   </div>`;
@@ -926,7 +929,7 @@ function updateCallView() {
   ctl('hold', active && !mock, held ? 'Resume' : 'Hold', held);
   ctl('dtmf', active && !mock, 'Keypad', dtmfOpen);
   ctl('fx', active && !mock, 'Voice FX', fxOpen);
-  ctl('speaker', active, 'Speaker', false);
+  ctl('speaker', active, audioOutputId && audioOutputs.length ? `Speaker · ${audioOutputs.find(d => d.deviceId === audioOutputId)?.label?.slice(0, 14) || 'out'}` : 'Speaker', false);
   const liveChip = document.querySelector('.signal-live-chip');
   if (liveChip) liveChip.textContent = media.session ? 'LIVE' : 'WAITING';
   if (scope) { scope.active = active; scope.muted = muted; scope.held = held; }
@@ -1197,6 +1200,37 @@ async function handleCallEnded(call) {
   postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
   if (scope) { scope.destroy(); scope = null; }
   render();
+}
+async function refreshAudioOutputs() {
+  try {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    audioOutputs = devices.filter(d => d.kind === 'audiooutput');
+    if (audioOutputId && !audioOutputs.some(d => d.deviceId === audioOutputId)) audioOutputId = '';
+  } catch { audioOutputs = []; }
+}
+async function applyAudioOutput(deviceId) {
+  const audio = $('remote-audio');
+  const rp = media.remotePlayback;
+  const apply = async (el) => { if (!el || typeof el.setSinkId !== 'function') return false; try { await el.setSinkId(deviceId || ''); return true; } catch { return false; } };
+  let ok = await apply(audio);
+  if (rp?.ctx && typeof rp.ctx.setSinkId === 'function') {
+    try { await rp.ctx.setSinkId(deviceId || ''); ok = true; } catch {}
+  }
+  return ok;
+}
+async function toggleSpeaker() {
+  await refreshAudioOutputs();
+  if (!audioOutputs.length) { toast('No selectable audio outputs on this device'); return; }
+  if (audioOutputs.length === 1) { toast('Only one audio output available'); return; }
+  const currentIndex = Math.max(0, audioOutputs.findIndex(d => d.deviceId === audioOutputId));
+  const next = audioOutputs[(currentIndex + 1) % audioOutputs.length];
+  const ok = await applyAudioOutput(next.deviceId);
+  if (!ok) { toast('This device cannot switch audio output'); return; }
+  audioOutputId = next.deviceId;
+  const label = next.label || `Output ${(currentIndex + 1) % audioOutputs.length + 1}`;
+  toast(`Audio output: ${label}`);
+  haptic(); render();
 }
 function toggleMute() {
   if (current?.state !== 'connected' || config.carrier === 'mock') return;
@@ -1778,9 +1812,10 @@ function bindRendered() {
     resumeCnam();
   }
   if (tab === 'dialer' && current && fxOpen) {
-    const sem = $('fx-sem'), gain = $('fx-gain');
+    const sem = $('fx-sem'), gain = $('fx-gain'), clarity = $('fx-clarity');
     if (sem) sem.oninput = e => { fxSettings.semitones = Number(e.target.value); applyFxSettings().catch(() => {}); };
     if (gain) gain.oninput = e => { fxSettings.gain = Number(e.target.value); applyFxSettings().catch(() => {}); };
+    if (clarity) clarity.oninput = e => { fxSettings.clarity = Number(e.target.value); if (fxSettings.clarity > 0 && !fxOpen) fxOpen = true; applyFxSettings().catch(() => {}); };
   }
 }
 
@@ -1810,7 +1845,7 @@ document.addEventListener('click', async e => {
       case 'dtmf': dtmfOpen = !dtmfOpen; render(); break;
       case 'fx': fxOpen = !fxOpen; render(); if (fxOpen) applyFxSettings().catch(error => toast(error.message)); break;
       case 'send-dtmf': sendDtmf(v); break;
-      case 'speaker': toast('Audio output follows this device'); break;
+      case 'speaker': await toggleSpeaker(); break;
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
