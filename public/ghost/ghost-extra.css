@@ -142,3 +142,23 @@ body.dialer-page .dialer-top{display:flex;justify-content:flex-end;align-items:c
 .dialer-page .key small{font-family:'Rajdhani','SFMono-Regular',monospace}
 .keypad.dial-pad .key-zero{grid-column:span 2}
 @media(max-width:500px){.dialer-page .field-stack .dial-input{font-size:20px;letter-spacing:1.2px}}
+
+/* Avatar: clip the photo into the ring circle */
+.portrait{width:42px;height:42px;overflow:visible;background:#2b2040}
+.portrait img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center;border-radius:50%;z-index:0}
+.portrait::before,.portrait::after{z-index:1;pointer-events:none}
+
+/* Dialer: larger type and controls */
+body.dialer-page .dial-wrap{max-width:470px}
+body.dialer-page .dial{padding:18px 20px;gap:10px}
+.dialer-page .field-stack label{font-size:11px;letter-spacing:1.6px}
+.dialer-page .field-stack .dial-input{height:64px;min-height:64px;font-size:26px;letter-spacing:2px;padding:12px 16px}
+body.dialer-page .key{font-size:clamp(22px,5.2dvh,30px)}
+body.dialer-page .dial .primary{height:54px;font-size:15px;letter-spacing:1.4px}
+.dial .dialer-balance{font-size:19px}
+.dial .dialer-balance img{width:27px;height:27px}
+@media(max-width:500px){
+  body.dialer-page .dial{padding:14px 15px;gap:8px}
+  .dialer-page .field-stack .dial-input{height:60px;min-height:60px;font-size:24px;letter-spacing:1.8px;padding:10px 14px}
+  body.dialer-page .dial .primary{height:50px;font-size:14px}
+}

@@ -70,6 +70,31 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     id: user.id, name: user.name, telegram_id: user.telegram_id,
     admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role
   });
+  const photoCache = new Map();
+  async function telegramPhoto(user) {
+    const id = String(user.telegram_id || '');
+    if (!/^\d+$/.test(id) || !config.telegramBotToken) return null;
+    const cached = photoCache.get(id);
+    if (cached && Date.now() - cached.at < 6 * 3600e3) return cached;
+    const base = `https://api.telegram.org/bot${config.telegramBotToken}`;
+    const listRes = await fetch(`${base}/getUserProfilePhotos?user_id=${id}&limit=1`);
+    const list = await listRes.json();
+    const sizes = list?.result?.photos?.[0];
+    if (!list.ok || !sizes?.length) return null;
+    const fileId = sizes[sizes.length - 1].file_id;
+    const fileRes = await fetch(`${base}/getFile?file_id=${encodeURIComponent(fileId)}`);
+    const file = await fileRes.json();
+    const filePath = file?.result?.file_path;
+    if (!file.ok || !filePath) return null;
+    const imgRes = await fetch(`https://api.telegram.org/file/bot${config.telegramBotToken}/${filePath}`);
+    if (!imgRes.ok) return null;
+    const body = Buffer.from(await imgRes.arrayBuffer());
+    if (!body.length || body.length > 4_000_000) return null;
+    const entry = { body, type: imgRes.headers.get('content-type') || 'image/jpeg', at: Date.now() };
+    photoCache.set(id, entry);
+    return entry;
+  }
+
   const publicOrder = order => ({
     id: order.id, package_id: order.package_id, usd_cents: order.usd_cents, milli_tokens: order.milli_tokens,
     coin: order.coin, status: order.status, provider: order.provider, provider_id: order.provider_id,
@@ -243,6 +268,12 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (path === '/api/me' && method === 'GET') {
       const data = await repo.me(user);
       return sendJson(res, 200, { ...data, user: { ...data.user, admin }, admin });
+    }
+    if (path === '/api/me/photo' && method === 'GET') {
+      const photo = await telegramPhoto(user).catch(() => null);
+      if (!photo) return sendJson(res, 404, { error: 'No profile photo' });
+      res.writeHead(200, { 'Content-Type': photo.type, 'Content-Length': photo.body.length, 'Cache-Control': 'private, max-age=3600' });
+      return res.end(photo.body);
     }
     if (path === '/api/rates' && method === 'GET') {
       return sendJson(res, 200, (await repo.pool.query('select prefix,label,milli_per_min from rates where enabled order by label')).rows);

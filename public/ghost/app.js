@@ -38,6 +38,7 @@ let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = 
 let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
+let avatarObjectUrl = null, avatarFor = null;
 
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
@@ -360,6 +361,29 @@ function serviceStatus() {
   if (quote && quote.free_lines === 0) return { key: 'busy', label: 'ALL LINES BUSY' };
   return { key: 'online', label: 'SYSTEM ONLINE' };
 }
+function initialsFor(name) {
+  return String(name || 'DY').trim().split(/\s+/).slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'DY';
+}
+function paintAvatar() {
+  const el = $('avatar'); if (!el || !avatarObjectUrl) return;
+  el.innerHTML = `<img src="${avatarObjectUrl}" alt="">`;
+}
+async function loadAvatar() {
+  const el = $('avatar'); if (!el || !me?.user?.id) return;
+  const who = String(me.user.id);
+  if (avatarFor === who) { if (avatarObjectUrl) paintAvatar(); return; }
+  avatarFor = who;
+  if (avatarObjectUrl) { URL.revokeObjectURL(avatarObjectUrl); avatarObjectUrl = null; }
+  el.textContent = initialsFor(me.user.name);
+  try {
+    const res = await fetch(`${API_BASE}/me/photo`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    if (avatarFor !== who || !blob.size) return;
+    avatarObjectUrl = URL.createObjectURL(blob);
+    paintAvatar();
+  } catch {}
+}
 function updateHeader() {
   if (!me) return;
   const st = serviceStatus();
@@ -374,9 +398,8 @@ function updateHeader() {
   if (name) name.innerHTML = `${esc(me.user.name)}<small>${me.admin ? 'Platform owner' : esc(me.tenant.role || 'caller')} · ${esc(me.tenant.name)}</small>`;
   const avatar = $('avatar');
   if (avatar) {
-    const photo = me.user.photo_url || tg?.initDataUnsafe?.user?.photo_url;
-    if (photo) avatar.innerHTML = `<img src="${esc(photo)}" alt="">`;
-    else avatar.textContent = String(me.user.name || 'DY').trim().split(/\s+/).slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'DY';
+    avatar.textContent = initialsFor(me.user.name);
+    loadAvatar();
   }
   const dot = $('active-call-dot'); if (dot) dot.hidden = !(current && !current.ended_at);
   const motion = $('motion'); if (motion && ambient) motion.textContent = ambient.enabled ? 'Pause motion' : 'Resume motion';
@@ -451,7 +474,7 @@ function dialer() {
       <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
       <div class="field-stack" data-field-wrap="caller">
         <label for="caller-id">Show this caller ID</label>
-        <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="17805550100" data-field="caller" aria-label="Caller ID to display">
+        <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
       </div>
       <div class="field-stack" data-field-wrap="destination">
         <label for="number">Destination number</label>
