@@ -20,7 +20,7 @@
       <param name="accept-blind-reg" value="false"/>
       <param name="accept-blind-auth" value="false"/>
       <param name="inbound-codec-prefs" value="OPUS,PCMU,PCMA"/>
-      <param name="outbound-codec-prefs" value="PCMU,PCMA,OPUS"/>
+      <param name="outbound-codec-prefs" value="OPUS,PCMU,PCMA"/>
       <param name="inbound-codec-negotiation" value="generous"/>
       <param name="dtmf-type" value="rfc2833"/>
       <param name="media-timeout" value="60000"/>

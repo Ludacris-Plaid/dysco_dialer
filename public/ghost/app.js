@@ -207,7 +207,21 @@ function retryRemoteAudio() {
 function ensureMic() {
   if (media.micStream && media.micStream.getAudioTracks().some(track => track.readyState === 'live')) return Promise.resolve(media.micStream);
   if (media.micPromise) return media.micPromise;
-  media.micPromise = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }).then(stream => { media.micStream = stream; return stream; })
+  const preferred = {
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: 48000,
+      sampleSize: 16,
+      latency: { ideal: 0.02 }
+    }
+  };
+  const fallback = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
+  media.micPromise = navigator.mediaDevices.getUserMedia(preferred)
+    .catch(() => navigator.mediaDevices.getUserMedia(fallback))
+    .then(stream => { media.micStream = stream; return stream; })
     .finally(() => { media.micPromise = null; });
   return media.micPromise;
 }
@@ -284,6 +298,15 @@ function onSessionEstablished(invite) {
       invite.__dyscoTrackBound = true;
       pc.addEventListener('track', () => { if (media.session === invite) attachRemoteAudio(invite); });
     }
+    try {
+      const pc0 = invite.sessionDescriptionHandler?.peerConnection;
+      if (pc0) {
+        // low-latency playout with adaptive jitter buffer where supported
+        for (const receiver of pc0.getReceivers()) {
+          if (receiver.jitterBufferTarget !== undefined) receiver.jitterBufferTarget = 200;
+        }
+      }
+    } catch {}
     attachRemoteAudio(invite);
     attachWebAudioPlayback(invite);
     setTimeout(() => { if (media.session === invite) { attachRemoteAudio(invite); attachWebAudioPlayback(invite); } }, 250);
