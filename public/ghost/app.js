@@ -33,7 +33,7 @@ let calls = [], current = null, summary = null, quote = null, quoteSeq = 0, quot
 let recentCallerIds = [], dialerDestination = '', dialerCallerId = displayDigits(localStorage.getItem('dysco-last-caller-id') || '');
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
-let activeField = 'caller';
+let activeField = 'destination';
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
@@ -374,13 +374,20 @@ function cnamKey() {
 }
 function hasCnam(key) { return Object.prototype.hasOwnProperty.call(cnamCache, key); }
 function saveCnamCache() { try { sessionStorage.setItem('dysco-cnam-v1', JSON.stringify(cnamCache)); } catch {} }
+function setCnamChip(state, text) {
+  const chip = $('cnam-chip'); if (!chip) return;
+  if (!state) { chip.hidden = true; chip.textContent = ''; chip.removeAttribute('data-state'); return; }
+  chip.hidden = false; chip.textContent = text; chip.dataset.state = state;
+}
 function markCnamScanning(on) {
   const wrap = document.querySelector('.input-wrap');
   if (wrap) wrap.classList.toggle('scanning', Boolean(on));
+  if (on) setCnamChip('scan', 'cnam lookup');
 }
 function clearCnamOverlay() {
   stopCnamCycle();
   markCnamScanning(false);
+  setCnamChip(null);
   const input = $('number'), stage = $('cnam-stage');
   if (input) input.classList.remove('cnam-on');
   if (stage) {
@@ -403,6 +410,7 @@ function renderCnam(key, name) {
   const label = (name ? String(name).toUpperCase().replace(/\s+/g, ' ').trim().slice(0, 32) : 'UNLISTED') || 'UNLISTED';
   stage.hidden = false;
   input.classList.add('cnam-on');
+  setCnamChip(name ? 'name' : 'none', name ? 'cnam' : 'no record');
   stage.classList.toggle('long', Math.max(label.length, numText.length) > 12);
   const state = { timer: null, scramble: null };
   cnamCycle = state;
@@ -442,19 +450,19 @@ function renderCnam(key, name) {
     };
     tick();
   };
-  const cycle = () => {
+  const cycle = (first) => {
     if (cnamCycle !== state) return;
     paint(numText, 'num');
     state.timer = setTimeout(() => {
       scramble(numText, label, () => {
         if (cnamCycle !== state) return;
         state.timer = setTimeout(() => {
-          scramble(label, numText, () => { if (cnamCycle === state) cycle(); });
-        }, 3200);
+          scramble(label, numText, () => { if (cnamCycle === state) cycle(false); });
+        }, 3400);
       });
-    }, 2600);
+    }, first ? 420 : 2600);
   };
-  cycle();
+  cycle(true);
 }
 function requestCnam(key) {
   cnamTimer = null;
@@ -474,7 +482,7 @@ function requestCnam(key) {
   }
   cnamPending.get(key).then(result => {
     if (cnamKey() !== key) return;
-    if (!result.ok) { markCnamScanning(false); return; }
+    if (!result.ok) { markCnamScanning(false); setCnamChip('error', 'cnam offline'); return; }
     renderCnam(key, result.name);
   });
 }
@@ -485,12 +493,13 @@ function onDestinationChanged() {
   if (input) input.classList.remove('cnam-on');
   if (stage) { stage.hidden = true; stage.textContent = ''; stage.dataset.text = ''; stage.classList.remove('num', 'name', 'glitching', 'long'); }
   markCnamScanning(false);
+  setCnamChip(null);
   if (current) return;
   const key = cnamKey();
   if (!key) return;
   if (hasCnam(key)) { renderCnam(key, cnamCache[key]); return; }
   markCnamScanning(true);
-  cnamTimer = setTimeout(() => requestCnam(key), 620);
+  cnamTimer = setTimeout(() => requestCnam(key), 300);
 }
 function resumeCnam() {
   stopCnamCycle();
@@ -500,7 +509,7 @@ function resumeCnam() {
   markCnamScanning(true);
   clearTimeout(cnamTimer);
   if (cnamPending.has(key)) { requestCnam(key); return; }
-  cnamTimer = setTimeout(() => requestCnam(key), 620);
+  cnamTimer = setTimeout(() => requestCnam(key), 300);
 }
 function initialsFor(name) {
   return String(name || 'DY').trim().split(/\s+/).slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'DY';
@@ -619,7 +628,7 @@ function dialer() {
         <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
       </div>
       <div class="field-stack" data-field-wrap="destination">
-        <label for="number">Destination number</label>
+        <div class="field-label-row"><label for="number">Destination number</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="input-wrap">
           <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
           <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>

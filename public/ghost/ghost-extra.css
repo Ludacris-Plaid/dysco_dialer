@@ -195,3 +195,22 @@ body.dialer-page .dial .primary{height:54px;font-size:15px;letter-spacing:1.4px}
   .dialer-page .cnam-stage{padding:10px 14px;font-size:24px;letter-spacing:1.8px}
   .dialer-page .cnam-stage.long{font-size:18px;letter-spacing:.8px}
 }
+
+/* CNAM label chip + stronger idle glitch */
+.dialer-page .field-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dialer-page .cnam-chip{font:9px/1 var(--mono);letter-spacing:1.2px;text-transform:uppercase;padding:3px 6px;border:1px solid #4a405a;border-radius:4px;color:#67dfd9;background:rgba(103,223,217,.08)}
+.dialer-page .cnam-chip[hidden]{display:none !important}
+.dialer-page .cnam-chip[data-state=name]{color:#e2ccff;border-color:#7a5ab0;background:rgba(185,138,255,.14);box-shadow:0 0 12px rgba(185,138,255,.2)}
+.dialer-page .cnam-chip[data-state=none],.dialer-page .cnam-chip[data-state=error]{color:var(--muted);border-color:#33303f;background:rgba(255,255,255,.03)}
+.dialer-page .cnam-chip[data-state=scan]{animation:cnam-chip-pulse .9s ease-in-out infinite}
+@keyframes cnam-chip-pulse{0%,100%{opacity:.45}50%{opacity:1;box-shadow:0 0 10px rgba(103,223,217,.35)}}
+.dialer-page .cnam-stage[hidden]{display:none}
+.dialer-page .cnam-stage.num,.dialer-page .cnam-stage.name{animation:cnam-hum 2.4s steps(1) infinite}
+@keyframes cnam-hum{
+  0%,84%,100%{filter:none;transform:none}
+  86%{filter:drop-shadow(-2px 0 rgba(92,242,255,.85)) drop-shadow(2px 0 rgba(255,91,216,.85));transform:translate(.8px,-.6px)}
+  89%{filter:none;transform:translate(-.8px,.6px)}
+  92%{filter:none;transform:none}
+}
+.dialer-page .cnam-stage.glitching::before{opacity:.95;transform:translate(-6px,0)}
+.dialer-page .cnam-stage.glitching::after{opacity:.95;transform:translate(6px,0)}
