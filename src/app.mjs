@@ -134,6 +134,29 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       clearTimeout(abort);
     }
   }
+  async function lookupTelnyx(q10) {
+    if (!config.telnyxApiKey) return { ok: false, name: null, error: null };
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`https://api.telnyx.com/v2/number_lookup/${encodeURIComponent('+1' + q10)}?type=caller-name`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', Authorization: `Bearer ${config.telnyxApiKey}` }
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.ok && payload && typeof payload === 'object') {
+        const caller = payload.data?.caller_name?.caller_name;
+        return { ok: true, name: cleanCnam(caller), error: null };
+      }
+      if (response.status === 404) return { ok: true, name: null, error: null };
+      const code = payload?.errors?.[0]?.code;
+      return { ok: false, name: null, error: code === '10038' ? 'sandbox' : 'upstream' };
+    } catch {
+      return { ok: false, name: null, error: 'upstream' };
+    } finally {
+      clearTimeout(abort);
+    }
+  }
   async function lookupVeriRoute(q10) {
     if (!config.vriApiKey) return { ok: false, name: null, error: null };
     const controller = new AbortController();
@@ -208,6 +231,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (wait) await sleep(wait);
       cnamLastCall = Date.now();
       let result = await lookupParseApi(q10);
+      if (!result.name) {
+        const telnyx = await lookupTelnyx(q10);
+        if (telnyx.name || (telnyx.ok && !result.ok)) result = telnyx;
+      }
       if (!result.name) {
         const vri = await lookupVeriRoute(q10);
         if (vri.name || (vri.ok && !result.ok)) result = vri;

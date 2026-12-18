@@ -41,6 +41,7 @@ export function loadConfig(env = process.env) {
     telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
     telegramBotUsername: env.TELEGRAM_BOT_USERNAME || '',
     parseApiKey: env.PARSEAPI_KEY || '',
+    telnyxApiKey: env.TELNYX_API_KEY || '',
     vriApiKey: env.VRI_API_KEY || '',
     trestleApiKey: env.TRESTLE_API_KEY || '',
     ownerTelegramId: env.OWNER_TELEGRAM_ID || '',
