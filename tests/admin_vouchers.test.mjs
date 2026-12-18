@@ -98,3 +98,25 @@ test('admin users, vouchers, controls, archive, finance, health and audit', asyn
     await ctx.close();
   }
 });
+
+test('call receipt persists cnam preview and signal snapshot', async () => {
+  const ctx = await setupTestApp();
+  try {
+    const client = await httpClient(ctx.base);
+    const auth = await client.request('/auth', { body: {} });
+    client.setToken(auth.data.token);
+    const created = await client.request('/calls', { body: { callerId: '+15551234567', destination: '+12125550148', idempotencyKey: uuid() } });
+    const id = created.data.call.id;
+    const saved = await client.request(`/calls/${id}/receipt`, { body: { cnamPreview: '  fedex  ', signal: { rttMs: 74.6, jitterMs: 2.2, lossPct: 0.4, codec: 'PCMU', packetsIn: 1200, packetsOut: 1180, energyPct: 37.5 } } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.cnam_preview, 'FEDEX');
+    assert.equal(saved.data.signal_quality.rttMs, 74.6);
+    assert.equal(saved.data.signal_quality.codec, 'PCMU');
+    assert.equal(saved.data.signal_quality.packetsIn, 1200);
+    const stripped = await client.request(`/calls/${id}/receipt`, { body: { signal: { rttMs: -5, lossPct: 999, codec: '<script>' } } });
+    assert.equal(stripped.status, 200);
+    assert.equal(stripped.data.signal_quality.rttMs, 0);
+    assert.equal(stripped.data.signal_quality.lossPct, 100);
+    assert.equal(stripped.data.signal_quality.codec, undefined);
+  } finally { await ctx.close(); }
+});

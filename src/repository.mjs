@@ -9,7 +9,8 @@ const ACTIVE_STATES = ['reserved', 'queued', 'connecting', 'ringing', 'connected
 const PUBLIC_CALL_FIELDS = [
   'id', 'tenant_id', 'caller_id', 'destination', 'label', 'rate_milli_per_min',
   'max_seconds', 'hold_milli', 'state', 'gateway_name', 'started_at', 'ended_at',
-  'seconds', 'charge_milli', 'reason', 'reconciliation_status', 'idempotency_key', 'created_at'
+  'seconds', 'charge_milli', 'reason', 'reconciliation_status', 'idempotency_key', 'created_at',
+  'cnam_preview', 'signal_quality'
 ];
 
 export function httpError(message, status = 400) {
@@ -376,6 +377,47 @@ export function createRepository(pool, config) {
         [callId, String(reason).slice(0, 500)]
       )).rows[0];
     });
+  }
+
+  async function updateCallReceipt(user, callId, { cnamPreview, signal }) {
+    const call = (await pool.query(
+      'select * from calls where id=$1 and tenant_id=$2 and user_id=$3',
+      [callId, user.tenant_id, user.id]
+    )).rows[0];
+    if (!call) throw httpError('Call not found', 404);
+    let cnam = null;
+    if (cnamPreview !== undefined && cnamPreview !== null) {
+      const clean = String(cnamPreview).trim().toUpperCase().replace(/\s+/g, ' ');
+      if (clean && clean.length <= 32 && !/[<>]/.test(clean)) cnam = clean;
+    }
+    let quality = null;
+    if (signal && typeof signal === 'object') {
+      const num = (v, min, max) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return null;
+        return Math.min(max, Math.max(min, Math.round(n * 100) / 100));
+      };
+      const clean = {};
+      const rtt = num(signal.rttMs, 0, 10000); if (rtt !== null) clean.rttMs = rtt;
+      const jitter = num(signal.jitterMs, 0, 10000); if (jitter !== null) clean.jitterMs = jitter;
+      const loss = num(signal.lossPct, 0, 100); if (loss !== null) clean.lossPct = loss;
+      const energy = num(signal.energyPct, 0, 100); if (energy !== null) clean.energyPct = energy;
+      const codec = typeof signal.codec === 'string' && /^[A-Za-z0-9_.-]{1,20}$/.test(signal.codec) ? signal.codec : '';
+      if (codec) clean.codec = codec;
+      const pktsIn = Number(signal.packetsIn), pktsOut = Number(signal.packetsOut);
+      if (Number.isFinite(pktsIn) && pktsIn >= 0) clean.packetsIn = Math.min(10_000_000, Math.round(pktsIn));
+      if (Number.isFinite(pktsOut) && pktsOut >= 0) clean.packetsOut = Math.min(10_000_000, Math.round(pktsOut));
+      if (Object.keys(clean).length) quality = clean;
+    }
+    const updated = (await pool.query(
+      `update calls set
+         cnam_preview=coalesce($2,cnam_preview),
+         signal_quality=coalesce($3::jsonb,signal_quality),
+         updated_at=now()
+       where id=$1 returning *`,
+      [callId, cnam, quality ? JSON.stringify(quality) : null]
+    )).rows[0];
+    return updated;
   }
 
   async function requestEnd(user, callId) {
@@ -1238,7 +1280,7 @@ export function createRepository(pool, config) {
 
   return {
     pool, config, bootstrapUser, getSessionUser, authReplay, me, quote, reserveCall, listCalls, getCall,
-    voiceCredentials, getSipCredential, settleCall, resolveReview, markReview, requestEnd,
+    voiceCredentials, getSipCredential, settleCall, resolveReview, markReview, requestEnd, updateCallReceipt,
     getSettings, adminListUsers, adminUserDetail, adminCreateUser, adminUpdateUser, adminAdjustBalance,
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,

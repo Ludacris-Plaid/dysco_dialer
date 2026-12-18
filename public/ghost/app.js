@@ -36,10 +36,12 @@ let contacts = [], adminData = null, health = null, healthTimer = null;
 let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = null, adminHealth = null;
 let adminUsersQuery = { q: '', status: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
+let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
+let signalSnapshot = null;
 let avatarObjectUrl = null, avatarFor = null;
 const CNAM_STORE_KEY = 'dysco-cnam-v3';
 const CNAM_TTL_NAME = 7 * 24 * 3600e3, CNAM_TTL_UNLISTED = 24 * 3600e3;
@@ -516,6 +518,7 @@ function renderCnam(key, name) {
   const label = (name ? String(name).toUpperCase().replace(/\s+/g, ' ').trim().slice(0, 32) : 'UNLISTED') || 'UNLISTED';
   stage.hidden = false;
   input.classList.add('cnam-on');
+  cnamPreviewName = name ? label : null;
   setCnamChip(name ? 'name' : 'none', name ? 'cnam' : 'no record');
   stage.classList.toggle('long', Math.max(label.length, numText.length) > 12);
   const state = { timer: null, scramble: null };
@@ -599,6 +602,7 @@ function onCallerChanged() {
   if (stage) { stage.hidden = true; stage.textContent = ''; stage.dataset.text = ''; stage.classList.remove('num', 'name', 'glitching', 'long'); }
   markCnamScanning(false);
   setCnamChip(null);
+  cnamPreviewName = null;
   if (current) return;
   const key = cnamKey();
   if (!key) return;
@@ -825,6 +829,15 @@ function callScreen() {
     </div>
   </div>`;
 }
+function qualitySummary(q) {
+  if (!q || typeof q !== 'object') return '—';
+  const parts = [];
+  if (q.codec) parts.push(q.codec);
+  if (q.rttMs != null) parts.push(`${q.rttMs} ms`);
+  if (q.lossPct != null) parts.push(`${q.lossPct}% loss`);
+  if (q.jitterMs != null) parts.push(`${q.jitterMs} ms jitter`);
+  return parts.length ? parts.join(' · ') : '—';
+}
 function postCallScreen() {
   const c = postCall;
   if (!c) return '';
@@ -845,7 +858,9 @@ function postCallScreen() {
       <div class="listrow between"><span class="muted">Destination</span><b class="mono">${esc(c.destination || '—')}</b></div>
       <div class="listrow between"><span class="muted">Connected duration</span><b class="mono">${clock(c.seconds || 0)}</b></div>
       <div class="listrow between"><span class="muted">Billed</span><b class="mono">${fmtDtk(c.charge_milli || 0)} DTK</b></div>
+      <div class="listrow between"><span class="muted">CNAM preview</span><b class="mono">${esc(c.cnam_preview || '—')}</b></div>
       <div class="listrow between"><span class="muted">Reason</span><b>${esc(c.reason || '—')}</b></div>
+      <div class="listrow between"><span class="muted">Signal</span><b class="mono">${qualitySummary(c.signal_quality)}</b></div>
       <div class="listrow between"><span class="muted">Call ID</span><span class="mono small">${esc(short(c.id || ''))}</span></div>
       <div class="row" style="justify-content:center;margin-top:10px"><span class="mini-note">Returning to dialer…</span></div>
     </div>
@@ -932,6 +947,20 @@ async function updateSignalMetrics() {
     }
     const codecEl = $('metric-codec');
     if (codecEl) codecEl.textContent = codec?.mimeType ? codec.mimeType.replace(/^audio\//, '').toUpperCase() : (inbound?.codec ? String(inbound.codec).toUpperCase() : '—');
+    if (inbound || outbound) {
+      const rttVal = pair?.currentRoundTripTime ?? pair?.roundTripTime;
+      signalSnapshot = {
+        rttMs: Number.isFinite(rttVal) ? Math.round(rttVal * 1000) : null,
+        jitterMs: inbound && Number.isFinite(inbound.jitter) ? Math.round(inbound.jitter * 1000) : null,
+        lossPct: inbound && Number.isFinite(inbound.packetsLost) && Number.isFinite(inbound.packetsReceived) && (inbound.packetsLost + inbound.packetsReceived) > 0
+          ? Math.round((inbound.packetsLost / (inbound.packetsLost + inbound.packetsReceived)) * 10000) / 100 : 0,
+        codec: codec?.mimeType ? codec.mimeType.replace(/^audio\//, '').toUpperCase() : (inbound?.codec ? String(inbound.codec).toUpperCase() : null),
+        packetsIn: inbound?.packetsReceived ?? null,
+        packetsOut: outbound?.packetsSent ?? null
+      };
+      const energyEl = $('metric-energy');
+      if (energyEl && energyEl.textContent.endsWith('%')) signalSnapshot.energyPct = Number(energyEl.textContent.replace('%', ''));
+    }
   } catch { /* keep dashes */ }
   finally { rtcBusy = false; }
 }
@@ -988,6 +1017,7 @@ async function startCall() {
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
     sessionStorage.removeItem('dysco-call-request');
     clearTimeout(postCallTimer); postCall = null; postCallTimer = null;
+    signalSnapshot = null;
     current = result.call; summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
     ambient?.setMode('active');
     render(); startCallPolling();
@@ -1002,18 +1032,31 @@ function startCallPolling() {
   pollTimer = setInterval(async () => {
     if (!current) return;
     try {
-      const fresh = await api(`/calls/${current.id}`);
+      let fresh = await api(`/calls/${current.id}`);
+      if (fresh.ended_at) {
+        const updated = await sendReceipt(fresh);
+        if (updated) fresh = updated;
+      }
       current = fresh; updateCallView();
       if (fresh.ended_at) await handleCallEnded(fresh);
       else if (fresh.state === 'review') updateCallView();
     } catch (error) { const msg = $('call-status'); if (msg) msg.textContent = 'Call status unavailable'; }
   }, 700);
 }
+async function sendReceipt(call) {
+  if (!call?.id || !token) return null;
+  const payload = {};
+  if (cnamPreviewName) payload.cnamPreview = cnamPreviewName;
+  if (signalSnapshot) payload.signal = signalSnapshot;
+  if (!Object.keys(payload).length) return null;
+  try { return await api(`/calls/${call.id}/receipt`, payload); } catch { return null; }
+}
 async function endCall() {
   if (!current || busy) return;
   stopRingback();
   busy = true; haptic('medium'); updateCallView();
   try {
+    await sendReceipt(current);
     const result = await api(`/calls/${current.id}/end`, {});
     current = result;
     await closeMediaSession();
@@ -1074,7 +1117,7 @@ function callsFiltered() {
   const maxAge = range === 'all' ? Infinity : Number(range) * 86400000;
   return calls.filter(c => {
     if (filter) {
-      const hay = `${c.destination} ${c.caller_id} ${callStatusOf(c)} ${c.state}`.toLowerCase();
+      const hay = `${c.destination} ${c.caller_id} ${c.cnam_preview || ''} ${callStatusOf(c)} ${c.state}`.toLowerCase();
       if (!hay.includes(filter.toLowerCase())) return false;
     }
     if (maxAge !== Infinity && Date.now() - new Date(c.created_at).getTime() > maxAge) return false;
@@ -1083,9 +1126,10 @@ function callsFiltered() {
 }
 function callTable(list) {
   if (!list.length) return empty('No calls match this view.');
-  return table(['Destination', 'Showing as', 'Duration', 'Cost', 'Status', 'Date', ''],
+  return table(['Destination', 'Showing as', 'CNAM preview', 'Duration', 'Cost', 'Quality', 'Status', 'Date', ''],
     list.map(c => [
-      esc(c.destination), esc(c.caller_id), clock(c.seconds || 0), `${fmtDtk(c.charge_milli || 0)} DTK`,
+      esc(c.destination), esc(c.caller_id), esc(c.cnam_preview || '—'), clock(c.seconds || 0), `${fmtDtk(c.charge_milli || 0)} DTK`,
+      `<span class="mono" style="font-size:10px">${esc(qualitySummary(c.signal_quality))}</span>`,
       chipFor(callStatusOf(c)), dateText(c.created_at),
       btn('Redial', 'redial', '', `data-id="${esc(c.id)}"`)
     ]));
@@ -1118,7 +1162,7 @@ function statsView() {
 }
 function exportCalls() {
   const csvCell = v => '"' + String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""') + '"';
-  const body = [['destination', 'caller_id', 'seconds', 'dtk', 'status', 'date'], ...callsFiltered().map(c => [c.destination, c.caller_id, c.seconds || 0, fmtDtk(c.charge_milli || 0), callStatusOf(c), c.created_at])]
+  const body = [['destination', 'caller_id', 'cnam_preview', 'quality', 'seconds', 'dtk', 'status', 'date'], ...callsFiltered().map(c => [c.destination, c.caller_id, c.cnam_preview || '', qualitySummary(c.signal_quality), c.seconds || 0, fmtDtk(c.charge_milli || 0), callStatusOf(c), c.created_at])]
     .map(r => r.map(csvCell).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([body], { type: 'text/csv' }));
   const a = document.createElement('a'); a.href = url; a.download = 'dysco-call-history.csv'; a.click();

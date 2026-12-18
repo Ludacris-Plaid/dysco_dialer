@@ -446,6 +446,14 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       });
       return sendJson(res, call.duplicate ? 200 : 201, { call: publicCall(call), duplicate: call.duplicate });
     }
+    const callReceipt = path.match(/^\/api\/calls\/([\w-]+)\/receipt$/);
+    if (callReceipt && method === 'POST') {
+      const body = await readBody(req);
+      const updated = await repo.updateCallReceipt(user, callReceipt[1], {
+        cnamPreview: body.cnamPreview, signal: body.signal
+      });
+      return sendJson(res, 200, publicCall(updated));
+    }
     const callEnd = path.match(/^\/api\/calls\/([\w-]+)\/end$/);
     if (callEnd && method === 'POST') {
       const result = await repo.requestEnd(user, callEnd[1]);
