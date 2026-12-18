@@ -367,7 +367,7 @@ function serviceStatus() {
   return { key: 'online', label: 'SYSTEM ONLINE' };
 }
 function cnamKey() {
-  const d = digitsOf(dialerDestination);
+  const d = digitsOf(dialerCallerId);
   const complete = (d.length === 10 && !d.startsWith('1')) || (d.length === 11 && d.startsWith('1'));
   const e164 = toE164(d);
   return complete && /^\+1\d{10}$/.test(e164) ? e164 : null;
@@ -388,7 +388,7 @@ function clearCnamOverlay() {
   stopCnamCycle();
   markCnamScanning(false);
   setCnamChip(null);
-  const input = $('number'), stage = $('cnam-stage');
+  const input = $('caller-id'), stage = $('cnam-stage');
   if (input) input.classList.remove('cnam-on');
   if (stage) {
     stage.hidden = true; stage.textContent = ''; stage.dataset.text = '';
@@ -402,11 +402,11 @@ function stopCnamCycle() {
   cnamCycle = null;
 }
 function renderCnam(key, name) {
-  const input = $('number'), stage = $('cnam-stage');
+  const input = $('caller-id'), stage = $('cnam-stage');
   if (!input || !stage) return;
   stopCnamCycle();
   markCnamScanning(false);
-  const numText = digitsOf(dialerDestination) || key.replace(/^\+1/, '');
+  const numText = digitsOf(dialerCallerId) || key.replace(/^\+1/, '');
   const label = (name ? String(name).toUpperCase().replace(/\s+/g, ' ').trim().slice(0, 32) : 'UNLISTED') || 'UNLISTED';
   stage.hidden = false;
   input.classList.add('cnam-on');
@@ -486,10 +486,10 @@ function requestCnam(key) {
     renderCnam(key, result.name);
   });
 }
-function onDestinationChanged() {
+function onCallerChanged() {
   clearTimeout(cnamTimer); cnamTimer = null;
   stopCnamCycle();
-  const input = $('number'), stage = $('cnam-stage');
+  const input = $('caller-id'), stage = $('cnam-stage');
   if (input) input.classList.remove('cnam-on');
   if (stage) { stage.hidden = true; stage.textContent = ''; stage.dataset.text = ''; stage.classList.remove('num', 'name', 'glitching', 'long'); }
   markCnamScanning(false);
@@ -624,15 +624,15 @@ function dialer() {
     <div class="panel dial">
       <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
       <div class="field-stack" data-field-wrap="caller">
-        <label for="caller-id">Show this caller ID</label>
-        <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
-      </div>
-      <div class="field-stack" data-field-wrap="destination">
-        <div class="field-label-row"><label for="number">Destination number</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
+        <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="input-wrap">
-          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
+          <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
           <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>
         </div>
+      </div>
+      <div class="field-stack" data-field-wrap="destination">
+        <label for="number">Destination number</label>
+        <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
       </div>
       ${dialKeys()}
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
@@ -659,7 +659,7 @@ function pressKey(v) {
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
   if (destInput) destInput.value = dialerDestination;
-  if (activeField === 'destination') onDestinationChanged();
+  if (activeField === 'caller') onCallerChanged();
   haptic(); syncStartButton();
 }
 
@@ -669,7 +669,7 @@ function backspaceKey() {
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
   if (destInput) destInput.value = dialerDestination;
-  if (activeField === 'destination') onDestinationChanged();
+  if (activeField === 'caller') onCallerChanged();
   syncStartButton();
 }
 function callScreen() {
@@ -1272,7 +1272,7 @@ document.addEventListener('click', async e => {
     switch (a) {
       case 'key': pressKey(v); break;
       case 'backspace': backspaceKey(); break;
-      case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); } syncStartButton(); break;
+      case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); onCallerChanged(); } syncStartButton(); break;
       case 'call': await startCall(); break;
       case 'end': await endCall(); break;
       case 'mute': toggleMute(); break;
