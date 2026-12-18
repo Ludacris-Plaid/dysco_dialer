@@ -39,6 +39,8 @@ let activeField = 'destination';
 let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
+let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
+let videoApp = 'telegram';
 const pageState = { stats: 1, ledger: 1 };
 const PAGE_SIZE = 25;
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
@@ -708,7 +710,7 @@ function render() {
   document.body.classList.toggle('dialer-page', tab === 'dialer' && !current && !postCall);
   document.body.classList.toggle('call-page', tab === 'dialer' && (Boolean(current) || Boolean(postCall)));
   const main = $('main'); if (!main) return;
-  if (tab === 'dialer') main.innerHTML = current ? callScreen() : postCall ? postCallScreen() : dialer();
+  if (tab === 'dialer') main.innerHTML = current ? callScreen() : videoSession ? videoScreen() : postCall ? postCallScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
   else if (tab === 'wallet') main.innerHTML = walletView();
   else if (tab === 'profile') main.innerHTML = profileView();
@@ -749,7 +751,11 @@ function dialer() {
         <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
       </div>
       ${dialKeys()}
-      <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
+      <div class="dial-mode-row">
+        <button class="mode-btn ${videoMode ? '' : 'selected'}" data-action="dial-mode" data-value="voice">Voice</button>
+        <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>Video</button>
+      </div>
+      <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? 'OPEN CLOUD VIDEO CALL' : 'INITIATE CALL'}</button>
     </div>
   </div>`;
 }
@@ -982,7 +988,7 @@ function validDestination() {
 }
 function syncStartButton() {
   const b = $('start');
-  if (b) b.disabled = busy || !validCaller() || !validDestination();
+  if (b) b.disabled = busy || (videoMode ? !config?.videoEnabled : (!validCaller() || !validDestination()));
 }
 function requestKey(caller, destination) {
   const cached = sessionStorage.getItem('dysco-call-request');
@@ -993,8 +999,83 @@ function requestKey(caller, destination) {
   sessionStorage.setItem('dysco-call-request', JSON.stringify(value));
   return value;
 }
+function videoScreen() {
+  const v = videoSession;
+  const state = v.state || 'allocating';
+  const host = v.host_url || '';
+  const streamUrl = host ? `${host}/stream/${v.id}?token=${encodeURIComponent(v.stream_token)}` : '';
+  const models = videoModels.length ? videoModels : [];
+  return `<div class="active-call stack video-call">
+    <div class="panel center">
+      <div class="overline">Cloud Android video call</div>
+      <h1 style="margin:6px 0">${esc(v.app || 'telegram').toUpperCase()} session</h1>
+      <div class="row wrap" style="justify-content:center">
+        <span class="chip ${state === 'ready' ? 'green' : state === 'failed' ? 'red' : 'amber'}">${esc(state.toUpperCase())}</span>
+        ${v.paired_account ? `<span class="chip cyan">${esc(v.paired_account)}</span>` : ''}
+        ${v.face_label ? `<span class="chip violet">${esc(v.face_label)}</span>` : ''}
+      </div>
+      <div class="small muted" style="margin-top:6px">${state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? 'Scan the pairing QR inside the instance with Telegram' : state === 'ready' ? 'Linked. Open the app on the screen and start a video call.' : ''}</div>
+    </div>
+    <div class="panel video-stage">
+      ${streamUrl ? `<video id="video-stream" src="${esc(streamUrl)}" autoplay playsinline muted></video>` : `<div class="video-placeholder">${state === 'allocating' || state === 'booting' ? 'Provisioning…' : 'Stream unavailable'}</div>`}
+    </div>
+    <div class="panel">
+      <div class="formrow">
+        <label for="video-app">App</label>
+        <select id="video-app">${['telegram','whatsapp','signal','meet','zoom','discord','browser','other'].map(a => `<option value="${a}" ${v.app === a ? 'selected' : ''}>${a}</option>`).join('')}</select>
+        ${models.length ? `<label for="video-model">Face</label><select id="video-model">${models.map(m => `<option value="${esc(m.id)}" ${v.face_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>` : ''}
+        <button class="ghost" data-action="video-refresh">Refresh</button>
+      </div>
+      <div class="row" style="margin-top:8px;justify-content:center"><span class="mini-note">Session limit ${Math.round((v.max_seconds || 900) / 60)} min · slot wiped on end</span></div>
+      <button class="danger wide" data-action="video-end" ${busy ? 'disabled' : ''}>END VIDEO SESSION</button>
+    </div>
+  </div>`;
+}
+async function startVideoSession() {
+  if (busy) return;
+  if (!config?.videoEnabled) return toast('Video calls are not enabled on this server');
+  busy = true; render();
+  try {
+    haptic('medium');
+    videoModels = await api('/video/models').catch(() => []);
+    const session = await api('/video/sessions', { app: videoApp, faceModelId: videoModels[0]?.id || null });
+    videoSession = session;
+    startVideoPolling(session.id);
+    render();
+  } catch (error) { toast(error.message); }
+  finally { busy = false; render(); }
+}
+async function refreshVideoSession() {
+  if (!videoSession?.id) return;
+  try {
+    const fresh = await api(`/video/sessions/${videoSession.id}`);
+    videoSession = fresh;
+    if (['ended', 'failed'].includes(fresh.state)) { stopVideoPolling(); toast(`Video session ${fresh.state}`); }
+    render();
+  } catch (error) { toast(error.message); stopVideoPolling(); }
+}
+function startVideoPolling(id) {
+  stopVideoPolling();
+  videoPoll = setInterval(() => { if (tab === 'dialer' && videoSession?.id === id) refreshVideoSession().catch(() => {}); }, 3000);
+}
+function stopVideoPolling() { if (videoPoll) { clearInterval(videoPoll); videoPoll = null; } }
+async function endVideoSession() {
+  if (!videoSession?.id) return;
+  busy = true; render();
+  try {
+    const ended = await api(`/video/sessions/${videoSession.id}/end`, { reason: 'user ended' });
+    stopVideoPolling();
+    videoSession = null;
+    toast('Video session ended and slot wiped');
+    postCall = { id: ended.id, destination: `Cloud ${ended.app || 'video'} call`, caller_id: ended.paired_account || '—', started_at: ended.started_at, ended_at: ended.ended_at || new Date().toISOString(), seconds: ended.started_at ? Math.max(0, Math.floor((Date.now() - new Date(ended.started_at).getTime()) / 1000)) : 0, charge_milli: 0, state: 'ended', reason: ended.end_reason || 'Ended', cnam_preview: ended.face_label || null };
+    clearTimeout(postCallTimer);
+    postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
+  } catch (error) { toast(error.message); }
+  finally { busy = false; render(); }
+}
 async function startCall() {
   if (busy) return;
+  if (videoMode) { await startVideoSession(); return; }
   const caller = toE164(dialerCallerId), destination = toE164(dialerDestination);
   if (!validCaller()) return toast('Caller ID must contain 3 to 32 digits');
   if (!validDestination()) return toast('Enter a valid destination number (7 to 15 digits)');
@@ -1531,6 +1612,7 @@ async function refreshCalls() {
   if (!summary) summary = calls.find(c => c.ended_at && c.started_at) || null;
 }
 async function refreshContacts() { contacts = await api('/contacts'); }
+async function refreshVideoModels() { if (!config?.videoEnabled) return; videoModels = await api('/video/models').catch(() => []); }
 async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
 async function refreshPackages() { packages = await api('/packages'); }
@@ -1560,6 +1642,7 @@ async function loadAdmin() {
 
 async function go(nextTab) {
   if (nextTab !== 'dialer') { clearTimeout(postCallTimer); postCall = null; postCallTimer = null; }
+  if (nextTab === 'dialer') await refreshVideoModels();
   if (current && !current.ended_at) {
     tab = nextTab; render(); return;
   }
@@ -1708,6 +1791,10 @@ document.addEventListener('click', async e => {
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
+      case 'dial-mode': videoMode = v === 'video'; if (videoMode) await refreshVideoModels(); render(); break;
+      case 'video-end': await endVideoSession(); break;
+      case 'video-refresh': await refreshVideoSession(); break;
+      case 'video-app': videoApp = v; break;
       case 'page': {
         const [kind, page] = String(v || '').split(':');
         if (kind) pageState[kind] = Math.max(1, Number(page) || 1);
@@ -1838,7 +1925,13 @@ document.addEventListener('input', e => {
     const el = $('filter'); if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
   }
 });
-document.addEventListener('change', e => { if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); } });
+document.addEventListener('change', async e => {
+  if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); }
+  if (e.target.id === 'video-app') { videoApp = e.target.value; }
+  if (e.target.id === 'video-model' && videoSession?.id) {
+    try { await api(`/video/sessions/${videoSession.id}`, { faceModelId: e.target.value }); await refreshVideoSession(); } catch (error) { toast(error.message); }
+  }
+});
 if ($('modal')) $('modal').addEventListener('cancel', () => { modalAction = null; });
 for (const event of ['pointerdown', 'touchstart', 'keydown']) {
   document.addEventListener(event, () => { unlockRemoteAudio(); retryRemoteAudio(); }, { capture: true, passive: true });

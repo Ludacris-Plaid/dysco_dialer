@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setupTestApp, httpClient } from './helpers.mjs';
+import { uuid } from '../src/core.mjs';
+
+test('cloud video sessions: tenant isolation, capacity, face models, lifecycle, tier limits', async () => {
+  const ctx = await setupTestApp({ configOverrides: { VIDEO_ENABLED: 'true', VIDEO_AGENT_TOKEN: 'agent-secret-123' } });
+  try {
+    const owner = await httpClient(ctx.base);
+    const ownerAuth = await owner.request('/auth', { body: {} });
+    owner.setToken(ownerAuth.data.token);
+    const config = await owner.request('/config');
+    assert.equal(config.data.videoEnabled, true);
+
+    const models = await owner.request('/admin/video/models', { body: { label: 'Default Female', sourceKind: 'image', ref: 'local://default-female' } });
+    assert.equal(models.status, 201);
+    const publicModels = await owner.request('/video/models');
+    assert.equal(publicModels.status, 200);
+    assert.equal(publicModels.data.length, 1);
+
+    const alice = await ctx.repo.bootstrapUser({ id: '111111111', name: 'Alice Tester' });
+    const bob = await ctx.repo.bootstrapUser({ id: '222222222', name: 'Bob VIP' });
+    await ctx.pool.query('update tenants set tier=$1 where id=$2', ['tester', alice.tenant_id]);
+    await ctx.pool.query('update tenants set tier=$1 where id=$2', ['vip', bob.tenant_id]);
+    alice.tenant_tier = 'tester'; bob.tenant_tier = 'vip';
+    // two testers allowed, capacity default 4
+    const s1 = await ctx.repo.allocateVideoSession(alice, { app: 'telegram', faceModelId: models.data.id });
+    assert.equal(s1.state, 'allocating');
+    assert.equal(s1.max_seconds, 900);
+    await assert.rejects(() => ctx.repo.allocateVideoSession(alice, { app: 'telegram' }), /active video session/);
+    const s2 = await ctx.repo.allocateVideoSession(bob, { app: 'whatsapp', faceModelId: models.data.id });
+    assert.equal(s2.max_seconds, 10800);
+
+    // isolation: bob cannot fetch alice's session
+    await assert.rejects(() => ctx.repo.getVideoSession(bob, s1.id), /not found/);
+
+    // agent claim + heartbeat + ready
+    const claim = await fetch(`${ctx.base}/api/video/agent/claim`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer agent-secret-123' },
+      body: JSON.stringify({ slot: 'slot-1', host: 'gpu-test' })
+    }).then(r => r.json());
+    assert.ok(claim.session);
+    const hb = await fetch(`${ctx.base}/api/video/agent/heartbeat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer agent-secret-123' },
+      body: JSON.stringify({ sessionId: claim.session.id, state: 'ready', pairedAccount: '@alice_tg' })
+    }).then(r => r.json());
+    assert.equal(hb.session.state, 'ready');
+    assert.equal(hb.session.paired_account, '@alice_tg');
+    const badAgent = await fetch(`${ctx.base}/api/video/agent/claim`, { method: 'POST', headers: { Authorization: 'Bearer wrong' }, body: '{}' });
+    assert.equal(badAgent.status, 403);
+
+    // end wipes and unlocks
+    assert.equal(claim.session.id, s1.id);
+    const ended = await ctx.repo.endVideoSession(alice, s1.id, 'user ended');
+    assert.equal(ended.state, 'ended');
+    assert.ok(ended.ended_at);
+    // admin sees sessions
+    const adminList = await owner.request('/admin/video/sessions');
+    assert.equal(adminList.status, 200);
+    assert.ok(adminList.data.length >= 2);
+    // non-admin blocked from admin video routes
+    const aliceClient = await httpClient(ctx.base);
+    // alice isn't owner; create a real session token via repo sessionToken
+    const { sessionToken } = await import('../src/core.mjs');
+    aliceClient.setToken(sessionToken({ id: alice.id, sv: alice.session_version }, ctx.config.sessionSecret));
+    assert.equal((await aliceClient.request('/admin/video/sessions')).status, 403);
+  } finally { await ctx.close(); }
+});
