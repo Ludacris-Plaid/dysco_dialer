@@ -112,26 +112,30 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const wait = Math.max(0, 350 - (Date.now() - cnamLastCall));
       if (wait) await sleep(wait);
       cnamLastCall = Date.now();
-      let name = null, ok = false;
-      if (config.parseApiKey) {
+      let name = null, ok = false, error = null;
+      if (config.vriApiKey) {
         const controller = new AbortController();
         const abort = setTimeout(() => controller.abort(), 8000);
         try {
-          const response = await fetch(`https://api.parseapi.com/caller/${encodeURIComponent('+1' + q10)}`, {
+          const response = await fetch('https://verirouteintel.com/api/v1/cnam', {
+            method: 'POST',
             signal: controller.signal,
-            headers: { Accept: 'application/json', 'X-API-Key': config.parseApiKey, 'X-API-Version': '2.5.0' }
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${config.vriApiKey}` },
+            body: JSON.stringify({ phone_number: `1${q10}` })
           });
-          const data = await response.json().catch(() => null);
-          if (response.ok && data && typeof data === 'object') {
+          const payload = await response.json().catch(() => null);
+          if (response.ok || response.status === 404) {
             ok = true;
-            const caller = typeof data.caller === 'string' ? data.caller.trim() : '';
-            if (data.valid !== false && caller && caller.length <= 40 && !/[<>]/.test(caller)) name = caller.toUpperCase().slice(0, 32);
+            const caller = typeof payload?.data?.cnam === 'string' ? payload.data.cnam.trim() : '';
+            if (caller && caller.length <= 40 && !/[<>]/.test(caller)) name = caller.toUpperCase().slice(0, 32);
+          } else {
+            error = payload?.sandbox ? 'sandbox' : 'upstream';
           }
         } catch {}
         clearTimeout(abort);
       }
       const ttl = name ? 7 * 24 * 3600e3 : ok ? 24 * 3600e3 : 5 * 60e3;
-      const entry = { name, ok, expires: Date.now() + ttl };
+      const entry = { name, ok, error, expires: Date.now() + ttl };
       cnamCache.set(q10, entry);
       if (cnamCache.size > 1000) cnamCache.delete(cnamCache.keys().next().value);
       return entry;
@@ -329,7 +333,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       else if (/^\d{10}$/.test(raw) && !raw.startsWith('1')) q10 = raw;
       if (!q10) return sendJson(res, 200, { supported: false, name: null });
       const entry = await lookupCnam(q10);
-      return sendJson(res, 200, { supported: true, number: `+1${q10}`, name: entry.name, ok: entry.ok });
+      return sendJson(res, 200, { supported: true, number: `+1${q10}`, name: entry.name, ok: entry.ok, error: entry.error || null });
     }
     if (path === '/api/rates' && method === 'GET') {
       return sendJson(res, 200, (await repo.pool.query('select prefix,label,milli_per_min from rates where enabled order by label')).rows);

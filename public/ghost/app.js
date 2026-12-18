@@ -39,7 +39,7 @@ let filter = '', range = 'all';
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
 let avatarObjectUrl = null, avatarFor = null;
-const CNAM_STORE_KEY = 'dysco-cnam-v2';
+const CNAM_STORE_KEY = 'dysco-cnam-v3';
 const CNAM_TTL_NAME = 7 * 24 * 3600e3, CNAM_TTL_UNLISTED = 24 * 3600e3;
 let cnamCache = {};
 try {
@@ -487,18 +487,18 @@ function requestCnam(key) {
   if (!cnamPending.has(key)) {
     const task = api(`/cnam?number=${encodeURIComponent(key)}`)
       .then(result => {
-        if (result?.ok === false) return { ok: false, name: null };
+        if (result?.ok === false) return { ok: false, name: null, error: result.error || null };
         const name = result?.name ? String(result.name).trim() : null;
         putCnam(key, name);
         return { ok: true, name };
       })
-      .catch(() => ({ ok: false, name: null }))
+      .catch(() => ({ ok: false, name: null, error: null }))
       .finally(() => { if (cnamPending.get(key) === task) cnamPending.delete(key); });
     cnamPending.set(key, task);
   }
   cnamPending.get(key).then(result => {
     if (cnamKey() !== key) return;
-    if (!result.ok) { markCnamScanning(false); setCnamChip('error', 'cnam offline'); return; }
+    if (!result.ok) { markCnamScanning(false); setCnamChip('error', result.error === 'sandbox' ? 'sandbox key' : 'cnam offline'); return; }
     renderCnam(key, result.name);
   });
 }
