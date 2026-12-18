@@ -118,3 +118,7 @@ body.dialer-page .dial .primary{margin:2px 0 0;height:48px;flex:0 0 auto}
   body.dialer-page .dial{padding:12px 13px;gap:7px}
   body.dialer-page .keypad{gap:6px}
 }
+.dial .dialer-balance{font-size:17px;gap:5px;padding:0;min-height:0}
+.dial .dialer-balance img{width:24px;height:24px}
+.dial .dialer-balance small{font-size:10px;font-family:var(--mono)}
+@media(max-width:500px){.dial .dialer-balance{font-size:16px}.dial .dialer-balance img{width:22px;height:22px}}

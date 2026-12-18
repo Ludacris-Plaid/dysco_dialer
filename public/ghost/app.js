@@ -356,7 +356,6 @@ function updateHeader() {
     statusEl.setAttribute('aria-label', `${st.label.toLowerCase()} system status`);
   }
   const bal = $('balance'); if (bal) bal.textContent = availableDtkText();
-  const dbal = $('dialer-balance'); if (dbal) dbal.textContent = `${availableDtkText()} DTK`;
   const name = $('profile-name');
   if (name) name.innerHTML = `${esc(me.user.name)}<small>${me.admin ? 'Platform owner' : esc(me.tenant.role || 'caller')} · ${esc(me.tenant.name)}</small>`;
   const avatar = $('avatar');
@@ -431,7 +430,7 @@ function keys(action = 'key') {
 function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
-      <div class="between"><span class="overline">Secure line</span><span id="dialer-balance" class="mono violet" style="font-size:13px">${availableDtkText()} DTK</span></div>
+      <div class="between"><span class="overline">Secure line</span><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
       <div class="field-stack">
         <label for="caller-id">Show this caller ID</label>
         <input id="caller-id" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="+17805550100" aria-label="Caller ID to display">
