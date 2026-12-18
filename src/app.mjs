@@ -142,7 +142,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
     res.setHeader('Content-Security-Policy',
       `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; ` +
-      `img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ${config.sipWssUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
+      `img-src 'self' data: blob: https://t.me https://*.telegram.org https://telegram.org; media-src 'self' blob:; connect-src 'self' ${config.sipWssUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
 
     const requestOrigin = req.headers.origin;
     const originAllowed = !requestOrigin || config.allowedOrigins.includes(requestOrigin);

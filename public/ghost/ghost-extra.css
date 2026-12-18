@@ -38,3 +38,45 @@
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .ghost{background:#151723}
 .slim{min-height:36px}
+
+/* Layout: menu moved to footer, dialer fits without scrolling */
+body.ghost-ui{display:flex;flex-direction:column;min-height:100dvh}
+body.ghost-ui .top{flex:0 0 auto}
+body.ghost-ui .shell{flex:1 1 auto;min-height:0;grid-template-columns:minmax(0,1fr) 272px}
+body.ghost-ui footer{flex:0 0 auto;flex-direction:column;gap:6px;padding:7px 10px 8px;min-height:0;justify-content:center}
+body.ghost-ui footer nav{display:flex;flex-direction:row;justify-content:center;align-items:center;flex-wrap:wrap;border:0;background:none;padding:0;gap:6px;width:100%;position:static}
+body.ghost-ui footer nav button{width:auto;height:auto;min-height:40px;padding:6px 12px;flex-direction:row;gap:6px;font-size:11px;border-radius:8px;border-color:transparent;background:none}
+body.ghost-ui footer nav button img{width:16px;height:16px}
+body.ghost-ui footer nav button[aria-current=page]{box-shadow:inset 0 0 0 1px var(--violet),0 0 14px #9455ff22}
+body.ghost-ui .footer-tools{display:flex;gap:10px;align-items:center;justify-content:center;font:10px var(--mono)}
+body.ghost-ui .portrait img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.ghost-ui .field-stack input{width:100%;text-align:left;font:17px var(--mono);padding:11px 12px;background:#0c0e16;border:1px solid var(--line);border-radius:8px;letter-spacing:.5px}
+.ghost-ui .field-stack{gap:5px;margin:0}
+body.dialer-page{height:100dvh;overflow:hidden}
+body.dialer-page .shell{overflow:hidden}
+body.dialer-page main{padding:10px 12px;display:flex;flex-direction:column;overflow:hidden}
+body.dialer-page .dial-wrap{max-width:390px;margin:0 auto;width:100%;display:flex;flex-direction:column;justify-content:center;flex:1;min-height:0}
+body.dialer-page .dial{padding:14px 16px;display:flex;flex-direction:column;gap:8px;box-shadow:0 20px 80px #0006,inset 0 1px #ffffff0e;border-color:#4a405a}
+body.dialer-page .keypad{gap:6px}
+body.dialer-page .key{height:clamp(40px,6.2dvh,56px);font-size:20px}
+body.dialer-page .key small{display:block;min-height:9px;font:8px var(--mono);margin-top:1px}
+body.dialer-page .dial .primary{margin:4px 0 0;height:46px}
+@media(max-width:800px){body.ghost-ui .shell{grid-template-columns:1fr}}
+@media(max-width:500px){
+  body.ghost-ui footer{padding:5px 6px 7px}
+  body.ghost-ui footer nav{gap:2px}
+  body.ghost-ui footer nav button{padding:5px 7px;min-height:38px;font-size:10px;gap:4px}
+  body.ghost-ui footer nav button img{width:14px;height:14px}
+  body.ghost-ui .footer-tools{display:none}
+  body.dialer-page main{padding:8px 11px}
+  body.dialer-page .dial{padding:12px 13px}
+  body.dialer-page .field-stack input{font-size:16px;padding:9px 11px}
+  body.dialer-page .key{height:clamp(38px,6.1dvh,50px)}
+}
+@media(prefers-reduced-motion:reduce){body.ghost-ui footer nav button{transition:none}}
+@media(max-width:520px){
+  body.ghost-ui .profile-name{display:none}
+  body.ghost-ui footer nav{gap:2px}
+  body.ghost-ui footer nav button{padding:4px 5px;font-size:9px;gap:3px}
+  body.ghost-ui footer nav button img{width:13px;height:13px}
+}

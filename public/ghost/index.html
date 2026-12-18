@@ -20,20 +20,19 @@
         <img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">—</span><small>DTK</small>
         <span id="active-call-dot" class="call-dot" hidden title="Call active"></span>
       </button>
-      <button class="profile" data-action="profile" aria-label="Profile">
+      <button class="profile" data-tab="profile" aria-label="Profile">
         <span class="portrait" id="avatar">DY</span>
         <span class="profile-name" id="profile-name">Dysco<small>loading</small></span>
       </button>
     </div>
   </header>
   <div class="shell">
-    <nav id="nav" aria-label="Main navigation"></nav>
     <main id="main" aria-live="polite"></main>
     <aside id="side" aria-label="Activity"></aside>
   </div>
   <footer>
-    <span>GHOST PROTOCOL <span class="muted">/ DYSC0 DIALER</span></span>
-    <div>
+    <nav id="nav" aria-label="Main navigation"></nav>
+    <div class="footer-tools">
       <button data-action="surge" class="plain">Circuit pulse</button>
       <button id="motion" data-action="motion" class="plain">Pause motion</button>
       <a class="plain classic-link" href="/classic">Classic UI</a>

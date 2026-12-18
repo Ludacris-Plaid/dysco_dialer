@@ -17,7 +17,7 @@ const short = n => { const s = String(n || ''); return s.length > 13 ? `${s.slic
 let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
 let calls = [], current = null, summary = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
-let recentCallerIds = [], dialerDestination = '+', dialerCallerId = localStorage.getItem('dysco-last-caller-id') || '';
+let recentCallerIds = [], dialerDestination = '', dialerCallerId = localStorage.getItem('dysco-last-caller-id') || '';
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
@@ -359,16 +359,19 @@ function updateHeader() {
   const name = $('profile-name');
   if (name) name.innerHTML = `${esc(me.user.name)}<small>${me.admin ? 'Platform owner' : esc(me.tenant.role || 'caller')} · ${esc(me.tenant.name)}</small>`;
   const avatar = $('avatar');
-  if (avatar) avatar.textContent = String(me.user.name || 'DY').trim().split(/\s+/).slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'DY';
+  if (avatar) {
+    const photo = me.user.photo_url || tg?.initDataUnsafe?.user?.photo_url;
+    if (photo) avatar.innerHTML = `<img src="${esc(photo)}" alt="">`;
+    else avatar.textContent = String(me.user.name || 'DY').trim().split(/\s+/).slice(0, 2).map(p => p[0].toUpperCase()).join('') || 'DY';
+  }
   const dot = $('active-call-dot'); if (dot) dot.hidden = !(current && !current.ended_at);
   const motion = $('motion'); if (motion && ambient) motion.textContent = ambient.enabled ? 'Pause motion' : 'Resume motion';
 }
 function updateNav() {
   const nav = $('nav'); if (!nav) return;
-  const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet']];
+  const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet'], ['profile', 'settings', 'Profile']];
   if (me?.admin) entries.push(['admin', 'settings', 'Admin']);
-  nav.innerHTML = entries.map(([id, glyph, label]) => `<button data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${icon(glyph)}${label}</button>`).join('')
-    + `<button class="nav-end" data-action="profile">${icon('settings')}Profile</button>`;
+  nav.innerHTML = entries.map(([id, glyph, label]) => `<button data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${icon(glyph)}${label}</button>`).join('');
 }
 function updateSide() {
   const side = $('side'); if (!side) return;
@@ -401,10 +404,12 @@ function updateMotionButton() {
 }
 function render() {
   updateHeader(); updateNav();
+  document.body.classList.toggle('dialer-page', tab === 'dialer');
   const main = $('main'); if (!main) return;
   if (tab === 'dialer') main.innerHTML = current ? callScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
   else if (tab === 'wallet') main.innerHTML = walletView();
+  else if (tab === 'profile') main.innerHTML = profileView();
   else if (tab === 'admin') main.innerHTML = adminView();
   else main.innerHTML = '';
   updateSide();
@@ -423,47 +428,21 @@ function keys(action = 'key') {
   return `<div class="keypad">${layout.map(([k, s]) => `<button class="key" data-action="${k === '⌫' ? 'backspace' : action}" data-value="${esc(k)}">${esc(k)}<small>${esc(s) || '&nbsp;'}</small></button>`).join('')}</div>`;
 }
 function dialer() {
-  const recent = recentCallerIds.length ? `<div class="chips">${recentCallerIds.slice(0, 5).map(id => `<button data-action="caller-chip" data-value="${esc(id)}">${esc(id)}</button>`).join('')}</div>` : '';
-  return head('Dialer', 'Voice communications · caller ID control')
-    + `<div class="dial-wrap">
-        <div class="panel dial">
-          <div class="between"><span class="overline">Secure line</span><span class="${health?.ok ? 'green' : 'amber'} mono" style="font-size:11px">${health?.ok ? '● READY' : '— CHECKING'}</span></div>
-          <div class="field-stack">
-            <label for="caller-id">Show this caller ID</label>
-            <input id="caller-id" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="+17805550100" aria-label="Caller ID to display">
-            ${recent}
-          </div>
-          <div class="field-stack">
-            <label for="number">Destination number</label>
-            <div class="numberrow" style="margin:6px 0 2px">
-              <input id="number" inputmode="tel" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="+15873358767" value="${esc(dialerDestination)}">
-            </div>
-            <span class="hint">International format with + and country code</span>
-          </div>
-          <div id="quote" class="quote">Enter a caller ID and destination to check rate and line availability.</div>
-          ${keys()}
-          <button class="primary wide" data-action="call" id="start" ${quote ? '' : 'disabled'}>${icon('call')} &nbsp; INITIATE CALL</button>
-          <div class="center muted" style="font-size:11px;margin-top:6px">1 DTK per started minute · minimum 1 billed minute</div>
-        </div>
-        ${summary ? lastSessionCard(summary) : ''}
-        <div class="panel contact-box">
-          <div class="between"><h2>Contacts</h2><span class="muted" style="font-size:11px">${contacts.length} saved</span></div>
-          ${contacts.length ? contacts.map(c => `<div class="listrow between contact-row"><div><b>${esc(c.name)}</b><small class="mono">${esc(c.number)}</small></div>${btn('Call', 'dial-contact', '', `data-value="${esc(c.number)}"`)}</div>`).join('') : empty('No contacts yet.')}
-          <form id="contact-form" class="formrow" style="margin-top:10px">
-            <input name="name" maxlength="100" placeholder="Contact name" aria-label="Contact name" required>
-            <input name="number" type="tel" inputmode="tel" placeholder="+ international number" aria-label="Contact number" required>
-            <button class="ghost">Save</button>
-          </form>
-        </div>
-      </div>`;
-}
-function lastSessionCard(call) {
-  const status = call.started_at ? 'answered' : 'unanswered';
-  return `<div class="panel receipt">
-    <div class="between"><div><div class="overline">Last session</div><strong>${esc(call.destination)}</strong><div class="small muted">Showing as ${esc(call.caller_id)}</div></div>${chipFor(status)}</div>
-    <div class="between" style="margin-top:10px"><span class="mono">${clock(call.seconds || 0)}</span><span class="amount">${fmtDtk(call.charge_milli || 0)} DTK</span></div>
-    <div class="between muted" style="margin-top:6px"><span>${esc(call.reason || '')}</span><span>${dateText(call.created_at)}</span></div>
-    <div class="actions" style="margin-top:10px"><button class="ghost small-btn" data-action="redial" data-id="${esc(call.id)}">Redial</button><button class="ghost small-btn" data-action="dismiss-summary">Dismiss</button></div>
+  return `<div class="dial-wrap">
+    <div class="panel dial">
+      <div class="between"><span class="overline">Secure line</span><span class="${health?.ok ? 'green' : 'amber'} mono" style="font-size:11px">${health?.ok ? '● READY' : '— CHECKING'}</span></div>
+      <div class="field-stack">
+        <label for="caller-id">Show this caller ID</label>
+        <input id="caller-id" type="tel" inputmode="tel" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="+17805550100" aria-label="Caller ID to display">
+      </div>
+      <div class="field-stack">
+        <label for="number">Destination number</label>
+        <input id="number" type="tel" inputmode="tel" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="+15873358767" value="${esc(dialerDestination)}">
+      </div>
+      ${keys()}
+      <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; INITIATE CALL</button>
+      <div class="center muted" style="font-size:11px;margin-top:2px">1 DTK per started minute · minimum 1 billed minute</div>
+    </div>
   </div>`;
 }
 function callScreen() {
@@ -581,33 +560,17 @@ async function updateSignalMetrics() {
 }
 
 /* ---------------- dialer events ---------------- */
-function updateQuote() {
-  quote = null; const seq = ++quoteSeq; clearTimeout(quoteTimer);
-  const q = $('quote'), b = $('start'); if (!q || !b) return;
-  b.disabled = true;
+function validCaller() {
+  const digits = (dialerCallerId || '').replace(/\D/g, '');
+  return digits.length >= 3 && digits.length <= 32;
+}
+function validDestination() {
   const dest = (dialerDestination || '').replace(/[\s().-]/g, '');
-  const callerDigits = (dialerCallerId || '').replace(/\D/g, '');
-  if (!/^\+[1-9]\d{6,14}$/.test(dest) || callerDigits.length < 3 || callerDigits.length > 32) {
-    q.className = 'quote'; q.textContent = 'Enter 3 to 32 caller-ID digits and a destination in international format.';
-    updateSide(); return;
-  }
-  q.className = 'quote'; q.textContent = 'Checking destination and line capacity…';
-  quoteTimer = setTimeout(async () => {
-    try {
-      const result = await api('/quote', { destination: dest, callerId: dialerCallerId });
-      if (seq !== quoteSeq || !$('quote')) return;
-      quote = result;
-      const free = result.free_lines ?? result.available_lines ?? 0;
-      q.className = `quote ${free > 0 ? 'ready' : 'warn'}`;
-      q.textContent = `${quote.label} · ${fmtDtk(quote.rate_milli_per_min)} DTK/min · Up to ${clock(quote.max_seconds)} · ${free} of ${quote.available_lines} line${quote.available_lines === 1 ? '' : 's'} free`;
-      b.disabled = quote.max_seconds < 1 || free < 1 || busy;
-      updateSide(); updateHeader();
-    } catch (error) {
-      if (seq !== quoteSeq || !$('quote')) return;
-      q.className = 'quote warn'; q.textContent = error.message;
-      updateSide(); updateHeader();
-    }
-  }, 280);
+  return /^\+[1-9]\d{6,14}$/.test(dest);
+}
+function syncStartButton() {
+  const b = $('start');
+  if (b) b.disabled = busy || !validCaller() || !validDestination();
 }
 function requestKey(caller, destination) {
   const cached = sessionStorage.getItem('dysco-call-request');
@@ -619,10 +582,10 @@ function requestKey(caller, destination) {
   return value;
 }
 async function startCall() {
-  if (!quote || quote.max_seconds < 1 || busy) return;
-  const free = quote.free_lines ?? quote.available_lines ?? 0;
-  if (free < 1) return toast('All lines are busy — wait for a call to end');
+  if (busy) return;
   const caller = (dialerCallerId || '').trim(), destination = (dialerDestination || '').replace(/[\s().-]/g, '');
+  if (!validCaller()) return toast('Caller ID must contain 3 to 32 digits');
+  if (!validDestination()) return toast('Enter an international destination with + and country code');
   busy = true; const button = $('start'); if (button) button.disabled = true;
   try {
     haptic('medium');
@@ -987,12 +950,45 @@ async function go(nextTab) {
   }
   tab = nextTab; haptic();
   try {
-    if (tab === 'dialer') { await refreshMe(); await refreshCalls(); await refreshContacts(); updateQuote(); }
+    if (tab === 'dialer') { await refreshMe(); await refreshCalls(); }
     else if (tab === 'stats') { await refreshCalls(); render(); }
     else if (tab === 'wallet') { await refreshMe(); await loadWalletData(); render(); if (activeOrder?.address) { renderQr(activeOrder.address); startOrderPolling(activeOrder.id); } }
+    else if (tab === 'profile') { await refreshMe(); await refreshContacts(); render(); }
     else if (tab === 'admin') { await loadAdmin(); render(); }
   } catch (error) { toast(error.message); render(); }
   if (tab === 'dialer') render();
+}
+
+/* ---------------- profile ---------------- */
+function profileView() {
+  if (!me) return head('Profile', 'Account and saved contacts') + empty('Loading profile…');
+  return head('Profile', 'Account and saved contacts')
+    + `<div class="grid">
+        <div class="panel">
+          <h2>${esc(me.user.name)}</h2>
+          <div class="listrow between"><span class="muted">Role</span><b>${me.admin ? 'Platform owner' : esc(me.tenant.role || 'caller')}</b></div>
+          <div class="listrow between"><span class="muted">Workspace</span><b>${esc(me.tenant.name)}</b></div>
+          <div class="listrow between"><span class="muted">Telegram ID</span><span class="mono">${esc(me.user.telegram_id)}</span></div>
+          <div class="listrow between"><span class="muted">Balance</span><b>${availableDtkText()} DTK</b></div>
+          <button class="ghost wide" data-action="logout" style="margin-top:10px">Sign out of this session</button>
+        </div>
+        <div class="panel">
+          <h2>Service</h2>
+          <div class="listrow between"><span class="muted">Carrier</span><b>${esc(config?.carrier === 'freeswitch' ? 'FreeSWITCH → SIPUP' : 'Local adapter')}</b></div>
+          <div class="listrow between"><span class="muted">Payments</span><b>${esc(config?.payments === 'nowpayments' ? 'NOWPayments' : 'Local adapter')}</b></div>
+          <div class="listrow between"><span class="muted">Coins</span><b>BTC · LTC · USDT</b></div>
+          <p class="mini-note">Caller ID is free-form on every call. Saved contacts are for quick dialing.</p>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:14px">
+        <div class="between"><h2>Contacts</h2><span class="muted" style="font-size:11px">${contacts.length} saved</span></div>
+        ${contacts.length ? contacts.map(c => `<div class="listrow between contact-row"><div><b>${esc(c.name)}</b><small class="mono">${esc(c.number)}</small></div>${btn('Call', 'dial-contact', '', `data-value="${esc(c.number)}"`)}</div>`).join('') : empty('No contacts yet.')}
+        <form id="contact-form" class="formrow" style="margin-top:10px">
+          <input name="name" maxlength="100" placeholder="Contact name" aria-label="Contact name" required>
+          <input name="number" type="tel" inputmode="tel" placeholder="+ international number" aria-label="Contact number" required>
+          <button class="ghost">Save</button>
+        </form>
+      </div>`;
 }
 
 /* ---------------- modal ---------------- */
@@ -1020,8 +1016,9 @@ function bindRendered() {
   if (tab === 'wallet' && activeOrder && !activeOrder.credited_at && activeOrder.address) renderQr(activeOrder.address);
   if (tab === 'dialer' && !current) {
     const callerInput = $('caller-id'), destInput = $('number');
-    if (callerInput) callerInput.oninput = e => { dialerCallerId = e.target.value; localStorage.setItem('dysco-last-caller-id', dialerCallerId); updateQuote(); };
-    if (destInput) destInput.oninput = e => { dialerDestination = e.target.value; updateQuote(); };
+    if (callerInput) callerInput.oninput = e => { dialerCallerId = e.target.value; localStorage.setItem('dysco-last-caller-id', dialerCallerId); syncStartButton(); };
+    if (destInput) destInput.oninput = e => { dialerDestination = e.target.value; syncStartButton(); };
+    syncStartButton();
   }
   if (tab === 'dialer' && current && fxOpen) {
     const sem = $('fx-sem'), gain = $('fx-gain');
@@ -1039,9 +1036,13 @@ document.addEventListener('click', async e => {
     if (b.dataset.tab) { await go(b.dataset.tab); return; }
     if (b.dataset.admin) { if (!me?.admin) throw Error('Admin role required'); adminTab = b.dataset.admin; render(); return; }
     switch (a) {
-      case 'key': if (dialerDestination.length < 25) { dialerDestination += v; const input = $('number'); if (input) input.value = dialerDestination; haptic(); updateQuote(); } break;
-      case 'backspace': dialerDestination = dialerDestination.slice(0, -1); { const input = $('number'); if (input) input.value = dialerDestination; } updateQuote(); break;
-      case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); } updateQuote(); break;
+      case 'key': if (dialerDestination.length < 25) {
+        if (v === '+') { if (!dialerDestination.startsWith('+')) dialerDestination = '+' + dialerDestination; }
+        else { if (!dialerDestination) dialerDestination = '+'; dialerDestination += v; }
+        const input = $('number'); if (input) input.value = dialerDestination; haptic(); syncStartButton();
+      } break;
+      case 'backspace': dialerDestination = dialerDestination.length > 1 ? dialerDestination.slice(0, -1) : ''; { const input = $('number'); if (input) input.value = dialerDestination; } syncStartButton(); break;
+      case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); } syncStartButton(); break;
       case 'call': await startCall(); break;
       case 'end': await endCall(); break;
       case 'mute': toggleMute(); break;
@@ -1050,14 +1051,13 @@ document.addEventListener('click', async e => {
       case 'fx': fxOpen = !fxOpen; render(); if (fxOpen) applyFxSettings().catch(error => toast(error.message)); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': toast('Audio output follows this device'); break;
-      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = c.destination; dialerCallerId = c.caller_id; localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); updateQuote(); } break; }
-      case 'dial-contact': dialerDestination = v; await go('dialer'); updateQuote(); break;
-      case 'dismiss-summary': summary = null; render(); break;
+      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = c.destination; dialerCallerId = c.caller_id; localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
+      case 'dial-contact': dialerDestination = v; await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'export': exportCalls(); break;
       case 'surge': ambient?.burst(18); break;
       case 'motion': if (ambient) { ambient.setEnabled(!ambient.enabled); if (scope) scope.enabled = ambient.enabled; updateMotionButton(); } break;
-      case 'profile': openProfile(); break;
+      case 'profile': await go('profile'); break;
       case 'status': openStatus(); break;
       case 'close-modal': $('modal').close(); modalAction = null; break;
       case 'confirm': { const fn = modalAction; modalAction = null; $('modal').close(); if (fn) await fn(); render(); break; }
@@ -1126,13 +1126,11 @@ async function boot() {
     ambient = new AmbientEngine($('ambient'));
     ambient.setEnabled(ambient.enabled);
     current = calls.find(c => !c.ended_at) || null;
-    summary = summary || calls.find(c => c.ended_at && c.started_at) || null;
     if (current && config.carrier === 'freeswitch') {
       try { await ensureRegistered(); } catch (error) { toast(`SIP registration: ${error.message}`); }
     }
     render();
     if (current) startCallPolling();
-    if (dialerDestination && dialerDestination !== '+') updateQuote();
     healthTimer = setInterval(async () => { await refreshHealth(); updateHeader(); updateSide(); }, 60000);
   } catch (error) {
     const main = $('main');
