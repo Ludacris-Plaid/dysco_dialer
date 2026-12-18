@@ -162,3 +162,7 @@ body.dialer-page .dial .primary{height:54px;font-size:15px;letter-spacing:1.4px}
   .dialer-page .field-stack .dial-input{height:60px;min-height:60px;font-size:24px;letter-spacing:1.8px;padding:10px 14px}
   body.dialer-page .dial .primary{height:50px;font-size:14px}
 }
+
+/* Larger top-left wordmark */
+.top .brand{width:212px}
+@media(max-width:500px){.top .brand{width:146px}}
