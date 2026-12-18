@@ -29,6 +29,7 @@
       <param name="watchdog-seconds" value="20"/>
       <param name="enable-100rel" value="true"/>
       <param name="aggressive-nat-detection" value="false"/>
+      <param name="apply-candidate-acl" value="public_v4"/>
     </settings>
   </profile>
 </include>

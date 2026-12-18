@@ -164,8 +164,8 @@ body.dialer-page .dial .primary{height:54px;font-size:15px;letter-spacing:1.4px}
 }
 
 /* Larger top-left wordmark */
-.top .brand{width:212px}
-@media(max-width:500px){.top .brand{width:146px}}
+.top .brand{width:230px}
+@media(max-width:500px){.top .brand{width:160px}}
 
 /* CNAM glitch morph stage over destination field */
 .dialer-page .input-wrap{position:relative;display:block}

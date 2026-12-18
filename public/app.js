@@ -20,7 +20,8 @@ let fxSettings = { semitones: 0, gain: 1 };
 
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
-  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null, ringback: null
+  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null, ringback: null,
+  remoteAudioBlocked: false
 };
 
 function startRingback() {
@@ -53,6 +54,52 @@ function stopRingback() {
   media.ringback = null;
   clearInterval(rb.timer);
   try { rb.gain.gain.value = 0; rb.o1.stop(); rb.o2.stop(); rb.ctx.close(); } catch {}
+}
+
+function attachRemoteAudio(session) {
+  const audio = $('#remote-audio');
+  const pc = session?.sessionDescriptionHandler?.peerConnection;
+  if (!audio || !pc) return false;
+  const tracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio' && t.readyState !== 'ended');
+  if (!tracks.length) return false;
+  const stream = new MediaStream(tracks);
+  if (audio.srcObject !== stream) audio.srcObject = stream;
+  audio.autoplay = true;
+  audio.playsInline = true;
+  audio.muted = false;
+  media.remoteAudioBlocked = false;
+  const played = audio.play();
+  if (played?.catch) played.catch(() => {
+    if (media.session !== session) return;
+    media.remoteAudioBlocked = true;
+    toast('Tap screen to enable call audio');
+  });
+  return true;
+}
+function unlockRemoteAudio() {
+  const audio = $('#remote-audio');
+  if (!audio || media.session || audio.dataset.unlocked) return;
+  try {
+    audio.muted = true;
+    audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=';
+    audio.play().then(() => {
+      if (media.session && audio.srcObject) return;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      audio.muted = false;
+      audio.dataset.unlocked = '1';
+    }).catch(() => { audio.muted = false; audio.removeAttribute('src'); });
+  } catch { audio.muted = false; }
+}
+function retryRemoteAudio() {
+  const audio = $('#remote-audio');
+  if (!audio || !media.session) return;
+  if (media.remoteAudioBlocked || !audio.srcObject) {
+    if (!attachRemoteAudio(media.session)) return;
+  } else if (audio.paused) {
+    audio.play().catch(() => {});
+  }
 }
 
 function ensureMic() {
@@ -279,6 +326,9 @@ async function startCall() {
   busy = true; const button = $('#start'); if (button) button.disabled = true;
   try {
     haptic('medium');
+    const audio = $('#remote-audio');
+    if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
+    media.remoteAudioBlocked = false;
     startRingback();
     if (config.carrier === 'freeswitch') await ensureRegistered();
     const pending = requestKey(caller, destination);
@@ -362,12 +412,12 @@ function receiveInvite(invite, sip) {
 function onSessionEstablished(invite) {
   try {
     const pc = invite.sessionDescriptionHandler?.peerConnection;
-    const remoteTrack = pc?.getReceivers().map(r => r.track).find(track => track?.kind === 'audio');
-    const audio = $('#remote-audio');
-    if (remoteTrack) {
-      audio.srcObject = new MediaStream([remoteTrack]);
-      audio.play().catch(() => {});
+    if (pc && !invite.__dyscoTrackBound) {
+      invite.__dyscoTrackBound = true;
+      pc.addEventListener('track', () => { if (media.session === invite) attachRemoteAudio(invite); });
     }
+    attachRemoteAudio(invite);
+    setTimeout(() => { if (media.session === invite) attachRemoteAudio(invite); }, 200);
     updateCallView();
   } catch (error) { toast(`Audio attachment failed: ${error.message}`); }
 }
@@ -376,7 +426,9 @@ function onSessionTerminated(invite) {
   if (media.session !== invite) return;
   cleanupFx();
   media.session = null;
-  const audio = $('#remote-audio'); if (audio) audio.srcObject = null;
+  media.remoteAudioBlocked = false;
+  const audio = $('#remote-audio');
+  if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
   updateCallView();
 }
 
@@ -389,7 +441,9 @@ async function closeMediaSession() {
     else if (session.state === sip.SessionState.Initial || session.state === sip.SessionState.Establishing) await session.reject?.();
   } catch {}
   cleanupFx();
-  const audio = $('#remote-audio'); if (audio) audio.srcObject = null;
+  media.remoteAudioBlocked = false;
+  const audio = $('#remote-audio');
+  if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
 }
 
 async function stopMedia() {
@@ -644,6 +698,7 @@ async function showReceipt(call) {
   stopRingback();
   clearInterval(pollTimer); pollTimer = null;
   await closeMediaSession();
+  const audio = $('#remote-audio'); if (audio) audio.muted = false;
   try { await refreshMe(); } catch {}
   receipt = call; current = null; tab = 'dialer';
   const wallet = me.wallet;
@@ -873,6 +928,10 @@ async function renderAdmin() {
     try { await api(`/admin/calls/${button.dataset.resolve}/resolve`, { seconds: Number(raw) }); toast('Call settled'); await renderAdmin(); }
     catch (error) { toast(error.message); }
   });
+}
+
+for (const event of ['pointerdown', 'touchstart', 'keydown']) {
+  document.addEventListener(event, () => { unlockRemoteAudio(); retryRemoteAudio(); }, { capture: true, passive: true });
 }
 
 window.addEventListener('pagehide', () => {

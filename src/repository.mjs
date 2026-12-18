@@ -23,8 +23,16 @@ export function publicCall(call) {
   return out;
 }
 
+const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const USER_STATUSES = ['active', 'suspended', 'banned', 'deleted'];
+
 export function createRepository(pool, config) {
   const deviceProvider = config.callProvider === 'freeswitch' ? 'sipup' : 'mock';
+
+  async function getSettings(client = pool) {
+    const row = (await client.query('select * from app_settings where id=true')).rows[0];
+    return row || { maintenance: false, gateway_state: 'online', capacity_limit: null, poll_seconds: 60, version: 1 };
+  }
 
   async function ledger(client, tenantId, reference, kind, delta, counterAccount) {
     const entry = await client.query(
@@ -107,7 +115,7 @@ export function createRepository(pool, config) {
   async function me(user) {
     const wallet = (await pool.query('select balance_milli,reserved_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
     return {
-      user: { id: user.id, name: user.name, telegram_id: user.telegram_id },
+      user: { id: user.id, name: user.name, telegram_id: user.telegram_id, status: user.status || 'active' },
       tenant: { id: user.tenant_id, name: user.tenant_name, role: user.role },
       wallet: { balance_milli: wallet.balance_milli, reserved_milli: wallet.reserved_milli, unlimited: Boolean(user.unlimited_calls) }
     };
@@ -152,15 +160,25 @@ export function createRepository(pool, config) {
     if (!rate) throw httpError('Destination unavailable', 400);
     const wallet = (await pool.query('select balance_milli,reserved_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
     const available = wallet.balance_milli - wallet.reserved_milli;
+    const settings = await getSettings();
+    let availableLines = await lineAvailability();
+    let freeLines = await freeLineCount();
+    if (settings.maintenance || (settings.gateway_state && settings.gateway_state !== 'online')) freeLines = 0;
+    if (settings.capacity_limit != null) {
+      const activeAll = (await pool.query('select count(*)::int n from calls where ended_at is null')).rows[0].n;
+      freeLines = Math.min(freeLines, Math.max(0, Number(settings.capacity_limit) - activeAll));
+      availableLines = Math.min(availableLines, Number(settings.capacity_limit));
+    }
     return {
       destination,
       label: rate.label,
       rate_milli_per_min: rate.milli_per_min,
       max_seconds: maxSeconds(rate.milli_per_min, available, config.maxCallSeconds),
       available_milli: available,
-      available_lines: await lineAvailability(),
-      free_lines: await freeLineCount(),
+      available_lines: availableLines,
+      free_lines: freeLines,
       unlimited: Boolean(user.unlimited_calls),
+      maintenance: Boolean(settings.maintenance),
       currency: 'NXT'
     };
   }
@@ -195,6 +213,16 @@ export function createRepository(pool, config) {
       if (existing) {
         if (existing.request_fingerprint !== requestFingerprint) throw httpError('Idempotency key belonged to a different call', 409);
         return { ...existing, duplicate: true };
+      }
+      if (user.status && user.status !== 'active') throw httpError('Account suspended by operator', 403);
+      const settings = await getSettings(client);
+      if (settings.maintenance) throw httpError('Maintenance mode: new calls are paused', 503);
+      if (settings.gateway_state && settings.gateway_state !== 'online') {
+        throw httpError(settings.gateway_state === 'busy' ? 'All lines busy' : 'Service offline', 503);
+      }
+      if (settings.capacity_limit != null) {
+        const activeAll = (await client.query('select count(*)::int n from calls where ended_at is null')).rows[0].n;
+        if (activeAll >= Number(settings.capacity_limit)) throw httpError('All lines busy', 409);
       }
       const active = (await client.query(
         `select id from calls where tenant_id=$1 and state = any($2::text[]) limit 1`,
@@ -562,10 +590,10 @@ export function createRepository(pool, config) {
       pool.query('select * from packages order by usd_cents'),
       pool.query(`select * from calls where ended_at is null order by created_at desc limit 50`),
       pool.query(`select id,user_id,tenant_id,package_id,usd_cents,milli_tokens,coin,status,provider_id,address,pay_amount,
-        actually_paid,created_at,credited_at,error from orders order by created_at desc limit 50`),
+        actually_paid,created_at,credited_at,error,archived_at from orders order by created_at desc limit 100`),
       pool.query(`select * from calls where reconciliation_status='mismatch' or state='review' order by created_at desc limit 50`)
     ]);
-    return { stats: stats.rows[0], devices: devices, rates: rates.rows, packages: packages.rows, activeCalls: activeCalls.rows, orders: orders.rows, mismatches: mismatches.rows };
+    return { stats: stats.rows[0], devices: devices, rates: rates.rows, packages: packages.rows, activeCalls: activeCalls.rows, orders: orders.rows, mismatches: mismatches.rows, settings: await getSettings() };
   }
 
   async function adminSetRate({ prefix, label, rate, providerCost, enabled }) {
@@ -773,6 +801,437 @@ export function createRepository(pool, config) {
     return result.rows[0] || null;
   }
 
+  async function adminListUsers({ q = '', status = '', includeDeleted = false, limit = 50, offset = 0 } = {}) {
+    const where = [], params = [];
+    if (status) {
+      if (!USER_STATUSES.includes(status)) throw httpError('Invalid status filter', 400);
+      params.push(status); where.push(`u.status=$${params.length}`);
+    } else if (!includeDeleted) where.push("u.status <> 'deleted'");
+    const term = String(q || '').trim().slice(0, 80);
+    if (term) {
+      params.push(`%${term}%`);
+      where.push(`(u.name ilike $${params.length} or u.telegram_id ilike $${params.length})`);
+    }
+    const whereSql = where.length ? `where ${where.join(' and ')}` : '';
+    const lim = Math.min(Math.max(1, Number(limit) || 50), 200);
+    const off = Math.max(0, Number(offset) || 0);
+    const rows = (await pool.query(
+      `select u.id,u.name,u.telegram_id,u.status,u.status_reason,u.created_at,u.updated_at,u.deleted_at,
+              u.session_version,u.unlimited_calls,m.tenant_id,m.role,t.name tenant_name,
+              coalesce(w.balance_milli,0)::bigint balance_milli, coalesce(w.reserved_milli,0)::bigint reserved_milli,
+              (select count(*)::int from calls c where c.user_id=u.id) call_count,
+              (select count(*)::int from orders o where o.user_id=u.id) order_count,
+              (select count(*)::int from contacts ct where ct.user_id=u.id) contact_count
+       from users u
+       join lateral (select tenant_id,role from memberships mm where mm.user_id=u.id order by mm.created_at limit 1) m on true
+       join tenants t on t.id=m.tenant_id
+       left join wallets w on w.tenant_id=m.tenant_id
+       ${whereSql}
+       order by u.created_at desc limit ${lim} offset ${off}`, params)).rows;
+    const total = (await pool.query(`select count(*)::int n from users u ${whereSql}`, params)).rows[0].n;
+    return { users: rows, total, limit: lim, offset: off };
+  }
+
+  async function adminUserDetail(userId) {
+    const user = (await pool.query(
+      `select u.*, m.tenant_id, m.role, t.name tenant_name,
+              coalesce(w.balance_milli,0)::bigint balance_milli, coalesce(w.reserved_milli,0)::bigint reserved_milli,
+              u.unlimited_calls
+       from users u
+       join lateral (select tenant_id,role from memberships mm where mm.user_id=u.id order by mm.created_at limit 1) m on true
+       join tenants t on t.id=m.tenant_id
+       left join wallets w on w.tenant_id=m.tenant_id
+       where u.id=$1`, [userId])).rows[0];
+    if (!user) throw httpError('User not found', 404);
+    const [contacts, calls, orders, ledgerRows, callerIds] = await Promise.all([
+      pool.query('select * from contacts where user_id=$1 order by name', [userId]),
+      pool.query('select * from calls where user_id=$1 order by created_at desc limit 25', [userId]),
+      pool.query('select id,package_id,usd_cents,milli_tokens,coin,status,created_at,credited_at from orders where user_id=$1 order by created_at desc limit 25', [userId]),
+      pool.query(
+        `select e.id,e.kind,e.reference,e.created_at,
+           coalesce((select amount_milli from ledger_postings p where p.entry_id=e.id and p.account like 'wallet:%'),0) delta_milli
+         from ledger_entries e where e.tenant_id=$1 order by e.created_at desc limit 40`,
+        [user.tenant_id]
+      ),
+      pool.query(
+        `select caller_id, count(*)::int uses, max(created_at) last_used
+         from calls where user_id=$1 group by caller_id order by last_used desc limit 20`, [userId]
+      )
+    ]);
+    return {
+      user: {
+        id: user.id, name: user.name, telegram_id: user.telegram_id, status: user.status,
+        status_reason: user.status_reason, created_at: user.created_at, updated_at: user.updated_at,
+        deleted_at: user.deleted_at, session_version: user.session_version, unlimited_calls: user.unlimited_calls,
+        tenant_id: user.tenant_id, role: user.role, tenant_name: user.tenant_name,
+        balance_milli: user.balance_milli, reserved_milli: user.reserved_milli
+      },
+      contacts: contacts.rows,
+      calls: calls.rows.map(publicCall),
+      orders: orders.rows,
+      ledger: ledgerRows.rows,
+      callerIds: callerIds.rows
+    };
+  }
+
+  async function adminCreateUser({ actorId = null, telegramId, name }) {
+    const tid = String(telegramId || '').trim();
+    if (!/^\d{5,20}$/.test(tid)) throw httpError('Telegram ID must be 5 to 20 digits', 400);
+    const cleanName = String(name || '').trim();
+    if (!cleanName || cleanName.length > 100) throw httpError('Name required (max 100 chars)', 400);
+    const existing = (await pool.query('select id from users where telegram_id=$1', [tid])).rows[0];
+    if (existing) throw httpError('A user with that Telegram ID already exists', 409);
+    const created = await bootstrapUser({ id: tid, name: cleanName });
+    await audit(pool, { actorId, action: 'user.create', target: created.id, detail: { telegramId: tid, name: cleanName } });
+    return adminUserDetail(created.id);
+  }
+
+  async function adminUpdateUser(userId, { actorId = null, name, status, reason }) {
+    return withTransaction(pool, async client => {
+      const current = (await client.query('select * from users where id=$1 for update', [userId])).rows[0];
+      if (!current) throw httpError('User not found', 404);
+      const nextName = name === undefined ? current.name : String(name).trim();
+      if (!nextName || nextName.length > 100) throw httpError('Name required (max 100 chars)', 400);
+      const nextStatus = status === undefined ? current.status : String(status);
+      if (!USER_STATUSES.includes(nextStatus)) throw httpError('Invalid status', 400);
+      if (nextStatus !== current.status && String(userId) === String(actorId)) throw httpError('You cannot change your own status', 400);
+      const nextReason = reason === undefined ? current.status_reason : (String(reason || '').trim().slice(0, 200) || null);
+      const bumpSession = nextStatus !== current.status && ['banned', 'deleted'].includes(nextStatus);
+      const updated = (await client.query(
+        `update users set name=$2,status=$3,status_reason=$4,
+           deleted_at=case when $3='deleted' then coalesce(deleted_at,now()) else null end,
+           session_version=session_version + case when $5 then 1 else 0 end,
+           updated_at=now()
+         where id=$1 returning *`,
+        [userId, nextName, nextStatus, nextReason, bumpSession]
+      )).rows[0];
+      await audit(client, {
+        actorId, action: 'user.update', target: userId,
+        detail: { before: { name: current.name, status: current.status }, after: { name: nextName, status: nextStatus, reason: nextReason } }
+      });
+      return updated;
+    });
+  }
+
+  async function adminAdjustBalance(userId, { actorId = null, deltaMilli, reason, idempotencyKey }) {
+    if (!Number.isSafeInteger(deltaMilli) || deltaMilli === 0) throw httpError('deltaMilli must be a non-zero integer', 400);
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason || cleanReason.length > 200) throw httpError('Reason required (max 200 chars)', 400);
+    if (!idempotencyKey || !/^[\w.:-]{8,100}$/.test(String(idempotencyKey))) throw httpError('Valid idempotencyKey required', 400);
+    return withTransaction(pool, async client => {
+      const target = (await client.query(
+        `select u.*, m.tenant_id from users u
+         join lateral (select tenant_id from memberships mm where mm.user_id=u.id order by mm.created_at limit 1) m on true
+         where u.id=$1`, [userId]
+      )).rows[0];
+      if (!target) throw httpError('User not found', 404);
+      const reference = `admin-adjust:${idempotencyKey}`;
+      const prior = (await client.query('select id from ledger_entries where reference=$1', [reference])).rows[0];
+      const walletRow = (await client.query('select * from wallets where tenant_id=$1 for update', [target.tenant_id])).rows[0];
+      if (!walletRow) throw httpError('Wallet not found', 404);
+      if (prior) return { replayed: true, wallet: walletRow, reference, entryId: prior.id };
+      const before = Number(walletRow.balance_milli);
+      const after = before + deltaMilli;
+      if (!Number.isSafeInteger(after)) throw httpError('Balance out of range', 400);
+      if (after < Number(walletRow.reserved_milli)) throw httpError('Balance cannot drop below reserved credits', 400);
+      await client.query('update wallets set balance_milli=$1,updated_at=now() where tenant_id=$2', [after, target.tenant_id]);
+      const entryId = await ledger(client, target.tenant_id, reference, 'adjustment', deltaMilli, 'admin:adjustment');
+      await audit(client, {
+        tenantId: target.tenant_id, actorId, action: 'user.adjust', target: userId,
+        detail: { deltaMilli, reason: cleanReason, before, after, reference }
+      });
+      return { replayed: false, wallet: { ...walletRow, balance_milli: after }, reference, entryId };
+    });
+  }
+
+  async function adminListVouchers({ status = '', limit = 300 } = {}) {
+    const where = [], params = [];
+    if (status) {
+      if (!['available', 'redeemed', 'revoked', 'expired'].includes(status)) throw httpError('Invalid voucher status', 400);
+      params.push(status); where.push('v.status=$1');
+    }
+    const rows = (await pool.query(
+      `select v.*, c.name creator_name, r.name redeemer_name
+       from vouchers v
+       left join users c on c.id=v.created_by
+       left join users r on r.id=v.redeemed_by
+       ${where.length ? `where ${where.join(' and ')}` : ''}
+       order by v.created_at desc limit ${Math.min(Math.max(1, Number(limit) || 300), 500)}`, params)).rows;
+    return rows;
+  }
+
+  async function adminCreateVoucher({ actorId = null, amountDtk, note = '', expiresAt = null }) {
+    const amount = Number(amountDtk);
+    if (![10, 15, 25].includes(amount)) throw httpError('Voucher denomination must be 10, 15 or 25 DTK', 400);
+    const cleanNote = note ? String(note).trim().slice(0, 200) : null;
+    let exp = null;
+    if (expiresAt) {
+      exp = new Date(expiresAt);
+      if (Number.isNaN(exp.getTime())) throw httpError('Invalid expiry date', 400);
+      if (exp.getTime() <= Date.now()) throw httpError('Expiry must be in the future', 400);
+    }
+    let voucher = null, lastError = null;
+    for (let attempt = 0; attempt < 8 && !voucher; attempt++) {
+      const bytes = randomBytes(8);
+      let suffix = '';
+      for (const b of bytes) suffix += VOUCHER_ALPHABET[b & 31];
+      const code = `DYSCO-${amount}-${suffix}`;
+      try {
+        voucher = (await pool.query(
+          `insert into vouchers(code,amount_milli,status,note,created_by,expires_at)
+           values($1,$2,'available',$3,$4,$5) returning *`,
+          [code, amount * 100000, cleanNote, actorId, exp]
+        )).rows[0];
+      } catch (error) { if (error.code === '23505') { lastError = error; continue; } throw error; }
+    }
+    if (!voucher) throw lastError || httpError('Could not generate unique voucher code', 500);
+    await audit(pool, { actorId, action: 'voucher.create', target: voucher.code, detail: { amountDtk: amount, note: cleanNote, expiresAt: exp } });
+    return voucher;
+  }
+
+  async function adminRevokeVoucher(voucherId, actorId = null) {
+    return withTransaction(pool, async client => {
+      const voucher = (await client.query('select * from vouchers where id=$1 for update', [voucherId])).rows[0];
+      if (!voucher) throw httpError('Voucher not found', 404);
+      if (voucher.status !== 'available') throw httpError(`Voucher is ${voucher.status}`, 409);
+      const updated = (await client.query(
+        `update vouchers set status='revoked',revoked_by=$2,revoked_at=now() where id=$1 returning *`,
+        [voucherId, actorId]
+      )).rows[0];
+      await audit(client, { actorId, action: 'voucher.revoke', target: voucher.code, detail: { amountDtk: Number(voucher.amount_milli) / 100000 } });
+      return updated;
+    });
+  }
+
+  async function redeemVoucher(user, { code, idempotencyKey }) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!/^DYSCO-(10|15|25)-[A-Z2-9]{8}$/.test(cleanCode)) throw httpError('Invalid voucher code', 400);
+    if (!idempotencyKey || !/^[\w.:-]{8,100}$/.test(String(idempotencyKey))) throw httpError('Valid idempotencyKey required', 400);
+    return withTransaction(pool, async client => {
+      if (user.status && user.status !== 'active') throw httpError('Account suspended by operator', 403);
+      const walletRow = (await client.query('select * from wallets where tenant_id=$1 for update', [user.tenant_id])).rows[0];
+      if (!walletRow) throw httpError('Wallet not found', 404);
+      const prior = (await client.query(
+        `select r.*, v.code from voucher_redemptions r join vouchers v on v.id=r.voucher_id
+         where r.user_id=$1 and r.idempotency_key=$2`, [user.id, idempotencyKey]
+      )).rows[0];
+      if (prior) return { replayed: true, code: prior.code, amount_milli: prior.amount_milli, wallet: walletRow };
+      const voucher = (await client.query('select * from vouchers where code=$1 for update', [cleanCode])).rows[0];
+      if (!voucher) throw httpError('Invalid voucher code', 404);
+      if (voucher.status === 'available' && voucher.expires_at && new Date(voucher.expires_at).getTime() <= Date.now()) {
+        voucher.status = 'expired';
+        await client.query("update vouchers set status='expired' where id=$1", [voucher.id]);
+      }
+      if (voucher.status !== 'available') {
+        throw httpError(voucher.status === 'redeemed' ? 'Voucher already redeemed' : voucher.status === 'expired' ? 'Voucher expired' : 'Voucher revoked', 409);
+      }
+      const updatedVoucher = (await client.query(
+        `update vouchers set status='redeemed',redeemed_by=$2,redeemed_tenant_id=$3,redeemed_at=now()
+         where id=$1 returning *`, [voucher.id, user.id, user.tenant_id]
+      )).rows[0];
+      await client.query(
+        `insert into voucher_redemptions(voucher_id,tenant_id,user_id,idempotency_key,amount_milli)
+         values($1,$2,$3,$4,$5)`,
+        [voucher.id, user.tenant_id, user.id, idempotencyKey, voucher.amount_milli]
+      );
+      const updatedWallet = (await client.query(
+        'update wallets set balance_milli=balance_milli+$1,updated_at=now() where tenant_id=$2 returning *',
+        [voucher.amount_milli, user.tenant_id]
+      )).rows[0];
+      await ledger(client, user.tenant_id, `voucher:${voucher.code}`, 'voucher', voucher.amount_milli, 'voucher:issued');
+      await audit(client, {
+        tenantId: user.tenant_id, actorId: user.id, action: 'voucher.redeem', target: voucher.code,
+        detail: { amountMilli: voucher.amount_milli }
+      });
+      return { replayed: false, code: updatedVoucher.code, amount_milli: voucher.amount_milli, wallet: updatedWallet };
+    });
+  }
+
+  async function adminArchiveOrders({ actorId = null, ids = null, scope = 'inactive' } = {}) {
+    let result;
+    if (Array.isArray(ids) && ids.length) {
+      const clean = ids.map(String).filter(id => /^[0-9a-f-]{36}$/i.test(id));
+      if (!clean.length) throw httpError('No valid order ids', 400);
+      result = await pool.query(
+        `update orders set archived_at=now(),archived_by=$1 where id = any($2::uuid[]) and archived_at is null`,
+        [actorId, clean]
+      );
+    } else {
+      result = await pool.query(
+        `update orders set archived_at=now(),archived_by=$1
+         where archived_at is null and status in ('expired','cancelled','failed')`, [actorId]
+      );
+    }
+    await audit(pool, { actorId, action: 'orders.archive', target: scope, detail: { count: result.rowCount } });
+    return { updated: result.rowCount };
+  }
+
+  async function adminSetOrderArchived(orderId, archived, actorId = null) {
+    const updated = (await pool.query(
+      `update orders set archived_at=${archived ? 'now()' : 'null'}, archived_by=$2 where id=$1 returning *`,
+      [orderId, archived ? actorId : null]
+    )).rows[0];
+    if (!updated) throw httpError('Order not found', 404);
+    await audit(pool, { actorId, action: archived ? 'order.archive' : 'order.restore', target: orderId, detail: { archived: Boolean(archived) } });
+    return updated;
+  }
+
+  async function adminRequestEnd(callId, actorId = null, reason = 'Admin terminated') {
+    const cleanReason = String(reason || 'Admin terminated').trim().slice(0, 200) || 'Admin terminated';
+    return withTransaction(pool, async client => {
+      const call = (await client.query('select * from calls where id=$1 for update', [callId])).rows[0];
+      if (!call) throw httpError('Call not found', 404);
+      if (call.ended_at) return { call, action: 'none' };
+      if (call.state === 'review') throw httpError('Call is under operator review', 409);
+      if (!call.a_leg_uuid && ['reserved', 'queued', 'connecting'].includes(call.state) && !call.started_at) {
+        await client.query("update call_jobs set state='cancelled',updated_at=now() where call_id=$1", [callId]);
+        const settled = await settleInTransaction(client, call, 0, cleanReason);
+        await audit(client, { tenantId: call.tenant_id, actorId, action: 'call.terminate', target: callId, detail: { reason: cleanReason, settled: true } });
+        return { call: settled, action: 'settled' };
+      }
+      const updated = (await client.query(
+        "update calls set state='ending',updated_at=now() where id=$1 returning *", [callId]
+      )).rows[0];
+      await audit(client, { tenantId: call.tenant_id, actorId, action: 'call.terminate', target: callId, detail: { reason: cleanReason } });
+      return { call: updated, action: 'hangup' };
+    });
+  }
+
+  async function adminUpdateSettings({ actorId = null, maintenance, gatewayState, capacityLimit, pollSeconds, reason, version }) {
+    return withTransaction(pool, async client => {
+      const current = (await client.query('select * from app_settings where id=true for update')).rows[0];
+      if (!current) throw httpError('Settings not initialized', 500);
+      if (version !== undefined && Number(version) !== Number(current.version)) throw httpError('Settings changed elsewhere; reload and retry', 409);
+      const next = {
+        maintenance: maintenance === undefined ? current.maintenance : Boolean(maintenance),
+        gateway_state: gatewayState === undefined ? current.gateway_state : String(gatewayState),
+        capacity_limit: capacityLimit === undefined ? current.capacity_limit : capacityLimit,
+        poll_seconds: pollSeconds === undefined ? current.poll_seconds : Number(pollSeconds)
+      };
+      if (!['online', 'busy', 'offline'].includes(next.gateway_state)) throw httpError('Invalid gateway state', 400);
+      if (next.capacity_limit !== null && (!Number.isInteger(Number(next.capacity_limit)) || Number(next.capacity_limit) < 1 || Number(next.capacity_limit) > 2000)) {
+        throw httpError('Capacity must be between 1 and 2000 or empty', 400);
+      }
+      if (next.capacity_limit !== null) next.capacity_limit = Number(next.capacity_limit);
+      if (!Number.isInteger(next.poll_seconds) || next.poll_seconds < 15 || next.poll_seconds > 3600) throw httpError('Poll seconds must be 15 to 3600', 400);
+      const cleanReason = reason ? String(reason).trim().slice(0, 200) : null;
+      const updated = (await client.query(
+        `update app_settings set maintenance=$1,gateway_state=$2,capacity_limit=$3,poll_seconds=$4,
+           version=version+1, reason=$5, updated_by=$6, updated_at=now()
+         where id=true returning *`,
+        [next.maintenance, next.gateway_state, next.capacity_limit, next.poll_seconds, cleanReason, actorId]
+      )).rows[0];
+      await audit(client, {
+        actorId, action: 'settings.update', target: 'app_settings',
+        detail: { before: { maintenance: current.maintenance, gatewayState: current.gateway_state, capacityLimit: current.capacity_limit, pollSeconds: current.poll_seconds }, after: next, reason: cleanReason, version: updated.version }
+      });
+      return updated;
+    });
+  }
+
+  async function adminAudit({ before = null, limit = 50, action = '' } = {}) {
+    const params = [];
+    const where = [];
+    if (before) { params.push(before); where.push(`a.created_at < $${params.length}::timestamptz`); }
+    if (action) { params.push(`%${String(action).slice(0, 80)}%`); where.push(`a.action ilike $${params.length}`); }
+    const lim = Math.min(Math.max(1, Number(limit) || 50), 200);
+    const rows = (await pool.query(
+      `select a.id,a.tenant_id,a.actor_id,a.action,a.target,a.detail,a.created_at,
+              u.name actor_name, u.telegram_id actor_telegram_id
+       from audit_logs a left join users u on u.id=a.actor_id
+       ${where.length ? `where ${where.join(' and ')}` : ''}
+       order by a.created_at desc limit ${lim}`, params)).rows;
+    const redact = detail => {
+      if (!detail || typeof detail !== 'object') return detail;
+      const out = {};
+      for (const [k, v] of Object.entries(detail)) out[/token|secret|password|key/i.test(k) ? `${k}` : k] = /token|secret|password|key/i.test(k) ? '[redacted]' : v;
+      return out;
+    };
+    const events = rows.map(row => ({ ...row, detail: redact(row.detail) }));
+    return { events, nextCursor: rows.length === lim ? rows[rows.length - 1].created_at : null };
+  }
+
+  async function adminFinance() {
+    const [orderStats, walletStats, voucherStats, ledgerRows, ledgerSummary] = await Promise.all([
+      pool.query(`select count(*)::int paid_count, coalesce(sum(usd_cents),0)::bigint gross_usd_cents
+                  from orders where credited_at is not null`),
+      pool.query(`select coalesce(sum(balance_milli),0)::bigint liabilities_milli,
+                         coalesce(sum(reserved_milli),0)::bigint reserved_milli from wallets`),
+      pool.query(`select coalesce(sum(amount_milli) filter (where status='redeemed'),0)::bigint redeemed_milli,
+                         count(*) filter (where status='available')::int available_count,
+                         count(*) filter (where status='redeemed')::int redeemed_count,
+                         count(*) filter (where status='revoked')::int revoked_count,
+                         count(*) filter (where status='expired')::int expired_count
+                  from vouchers`),
+      pool.query(
+        `select e.id,e.kind,e.reference,e.created_at,t.name tenant_name,
+                coalesce((select amount_milli from ledger_postings p where p.entry_id=e.id and p.account like 'wallet:%'),0) delta_milli
+         from ledger_entries e left join tenants t on t.id=e.tenant_id
+         order by e.created_at desc limit 100`
+      ),
+      pool.query(
+        `select e.kind, coalesce(sum(p.amount_milli),0)::bigint wallet_delta_milli
+         from ledger_entries e join ledger_postings p on p.entry_id=e.id and p.account like 'wallet:%'
+         group by e.kind`
+      )
+    ]);
+    const byKind = {};
+    for (const row of ledgerSummary.rows) byKind[row.kind] = Number(row.wallet_delta_milli);
+    const callSpend = Math.abs(byKind.call || 0);
+    const adjustments = byKind.adjustment || 0;
+    const vouchers = byKind.voucher || 0;
+    return {
+      paid_orders: orderStats.rows[0].paid_count,
+      gross_usd_cents: Number(orderStats.rows[0].gross_usd_cents),
+      liabilities_milli: Number(walletStats.rows[0].liabilities_milli),
+      reserved_milli: Number(walletStats.rows[0].reserved_milli),
+      reclaimed_milli: Number(voucherStats.rows[0].redeemed_milli),
+      vouchers: {
+        redeemed_milli: Number(voucherStats.rows[0].redeemed_milli),
+        available: voucherStats.rows[0].available_count,
+        redeemed: voucherStats.rows[0].redeemed_count,
+        revoked: voucherStats.rows[0].revoked_count,
+        expired: voucherStats.rows[0].expired_count
+      },
+      revenue_milli: callSpend,
+      adjustments_milli: adjustments,
+      voucher_credits_milli: vouchers,
+      by_kind_milli: byKind,
+      ledger: ledgerRows.rows
+    };
+  }
+
+  async function adminHealth() {
+    const checkedAt = new Date().toISOString();
+    const started = Date.now();
+    const dbOk = await pool.query('select 1').then(() => true).catch(() => false);
+    const dbLatencyMs = Date.now() - started;
+    const [devices, activeCount, pendingOrders, settings] = await Promise.all([
+      listDevices(),
+      pool.query('select count(*)::int n from calls where ended_at is null').then(r => r.rows[0].n).catch(() => 0),
+      pool.query(`select count(*)::int n from orders where credited_at is null and provider_id is not null`).then(r => r.rows[0].n).catch(() => 0),
+      getSettings()
+    ]);
+    const gateways = devices.filter(d => d.provider === 'sipup');
+    const registered = gateways.filter(d => d.enabled && d.healthy && d.registered);
+    const capacity = settings.capacity_limit != null ? Number(settings.capacity_limit) : devices.filter(d => d.enabled).reduce((sum, d) => sum + (d.provider === 'sipup' ? 1 : Number(d.max_concurrent || 1)), 0);
+    return {
+      checkedAt,
+      stale: false,
+      db: { ok: dbOk, latencyMs: dbLatencyMs },
+      carrier: {
+        provider: config.callProvider, configured: Boolean(config.callProvider),
+        gateways: gateways.length, registered: registered.length,
+        list: gateways.map(d => ({ name: d.gateway_name, enabled: d.enabled, healthy: d.healthy, registered: d.registered, active_leases: d.active_leases }))
+      },
+      payments: { provider: config.paymentsProvider, configured: Boolean(config.paymentsProvider), pending_orders: pendingOrders },
+      ledger: { ok: dbOk },
+      worker: { active_calls: activeCount },
+      channels: { active: activeCount, capacity },
+      settings: { maintenance: Boolean(settings.maintenance), gateway_state: settings.gateway_state, capacity_limit: settings.capacity_limit, poll_seconds: settings.poll_seconds }
+    };
+  }
+
   async function provisionDevice(deviceId, fields) {
     return updateDevice(deviceId, fields);
   }
@@ -780,6 +1239,10 @@ export function createRepository(pool, config) {
   return {
     pool, config, bootstrapUser, getSessionUser, authReplay, me, quote, reserveCall, listCalls, getCall,
     voiceCredentials, getSipCredential, settleCall, resolveReview, markReview, requestEnd,
+    getSettings, adminListUsers, adminUserDetail, adminCreateUser, adminUpdateUser, adminAdjustBalance,
+    adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
+    adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
+    adminAudit, adminFinance, adminHealth,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,
     setDeviceHealth, listDevices, adminOverview, adminSetRate, updateDevice, provisionDevice,

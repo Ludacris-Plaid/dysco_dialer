@@ -104,6 +104,101 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
   let cnamChain = Promise.resolve();
   let cnamLastCall = 0;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function cleanCnam(value) {
+    const caller = typeof value === 'string' ? value.trim() : '';
+    if (!caller || caller.length > 40 || /[<>]/.test(caller)) return null;
+    return caller.toUpperCase().slice(0, 32);
+  }
+  const PARSEAPI_UNLISTED = new Set(['unavailable', 'unknown', 'unknown caller', 'no caller id', 'none']);
+  async function lookupParseApi(q10) {
+    if (!config.parseApiKey) return { ok: false, name: null, error: null };
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`https://api.parseapi.com/caller/${encodeURIComponent('+1' + q10)}`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'X-API-Key': config.parseApiKey, 'X-API-Version': '2.5.0' }
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.ok && payload && typeof payload === 'object') {
+        if (payload.valid === false) return { ok: true, name: null, error: null };
+        const caller = typeof payload.caller === 'string' ? payload.caller.trim() : '';
+        const name = caller && !PARSEAPI_UNLISTED.has(caller.toLowerCase()) ? cleanCnam(caller) : null;
+        return { ok: true, name, error: null };
+      }
+      if (response.status === 404) return { ok: true, name: null, error: null };
+      return { ok: false, name: null, error: payload?.code === 'plan_required' ? 'sandbox' : 'upstream' };
+    } catch {
+      return { ok: false, name: null, error: 'upstream' };
+    } finally {
+      clearTimeout(abort);
+    }
+  }
+  async function lookupVeriRoute(q10) {
+    if (!config.vriApiKey) return { ok: false, name: null, error: null };
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch('https://verirouteintel.com/api/v1/cnam', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${config.vriApiKey}` },
+        body: JSON.stringify({ phone_number: `1${q10}` })
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.ok || response.status === 404) return { ok: true, name: cleanCnam(payload?.data?.cnam), error: null };
+      return { ok: false, name: null, error: payload?.sandbox ? 'sandbox' : 'upstream' };
+    } catch {
+      return { ok: false, name: null, error: 'upstream' };
+    } finally {
+      clearTimeout(abort);
+    }
+  }
+  async function lookupTrestle(q10) {
+    if (!config.trestleApiKey) return { ok: false, name: null, error: null };
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), 8000);
+    try {
+      const url = `https://api.trestleiq.com/3.1/cnam?phone=${q10}&phone.country_hint=US`;
+      const response = await fetch(url, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'x-api-key': config.trestleApiKey }
+      });
+      const payload = await response.json().catch(() => null);
+      if (response.ok) {
+        const name = payload?.belongs_to?.name || [payload?.belongs_to?.firstname, payload?.belongs_to?.lastname].filter(Boolean).join(' ');
+        return { ok: true, name: cleanCnam(name), error: null };
+      }
+      if (response.status === 404) return { ok: true, name: null, error: null };
+      return { ok: false, name: null, error: 'upstream' };
+    } catch {
+      return { ok: false, name: null, error: 'upstream' };
+    } finally {
+      clearTimeout(abort);
+    }
+  }
+  const CALLERAPI_UNLISTED = new Set(['unknown caller', 'no reports', 'not a real number', 'forged caller id']);
+  async function lookupCallerApi(q10) {
+    const controller = new AbortController();
+    const abort = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`https://www.callerapi.com/who-called/1${q10}`, {
+        signal: controller.signal,
+        headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0' }
+      });
+      if (!response.ok) return { ok: false, name: null, error: 'upstream' };
+      const html = await response.text();
+      const h1 = html.match(/<h1[^>]*>([^<]*)<\/h1>/i)?.[1] || '';
+      const title = html.match(/<title>[^<]*\?\s*([^|<]+)/i)?.[1] || '';
+      const raw = (h1 || title).replace(/&amp;/g, '&').replace(/&#39;|&#x27;/g, "'").trim();
+      if (!raw || CALLERAPI_UNLISTED.has(raw.toLowerCase())) return { ok: true, name: null, error: null };
+      return { ok: true, name: cleanCnam(raw), error: null };
+    } catch {
+      return { ok: false, name: null, error: 'upstream' };
+    } finally {
+      clearTimeout(abort);
+    }
+  }
   function lookupCnam(q10) {
     const cached = cnamCache.get(q10);
     if (cached && cached.expires > Date.now()) return Promise.resolve(cached);
@@ -112,28 +207,20 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const wait = Math.max(0, 350 - (Date.now() - cnamLastCall));
       if (wait) await sleep(wait);
       cnamLastCall = Date.now();
-      let name = null, ok = false, error = null;
-      if (config.vriApiKey) {
-        const controller = new AbortController();
-        const abort = setTimeout(() => controller.abort(), 8000);
-        try {
-          const response = await fetch('https://verirouteintel.com/api/v1/cnam', {
-            method: 'POST',
-            signal: controller.signal,
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${config.vriApiKey}` },
-            body: JSON.stringify({ phone_number: `1${q10}` })
-          });
-          const payload = await response.json().catch(() => null);
-          if (response.ok || response.status === 404) {
-            ok = true;
-            const caller = typeof payload?.data?.cnam === 'string' ? payload.data.cnam.trim() : '';
-            if (caller && caller.length <= 40 && !/[<>]/.test(caller)) name = caller.toUpperCase().slice(0, 32);
-          } else {
-            error = payload?.sandbox ? 'sandbox' : 'upstream';
-          }
-        } catch {}
-        clearTimeout(abort);
+      let result = await lookupParseApi(q10);
+      if (!result.name) {
+        const vri = await lookupVeriRoute(q10);
+        if (vri.name || (vri.ok && !result.ok)) result = vri;
       }
+      if (!result.name) {
+        const trestle = await lookupTrestle(q10);
+        if (trestle.name || (trestle.ok && !result.ok)) result = trestle;
+      }
+      if (!result.name) {
+        const fallback = await lookupCallerApi(q10);
+        if (fallback.ok || !result.ok) result = fallback;
+      }
+      const { name, ok, error } = result;
       const ttl = name ? 7 * 24 * 3600e3 : ok ? 24 * 3600e3 : 5 * 60e3;
       const entry = { name, ok, error, expires: Date.now() + ttl };
       cnamCache.set(q10, entry);
@@ -162,6 +249,8 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     try { session = verifySessionToken(raw, config.sessionSecret); } catch (error) { throw httpError(error.message || 'Unauthorized', 401); }
     const user = await repo.getSessionUser(session.uid);
     if (Number(session.sv) !== Number(user.session_version)) throw httpError('Session revoked', 401);
+    if (user.status === 'banned') throw httpError('Account banned by operator', 403);
+    if (user.status === 'deleted') throw httpError('Account deleted by operator', 403);
     return user;
   }
 
@@ -218,7 +307,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
     res.setHeader('Content-Security-Policy',
       `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; ` +
-      `img-src 'self' data: blob: https://t.me https://*.telegram.org https://telegram.org; media-src 'self' blob:; connect-src 'self' ${config.sipWssUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
+      `img-src 'self' data: blob: https://t.me https://*.telegram.org https://telegram.org; media-src 'self' blob: data:; connect-src 'self' ${config.sipWssUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
 
     const requestOrigin = req.headers.origin;
     const originAllowed = !requestOrigin || config.allowedOrigins.includes(requestOrigin);
@@ -276,6 +365,8 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         await repo.authReplay(identity.hash);
       }
       const user = await repo.bootstrapUser(identity);
+      if (user.status === 'banned') throw httpError('Account banned by operator', 403);
+      if (user.status === 'deleted') throw httpError('Account deleted by operator', 403);
       return sendJson(res, 200, { token: sessionToken(user, config.sessionSecret), user: publicUser(user) });
     }
 
@@ -407,10 +498,96 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     const orderGet = path.match(/^\/api\/orders\/([\w-]+)$/);
     if (orderGet && method === 'GET') return sendJson(res, 200, publicOrder(await repo.getOrder(user, orderGet[1])));
 
+    if (path === '/api/vouchers/redeem' && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await repo.redeemVoucher(user, { code: body.code, idempotencyKey: body.idempotencyKey }));
+    }
+
     if (path.startsWith('/api/admin')) {
       if (!admin) throw httpError('Forbidden', 403);
       if (path === '/api/admin' && method === 'GET') {
         return sendJson(res, 200, { ...(await repo.adminOverview()), services: { carrier: config.callProvider, payments: config.paymentsProvider, sipupConfigured: Boolean(sipupClient) } });
+      }
+      if (path === '/api/admin/users' && method === 'GET') {
+        return sendJson(res, 200, await repo.adminListUsers({
+          q: url.searchParams.get('q') || '',
+          status: url.searchParams.get('status') || '',
+          includeDeleted: url.searchParams.get('includeDeleted') === 'true' || url.searchParams.get('includeDeleted') === '1',
+          limit: url.searchParams.get('limit') || 50,
+          offset: url.searchParams.get('offset') || 0
+        }));
+      }
+      if (path === '/api/admin/users' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 201, await repo.adminCreateUser({ actorId: user.id, telegramId: body.telegramId, name: body.name }));
+      }
+      const adminUserAdjust = path.match(/^\/api\/admin\/users\/([\w-]+)\/adjust$/);
+      if (adminUserAdjust && method === 'POST') {
+        const body = await readBody(req);
+        const deltaMilli = body.deltaMilli !== undefined ? Number(body.deltaMilli) : Math.round(Number(body.deltaDtk) * 100000);
+        return sendJson(res, 200, await repo.adminAdjustBalance(adminUserAdjust[1], {
+          actorId: user.id, deltaMilli, reason: body.reason, idempotencyKey: body.idempotencyKey
+        }));
+      }
+      const adminUserGet = path.match(/^\/api\/admin\/users\/([\w-]+)$/);
+      if (adminUserGet && method === 'GET') return sendJson(res, 200, await repo.adminUserDetail(adminUserGet[1]));
+      if (adminUserGet && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, await repo.adminUpdateUser(adminUserGet[1], {
+          actorId: user.id, name: body.name, status: body.status, reason: body.reason
+        }));
+      }
+      if (path === '/api/admin/vouchers' && method === 'GET') {
+        return sendJson(res, 200, await repo.adminListVouchers({ status: url.searchParams.get('status') || '', limit: url.searchParams.get('limit') || 300 }));
+      }
+      if (path === '/api/admin/vouchers' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 201, await repo.adminCreateVoucher({
+          actorId: user.id, amountDtk: body.amountDtk, note: body.note, expiresAt: body.expiresAt
+        }));
+      }
+      const voucherRevoke = path.match(/^\/api\/admin\/vouchers\/([\w-]+)\/revoke$/);
+      if (voucherRevoke && method === 'POST') {
+        return sendJson(res, 200, await repo.adminRevokeVoucher(voucherRevoke[1], user.id));
+      }
+      if (path === '/api/admin/finance' && method === 'GET') return sendJson(res, 200, await repo.adminFinance());
+      if (path === '/api/admin/audit' && method === 'GET') {
+        return sendJson(res, 200, await repo.adminAudit({
+          before: url.searchParams.get('before') || null,
+          action: url.searchParams.get('action') || '',
+          limit: url.searchParams.get('limit') || 50
+        }));
+      }
+      if (path === '/api/admin/health' && method === 'GET') return sendJson(res, 200, await repo.adminHealth());
+      if (path === '/api/admin/settings' && method === 'GET') return sendJson(res, 200, await repo.getSettings());
+      if (path === '/api/admin/settings' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, await repo.adminUpdateSettings({
+          actorId: user.id, maintenance: body.maintenance, gatewayState: body.gatewayState,
+          capacityLimit: body.capacityLimit, pollSeconds: body.pollSeconds, reason: body.reason, version: body.version
+        }));
+      }
+      if (path === '/api/admin/orders/archive' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, await repo.adminArchiveOrders({ actorId: user.id, ids: body.ids, scope: body.scope || 'inactive' }));
+      }
+      const orderArchive = path.match(/^\/api\/admin\/orders\/([\w-]+)\/(archive|restore)$/);
+      if (orderArchive && method === 'POST') {
+        return sendJson(res, 200, await repo.adminSetOrderArchived(orderArchive[1], orderArchive[2] === 'archive', user.id));
+      }
+      const adminCallTerminate = path.match(/^\/api\/admin\/calls\/([\w-]+)\/terminate$/);
+      if (adminCallTerminate && method === 'POST') {
+        const body = await readBody(req);
+        const result = await repo.adminRequestEnd(adminCallTerminate[1], user.id, body.reason || 'Admin terminated');
+        if (result.action === 'none' || result.action === 'settled') return sendJson(res, 200, publicCall(result.call));
+        if (config.callProvider === 'mock') {
+          const seconds = result.call.started_at
+            ? Math.min(result.call.max_seconds, Math.floor((Date.now() - new Date(result.call.started_at).getTime()) / 1000)) : 0;
+          return sendJson(res, 200, publicCall(await repo.settleCall(result.call.id, seconds, body.reason || 'Admin terminated')));
+        }
+        try { await provider.hangup(result.call); }
+        catch (error) { throw httpError(`Carrier hangup unconfirmed: ${error.message}`, 502); }
+        return sendJson(res, 202, publicCall(result.call));
       }
       if (path === '/api/admin/rates' && method === 'POST') {
         const body = await readBody(req);

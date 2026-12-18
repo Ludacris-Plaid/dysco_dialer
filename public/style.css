@@ -23,8 +23,8 @@ a{color:var(--mint)}
 .loading span{display:block;color:var(--muted);font-weight:400;font-size:12px;letter-spacing:.8px}
 .header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:12px}
 .brand{display:flex;gap:10px;align-items:center;min-width:0}
-.logo{display:grid;place-items:center;width:42px;height:42px;flex:none;background:linear-gradient(145deg,#20554e,#122b39);border:1px solid #408e82;border-radius:14px;color:var(--mint);font-size:22px}
-.brand strong{display:block;letter-spacing:1.6px;font-size:15px;line-height:1.2}
+.logo{display:grid;place-items:center;width:46px;height:46px;flex:none;background:linear-gradient(145deg,#20554e,#122b39);border:1px solid #408e82;border-radius:14px;color:var(--mint);font-size:24px}
+.brand strong{display:block;letter-spacing:1.6px;font-size:16px;line-height:1.2}
 .online{color:var(--mint);font-size:10px;letter-spacing:.7px}
 .badge{font-size:10px;letter-spacing:.8px;border:1px solid #335068;border-radius:999px;padding:5px 8px;color:var(--muted);white-space:nowrap}
 .small,.muted{color:var(--muted);font-size:12px;line-height:1.45}

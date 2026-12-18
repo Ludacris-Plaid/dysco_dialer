@@ -33,6 +33,8 @@ let calls = [], current = null, summary = null, quote = null, quoteSeq = 0, quot
 let recentCallerIds = [], dialerDestination = '', dialerCallerId = displayDigits(localStorage.getItem('dysco-last-caller-id') || '');
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
+let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = null, adminHealth = null;
+let adminUsersQuery = { q: '', status: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1 };
 let filter = '', range = 'all';
@@ -53,7 +55,8 @@ let cnamTimer = null, cnamCycle = null;
 
 const media = {
   ua: null, registerer: null, registered: false, registerPromise: null, session: null,
-  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null, ringback: null
+  fx: null, fxLoading: null, audioContext: null, micStream: null, micPromise: null, ringback: null,
+  remoteAudioBlocked: false
 };
 
 function haptic(type = 'light') { try { tg?.HapticFeedback?.impactOccurred(type); } catch {} }
@@ -119,10 +122,55 @@ function stopRingback() {
   clearInterval(rb.timer);
   try { rb.gain.gain.value = 0; rb.o1.stop(); rb.o2.stop(); rb.ctx.close(); } catch {}
 }
+function attachRemoteAudio(session) {
+  const audio = $('remote-audio');
+  const pc = session?.sessionDescriptionHandler?.peerConnection;
+  if (!audio || !pc) return false;
+  const tracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio' && t.readyState !== 'ended');
+  if (!tracks.length) return false;
+  const stream = new MediaStream(tracks);
+  if (audio.srcObject !== stream) audio.srcObject = stream;
+  audio.autoplay = true;
+  audio.playsInline = true;
+  audio.muted = held;
+  media.remoteAudioBlocked = false;
+  const played = audio.play();
+  if (played?.catch) played.catch(() => {
+    if (media.session !== session) return;
+    media.remoteAudioBlocked = true;
+    if (!held) toast('Tap screen to enable call audio');
+  });
+  return true;
+}
+function unlockRemoteAudio() {
+  const audio = $('remote-audio');
+  if (!audio || media.session || audio.dataset.unlocked) return;
+  try {
+    audio.muted = true;
+    audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=';
+    audio.play().then(() => {
+      if (media.session && audio.srcObject) return;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      audio.muted = false;
+      audio.dataset.unlocked = '1';
+    }).catch(() => { audio.muted = false; audio.removeAttribute('src'); });
+  } catch { audio.muted = false; }
+}
+function retryRemoteAudio() {
+  const audio = $('remote-audio');
+  if (!audio || !media.session || held) return;
+  if (media.remoteAudioBlocked || !audio.srcObject) {
+    if (!attachRemoteAudio(media.session)) return;
+  } else if (audio.paused) {
+    audio.play().catch(() => {});
+  }
+}
 function ensureMic() {
   if (media.micStream && media.micStream.getAudioTracks().some(track => track.readyState === 'live')) return Promise.resolve(media.micStream);
   if (media.micPromise) return media.micPromise;
-  media.micPromise = navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => { media.micStream = stream; return stream; })
+  media.micPromise = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }).then(stream => { media.micStream = stream; return stream; })
     .finally(() => { media.micPromise = null; });
   return media.micPromise;
 }
@@ -195,9 +243,12 @@ function receiveInvite(invite, sip) {
 function onSessionEstablished(invite) {
   try {
     const pc = invite.sessionDescriptionHandler?.peerConnection;
-    const remoteTrack = pc?.getReceivers().map(r => r.track).find(track => track?.kind === 'audio');
-    const audio = $('remote-audio');
-    if (remoteTrack && audio) { audio.srcObject = new MediaStream([remoteTrack]); audio.play().catch(() => {}); }
+    if (pc && !invite.__dyscoTrackBound) {
+      invite.__dyscoTrackBound = true;
+      pc.addEventListener('track', () => { if (media.session === invite) attachRemoteAudio(invite); });
+    }
+    attachRemoteAudio(invite);
+    setTimeout(() => { if (media.session === invite) attachRemoteAudio(invite); }, 200);
     attachScopeStreams();
     updateCallView();
   } catch (error) { toast(`Audio attachment failed: ${error.message}`); }
@@ -206,7 +257,9 @@ function onSessionTerminated(invite) {
   if (media.session !== invite) return;
   cleanupFx();
   media.session = null;
-  const audio = $('remote-audio'); if (audio) audio.srcObject = null;
+  media.remoteAudioBlocked = false;
+  const audio = $('remote-audio');
+  if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
   updateCallView();
 }
 async function closeMediaSession() {
@@ -218,7 +271,9 @@ async function closeMediaSession() {
     else if (session.state === sip.SessionState.Initial || session.state === sip.SessionState.Establishing) await session.reject?.();
   } catch {}
   cleanupFx();
-  const audio = $('remote-audio'); if (audio) audio.srcObject = null;
+  media.remoteAudioBlocked = false;
+  const audio = $('remote-audio');
+  if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
 }
 async function stopMedia() {
   stopRingback();
@@ -762,8 +817,12 @@ function ensureTimerLoop() {
         const energy = $('metric-energy');
         if (energy && scope) { const v = scope.energy(0); energy.textContent = v == null ? '—' : `${Math.round(v * 100)}%`; }
       }
-    } else if (tab === 'admin' && adminTab === 'health') {
-      /* nothing periodic needed; health refreshes on action */
+    } else if (tab === 'admin' && adminTab === 'health' && adminData?.settings) {
+      const pollMs = Math.max(15000, Number(adminData.settings.poll_seconds || 60) * 1000);
+      if (Date.now() - lastAdminHealthFetch >= pollMs) {
+        lastAdminHealthFetch = Date.now();
+        api('/admin/health').then(data => { adminHealth = data; if (tab === 'admin' && adminTab === 'health') render(); }).catch(() => {});
+      }
     }
   }, 500);
 }
@@ -832,6 +891,9 @@ async function startCall() {
   busy = true; const button = $('start'); if (button) button.disabled = true;
   try {
     haptic('medium');
+    const audio = $('remote-audio');
+    if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
+    media.remoteAudioBlocked = false;
     startRingback();
     if (config.carrier === 'freeswitch') await ensureRegistered();
     localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId));
@@ -878,6 +940,7 @@ async function handleCallEnded(call) {
   await closeMediaSession();
   if (scope) { scope.destroy(); scope = null; }
   summary = call; current = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
+  const audio = $('remote-audio'); if (audio) audio.muted = false;
   ambient?.setMode('idle');
   await Promise.allSettled([refreshMe(), refreshCalls()]);
   render();
@@ -899,7 +962,11 @@ function toggleHold() {
   const sender = localSender();
   if (sender?.track) sender.track.enabled = !muted && !held;
   if (media.fx?.originalTrack) media.fx.originalTrack.enabled = !muted && !held;
-  const audio = $('remote-audio'); if (audio) audio.muted = held;
+  const audio = $('remote-audio');
+  if (audio) {
+    audio.muted = held;
+    if (!held && audio.srcObject) audio.play().catch(() => { media.remoteAudioBlocked = true; attachRemoteAudio(media.session); });
+  }
   haptic(); render();
 }
 function sendDtmf(digit) {
@@ -1002,6 +1069,11 @@ function walletView() {
            <p class="mini-note">Connected time rounds up to the next whole minute. DTK is a prepaid calling credit.</p>
          </div>
        </div>
+       <div class="panel" style="margin-top:14px">
+         <h2>Redeem a voucher</h2>
+         <div class="formrow"><input id="voucher-code" placeholder="DYSCO-10-XXXXXXXX" autocapitalize="characters" aria-label="Voucher code"><button class="primary" data-action="redeem-voucher">Redeem</button></div>
+         <p class="mini-note">One-time code credited to your DTK balance immediately.</p>
+       </div>
        ${pendingOrder ? paymentPanel(pendingOrder) : ''}
        <div class="panel" style="margin-top:14px">
          <h2>Order history</h2>
@@ -1069,7 +1141,7 @@ function startOrderPolling(orderId) {
 /* ---------------- admin ---------------- */
 function adminView() {
   if (!adminData) return head('Admin command center', 'System operations') + `<div class="panel">${empty('Loading admin data…')}</div>`;
-  const sections = [['overview', 'Overview'], ['lines', 'Carrier lines'], ['rates', 'Rates'], ['calls', 'Live calls'], ['invoices', 'Orders'], ['health', 'Health']];
+  const sections = [['overview', 'Overview'], ['users', 'Users'], ['finance', 'Finance'], ['vouchers', 'Vouchers'], ['invoices', 'Invoices'], ['calls', 'Live calls'], ['lines', 'Carrier lines'], ['rates', 'Rates'], ['health', 'Health'], ['controls', 'Controls'], ['audit', 'Audit']];
   return head('Admin command center', 'System operations · live server data')
     + `<div class="tabs" aria-label="Admin sections">${sections.map(([id, label]) => `<button class="${id === adminTab ? 'active' : ''}" data-admin="${id}">${label}</button>`).join('')}</div>`
     + adminContent();
@@ -1096,6 +1168,72 @@ function adminContent() {
           <div class="listrow between"><span>Rates configured</span><b class="mono">${d.rates.length}</b></div>
           <button class="subtle wide" data-admin="health" style="margin-top:10px">Open health</button>
         </div>
+      </div>`;
+  }
+  if (adminTab === 'users') {
+    const list = adminUsers?.users || [];
+    return `<div class="panel">
+        <div class="between wrap"><h2>User management</h2><button class="subtle" data-action="add-user">Create user</button></div>
+        <form id="admin-user-search" class="formrow" style="margin:10px 0">
+          <input id="admin-user-q" name="q" placeholder="Search name or Telegram ID" value="${esc(adminUsersQuery.q)}" aria-label="Search users">
+          <select name="status" aria-label="Filter user status">
+            ${[['', 'All statuses'], ['active', 'Active'], ['suspended', 'Suspended'], ['banned', 'Banned'], ['deleted', 'Deleted']].map(([v, l]) => `<option value="${v}" ${adminUsersQuery.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+          <button class="ghost">Search</button>
+        </form>
+        ${list.length ? table(['User', 'Telegram ID', 'Balance', 'Reserved', 'Calls', 'Status', ''], list.map(u => [
+          esc(u.name),
+          `<span class="mono">${esc(u.telegram_id)}</span>`,
+          `${fmtDtk(u.balance_milli)} DTK`,
+          `${fmtDtk(u.reserved_milli)} DTK`,
+          String(u.call_count ?? 0),
+          chipFor(u.status),
+          btn('Manage', 'manage-user', '', `data-id="${esc(u.id)}"`)
+        ])) : empty('No users match this filter.')}
+        <p class="mini-note">${adminUsers?.total ?? list.length} user(s). Balance adjustments are ledger-backed and require a reason.</p>
+      </div>`;
+  }
+  if (adminTab === 'finance') {
+    const f = adminFinance;
+    if (!f) return `<div class="panel">${empty('Loading finance…')}</div>`;
+    return `<div class="metrics">
+        ${metric('Paid orders', f.paid_orders ?? 0)}
+        ${metric('Gross receipts', usd(f.gross_usd_cents || 0), 'credited orders')}
+        ${metric('Token liabilities', `${fmtDtk(f.liabilities_milli)} DTK`, `${fmtDtk(f.reserved_milli)} reserved`)}
+        ${metric('Call revenue', `${fmtDtk(f.revenue_milli)} DTK`)}
+        ${metric('Adjustments', `${fmtDtk(f.adjustments_milli)} DTK`, 'net signed')}
+        ${metric('Vouchers redeemed', `${fmtDtk(f.vouchers?.redeemed_milli || 0)} DTK`, `${f.vouchers?.redeemed || 0} redeemed`)}
+      </div>
+      <div class="panel"><h2>Voucher inventory</h2>
+        <div class="metrics">
+          ${metric('Available', f.vouchers?.available ?? 0)}
+          ${metric('Redeemed', f.vouchers?.redeemed ?? 0)}
+          ${metric('Revoked', f.vouchers?.revoked ?? 0)}
+          ${metric('Expired', f.vouchers?.expired ?? 0)}
+        </div>
+      </div>
+      <div class="panel" style="margin-top:14px"><h2>Ledger</h2>
+        ${f.ledger?.length ? table(['Date', 'Kind', 'Reference', 'Tenant', 'Change'], f.ledger.map(l => [dateText(l.created_at), esc(l.kind), esc(short(l.reference)), esc(l.tenant_name || '—'), `<span class="${l.delta_milli >= 0 ? 'green' : 'red'}">${l.delta_milli > 0 ? '+' : ''}${fmtDtk(l.delta_milli)} DTK</span>`])) : empty('No ledger entries yet.')}
+      </div>`;
+  }
+  if (adminTab === 'vouchers') {
+    return `<div class="panel"><h2>Create voucher</h2>
+        <div class="formrow">
+          <select id="voucher-denomination" aria-label="Voucher denomination"><option value="10">10 DTK</option><option value="15">15 DTK</option><option value="25">25 DTK</option></select>
+          <input id="voucher-note" placeholder="Optional note" maxlength="200" aria-label="Voucher note">
+          <input id="voucher-expires" type="date" aria-label="Optional expiry date">
+          <button class="primary" data-action="create-voucher">Generate voucher</button>
+        </div>
+        <p class="mini-note">Server-side crypto-random codes: DYSCO-10-XXXXXXXX. One-time use, atomic redemption. DTK credits.</p>
+      </div>
+      <div class="panel" style="margin-top:14px"><h2>Voucher inventory</h2>
+        ${adminVouchers?.length ? table(['Code', 'Value', 'Status', 'Note / expiry', ''], adminVouchers.map(v => [
+          `<span class="mono">${esc(v.code)}</span>`,
+          `${fmtDtk(v.amount_milli)} DTK`,
+          chipFor(v.status),
+          `${esc(v.note || '')}${v.expires_at ? ` · exp ${dateText(v.expires_at)}` : ''}${v.redeemer_name ? ` · by ${esc(v.redeemer_name)}` : ''}`,
+          `${btn('Copy', 'copy-voucher', '', `data-value="${esc(v.code)}"`)}${v.status === 'available' ? ' ' + btn('Revoke', 'revoke-voucher', '', `data-id="${esc(v.id)}"`) : ''}`
+        ])) : empty('No vouchers yet.')}
       </div>`;
   }
   if (adminTab === 'lines') {
@@ -1135,30 +1273,67 @@ function adminContent() {
   }
   if (adminTab === 'calls') {
     return `<div class="panel"><div class="between"><h2>Active calls</h2><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div>
-      ${d.activeCalls.length ? table(['Caller ID', 'Destination', 'State', 'Line', 'Created', ''], d.activeCalls.map(c => [esc(c.caller_id), esc(c.destination), chipFor(c.state), esc(c.gateway_name || '—'), dateText(c.created_at), c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : ''])) : empty('No active calls.')}
+      ${d.activeCalls.length ? table(['Caller ID', 'Destination', 'State', 'Line', 'Created', ''], d.activeCalls.map(c => [esc(c.caller_id), esc(c.destination), chipFor(c.state), esc(c.gateway_name || '—'), dateText(c.created_at), c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : btn('Terminate', 'terminate-call', 'danger', `data-id="${esc(c.id)}"`)])) : empty('No active calls.')}
     </div>
     <div class="panel" style="margin-top:14px"><h2>Reconciliation attention</h2>
       ${d.mismatches.length ? table(['Caller ID', 'Destination', 'CDR', 'State', 'Seconds', 'Charge', ''], d.mismatches.map(c => [esc(c.caller_id), esc(c.destination), esc(c.reconciliation_status), chipFor(c.state), c.seconds ?? '—', `${fmtDtk(c.charge_milli || 0)} DTK`, c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : ''])) : empty('Nothing needs attention.')}
     </div>`;
   }
   if (adminTab === 'invoices') {
-    return `<div class="panel"><h2>Orders</h2>
-      ${d.orders.length ? table(['Order', 'Amount', 'Coin', 'Status', 'Provider', 'Date'], d.orders.map(o => [esc(short(o.id)), usd(o.usd_cents), esc(o.coin.toUpperCase()), orderStatusChip(o), esc(o.provider_id || '—'), dateText(o.created_at)])) : empty('No orders yet.')}
+    const list = d.orders.filter(o => showArchivedOrders || !o.archived_at);
+    return `<div class="panel">
+      <div class="between wrap"><h2>Invoices / orders</h2><div class="row"><button class="subtle" data-action="toggle-archived">${showArchivedOrders ? 'Hide archived' : 'Show archived'}</button><button class="subtle" data-action="archive-inactive">Archive expired / cancelled</button></div></div>
+      <p class="mini-note">Archiving hides inactive invoices from this view; financial and ledger rows are preserved.</p>
+      ${list.length ? table(['Order', 'Amount', 'Coin', 'Status', 'Provider', 'Date', ''], list.map(o => [
+        esc(short(o.id)) + (o.archived_at ? ' <small>archived</small>' : ''),
+        usd(o.usd_cents), esc((o.coin || '').toUpperCase()), orderStatusChip(o), esc(o.provider_id || '—'), dateText(o.created_at),
+        o.archived_at ? btn('Restore', 'restore-order', '', `data-id="${esc(o.id)}"`) : ['expired', 'cancelled', 'failed'].includes(o.status) ? btn('Archive', 'archive-order', '', `data-id="${esc(o.id)}"`) : '—'
+      ])) : empty('No orders yet.')}
     </div>`;
   }
   if (adminTab === 'health') {
+    const h = adminHealth;
     return `<div class="metrics">
-        ${metric('App health', chipFor(health?.ok ? 'online' : 'offline'))}
-        ${metric('Carrier', esc(health?.carrier || config?.carrier || '—'))}
-        ${metric('Payments', esc(health?.payments || config?.payments || '—'))}
-        ${metric('Health checked', lastHealthCheck ? dateText(lastHealthCheck) : '—')}
+        ${metric('Application API', health?.ok ? 'online' : 'offline')}
+        ${metric('Database', h?.db?.ok ? `${h.db.latencyMs} ms` : 'offline', 'ping latency')}
+        ${metric('Gateways', h ? `${h.carrier?.registered ?? 0} / ${h.carrier?.gateways ?? 0}` : '—', 'registered / configured')}
+        ${metric('Channels', h ? `${h.channels?.active ?? 0} / ${h.channels?.capacity ?? 0}` : '—', 'active / capacity')}
+        ${metric('Pending payments', h?.payments?.pending_orders ?? '—')}
+        ${metric('Health checked', h?.checkedAt ? dateText(h.checkedAt) : '—', h ? `poll ${h.settings?.poll_seconds || 60}s` : '')}
       </div>
-      <div class="panel"><div class="between"><h2>Service topology</h2><div class="row"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync SIPUP CDR</button></div></div>
-        ${['Application API', 'Ledger database', 'Carrier signaling', 'Payment callbacks'].map((x, i) => `<div class="listrow between"><span><span class="dot ${health?.ok ? 'green' : 'amber'}" style="margin-right:9px"></span>${x}</span>${chipFor(health?.ok ? 'online' : 'offline')}</div>`).join('')}
-        <p class="mini-note">Health derived from /health and live gateway registration; no simulated telemetry.</p>
+      <div class="panel"><div class="between wrap"><h2>Service topology</h2><div class="row"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync SIPUP CDR</button><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div></div>
+        <div class="listrow between"><span>Carrier provider (${esc(h?.carrier?.provider || '—')})</span>${chipFor(h?.carrier?.configured ? 'online' : 'offline')}</div>
+        <div class="listrow between"><span>Payments provider (${esc(h?.payments?.provider || '—')})</span>${chipFor(h?.payments?.configured ? 'online' : 'offline')}</div>
+        <div class="listrow between"><span>Ledger database</span>${chipFor(h?.db?.ok ? 'online' : 'offline')}</div>
+        <div class="listrow between"><span>Runtime state</span>${chipFor(h?.settings?.maintenance ? 'offline' : (h?.settings?.gateway_state || 'online'))}</div>
+        <p class="mini-note">Health is computed server-side from database, gateway registration, and live channel counts. No simulated latencies.</p>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Gateway registrations</h2>
-        ${d.devices.map(device => `<div class="listrow between"><div><strong>${esc(device.gateway_name)}</strong><small>${esc(device.provider)} · ${esc(device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy</small></div>${chipFor(device.healthy && device.registered ? 'online' : 'offline')}</div>`).join('')}
+        ${d.devices.map(device => `<div class="listrow between"><div><strong>${esc(device.gateway_name)}</strong><small>${esc(device.provider)} · ${esc(device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy</small></div>${chipFor(device.enabled && device.healthy && device.registered ? 'online' : 'offline')}</div>`).join('')}
+      </div>`;
+  }
+  if (adminTab === 'controls') {
+    const st = d.settings || {};
+    return `<div class="panel stack"><h2>System controls</h2>
+        <div class="formrow"><label for="set-state">Gateway state</label>
+          <select id="set-state">${['online', 'busy', 'offline'].map(v => `<option value="${v}" ${st.gateway_state === v ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        </div>
+        <div class="formrow"><label for="set-capacity">Channel capacity</label><input id="set-capacity" type="number" min="1" max="2000" placeholder="Auto" value="${st.capacity_limit ?? ''}"></div>
+        <div class="formrow"><label for="set-poll">Health poll (seconds)</label><input id="set-poll" type="number" min="15" max="3600" value="${st.poll_seconds ?? 60}"></div>
+        <div class="formrow"><label for="set-reason">Reason</label><input id="set-reason" placeholder="Recorded in the audit trail" maxlength="200"></div>
+        <div class="between wrap"><div><b>Maintenance mode</b><p class="muted">${st.maintenance ? 'ACTIVE: new calls paused, active sessions continue.' : 'Off. New calls accepted.'}</p></div><button class="${st.maintenance ? 'primary' : 'danger'}" data-action="toggle-maintenance">${st.maintenance ? 'Disable maintenance' : 'Enable maintenance'}</button></div>
+        <button class="primary" data-action="save-settings">Save controls (v${st.version ?? 1})</button>
+        <p class="mini-note">Gateway state other than online and maintenance mode block new calls; active calls are left alone.</p>
+      </div>`;
+  }
+  if (adminTab === 'audit') {
+    const events = adminAudit?.events || [];
+    return `<div class="panel">
+        <div class="between"><h2>Administrative audit trail</h2><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div>
+        ${events.length ? table(['When', 'Actor', 'Action', 'Target', 'Detail'], events.map(a => [
+          dateText(a.created_at), esc(a.actor_name || 'system'), esc(a.action), esc(short(a.target || '')),
+          `<span class="mono" style="font-size:10px">${esc(JSON.stringify(a.detail || {}).slice(0, 140))}</span>`
+        ])) : empty('No audit events yet.')}
       </div>`;
   }
   return '';
@@ -1186,7 +1361,18 @@ async function loadWalletData() {
   if (!config?.coins?.[selectedCoin]) selectedCoin = Object.keys(config?.coins || {})[0] || 'btc';
   await refreshActiveOrder();
 }
-async function loadAdmin() { adminData = await api('/admin'); }
+async function loadAdmin() {
+  const [overview, users, vouchers, finance, audit, healthData] = await Promise.all([
+    api('/admin'),
+    api(`/admin/users?limit=200&q=${encodeURIComponent(adminUsersQuery.q)}&status=${encodeURIComponent(adminUsersQuery.status)}`),
+    api('/admin/vouchers'),
+    api('/admin/finance'),
+    api('/admin/audit?limit=100'),
+    api('/admin/health')
+  ]);
+  adminData = overview; adminUsers = users; adminVouchers = vouchers; adminFinance = finance; adminAudit = audit; adminHealth = healthData;
+  lastAdminHealthFetch = Date.now();
+}
 
 async function go(nextTab) {
   if (current && !current.ended_at) {
@@ -1201,6 +1387,32 @@ async function go(nextTab) {
     else if (tab === 'admin') { await loadAdmin(); render(); }
   } catch (error) { toast(error.message); render(); }
   if (tab === 'dialer') render();
+}
+
+function openAddUser() {
+  info('Create user', `<div class="stack">
+    <label>Telegram ID<input id="new-user-tg" type="text" inputmode="numeric" placeholder="123456789" aria-label="Telegram ID"></label>
+    <label>Display name<input id="new-user-name" maxlength="100" placeholder="Caller name" aria-label="Display name"></label>
+    <button class="primary wide" data-action="save-user">Create user</button>
+  </div>
+  <p class="mini-note">The account is matched by Telegram ID when this user opens the Mini App.</p>`);
+}
+function openUserDetail(detail) {
+  const u = detail.user;
+  adminUserDetail = detail;
+  info(`Manage ${u.name}`, `<p class="muted">Telegram ID <span class="mono">${esc(u.telegram_id)}</span> · ${chipFor(u.status)}${u.unlimited_calls ? ' · unlimited' : ''}</p>
+    <div class="small muted">Balance ${fmtDtk(u.balance_milli)} DTK · Reserved ${fmtDtk(u.reserved_milli)} DTK · ${detail.calls.length} recent calls · ${detail.contacts.length} contacts</div>
+    <div class="stack" style="margin-top:10px">
+      <label>Display name<input id="edit-user-name" value="${esc(u.name)}" maxlength="100"></label>
+      <label>Status<select id="edit-user-status">${['active', 'suspended', 'banned', 'deleted'].map(st => `<option value="${st}" ${u.status === st ? 'selected' : ''}>${st}</option>`).join('')}</select></label>
+      <input id="edit-user-reason" placeholder="Status reason (optional)" maxlength="200">
+      <button class="ghost" data-action="update-user" data-id="${esc(u.id)}">Save user</button>
+      <label style="margin-top:6px">Adjust tokens (DTK, signed)<input id="adjust-delta" type="number" step="0.01" placeholder="e.g. 10 or -5"></label>
+      <input id="adjust-reason" placeholder="Adjustment reason (required)" maxlength="200">
+      <button class="primary" data-action="adjust-user" data-id="${esc(u.id)}">Apply balance change</button>
+    </div>
+    ${detail.contacts.length ? `<div class="overline" style="margin-top:12px">Saved contacts / numbers</div><div class="small">${detail.contacts.slice(0, 10).map(c => `${esc(c.name)} · <span class="mono">${esc(c.number)}</span>`).join('<br>')}</div>` : ''}
+    ${detail.callerIds?.length ? `<div class="overline" style="margin-top:12px">Recent caller IDs</div><div class="small mono">${detail.callerIds.slice(0, 8).map(c => esc(c.caller_id)).join(' · ')}</div>` : ''}`);
 }
 
 /* ---------------- profile ---------------- */
@@ -1315,6 +1527,76 @@ document.addEventListener('click', async e => {
       case 'health-refresh': await api('/admin/carrier/health', {}); toast('Carrier health refreshed'); await refreshHealth(); await loadAdmin(); render(); break;
       case 'cdr-sync': { const result = await api('/admin/cdr/sync', { days: 1 }); toast(`CDR rows processed: ${result.imported}`); await loadAdmin(); render(); break; }
       case 'admin-refresh': await loadAdmin(); render(); break;
+      case 'add-user': openAddUser(); break;
+      case 'save-user': {
+        const tg = ($('new-user-tg')?.value || '').trim(), name = ($('new-user-name')?.value || '').trim();
+        if (!tg || !name) throw Error('Telegram ID and name are required');
+        await api('/admin/users', { telegramId: tg, name });
+        $('modal').close(); toast('User created'); await loadAdmin(); render(); break;
+      }
+      case 'manage-user': { const detail = await api(`/admin/users/${id}`); openUserDetail(detail); break; }
+      case 'update-user': {
+        const name = ($('edit-user-name')?.value || '').trim();
+        const status = $('edit-user-status')?.value;
+        const reason = ($('edit-user-reason')?.value || '').trim();
+        await api(`/admin/users/${id}`, { name, status, reason });
+        $('modal').close(); toast('User updated'); await loadAdmin(); render(); break;
+      }
+      case 'adjust-user': {
+        const raw = ($('adjust-delta')?.value || '').trim();
+        const reason = ($('adjust-reason')?.value || '').trim();
+        const dtk = Number(raw);
+        if (!raw || !Number.isFinite(dtk) || dtk === 0) throw Error('Enter a non-zero DTK adjustment');
+        if (!reason) throw Error('Adjustment reason required');
+        const deltaMilli = Math.round(dtk * 100000);
+        const result = await api(`/admin/users/${id}/adjust`, { deltaMilli, reason, idempotencyKey: crypto.randomUUID() });
+        $('modal').close(); toast(`${result.replayed ? 'Already applied: ' : ''}${dtk > 0 ? '+' : ''}${dtk} DTK`); await loadAdmin(); render(); break;
+      }
+      case 'create-voucher': {
+        const amountDtk = Number($('voucher-denomination')?.value || 10);
+        const note = ($('voucher-note')?.value || '').trim();
+        const dateVal = $('voucher-expires')?.value || '';
+        const expiresAt = dateVal ? new Date(`${dateVal}T23:59:59`).toISOString() : undefined;
+        const voucher = await api('/admin/vouchers', { amountDtk, note, expiresAt });
+        await loadAdmin(); render();
+        info('Voucher created', `<p class="muted">${fmtDtk(voucher.amount_milli)} DTK</p><div class="address" style="margin:8px 0"><strong>${esc(voucher.code)}</strong></div>${btn('Copy code', 'copy-voucher', 'primary wide', `data-value="${esc(voucher.code)}"`)}`);
+        break;
+      }
+      case 'copy-voucher': try { await navigator.clipboard.writeText(v); toast('Voucher copied'); } catch { info('Voucher code', `<input readonly value="${esc(v)}" aria-label="Voucher code">`); } break;
+      case 'revoke-voucher': await api(`/admin/vouchers/${id}/revoke`, {}); toast('Voucher revoked'); await loadAdmin(); render(); break;
+      case 'redeem-voucher': {
+        const code = ($('voucher-code')?.value || '').trim();
+        if (!code) throw Error('Enter a voucher code');
+        const res = await api('/vouchers/redeem', { code, idempotencyKey: crypto.randomUUID() });
+        toast(`+${fmtDtk(res.amount_milli)} DTK redeemed`); await Promise.all([refreshMe(), refreshWallet()]); render(); break;
+      }
+      case 'toggle-archived': showArchivedOrders = !showArchivedOrders; render(); break;
+      case 'archive-inactive': { const r = await api('/admin/orders/archive', { scope: 'inactive' }); toast(`Archived ${r.updated} order(s)`); await loadAdmin(); render(); break; }
+      case 'archive-order': await api(`/admin/orders/${id}/archive`, {}); await loadAdmin(); render(); break;
+      case 'restore-order': await api(`/admin/orders/${id}/restore`, {}); await loadAdmin(); render(); break;
+      case 'terminate-call': {
+        const why = window.prompt('Reason for terminating this call:', 'Admin terminated');
+        if (why === null) return;
+        await api(`/admin/calls/${id}/terminate`, { reason: why || 'Admin terminated' });
+        toast('Call terminated'); await Promise.all([refreshCalls(), loadAdmin()]); render(); break;
+      }
+      case 'toggle-maintenance': {
+        const current = Boolean(adminData?.settings?.maintenance);
+        const reason = ($('set-reason')?.value || '').trim() || (current ? 'Maintenance disabled by admin' : 'Maintenance enabled by admin');
+        await api('/admin/settings', { maintenance: !current, reason, version: adminData?.settings?.version });
+        toast(`Maintenance ${!current ? 'enabled' : 'disabled'}`); await loadAdmin(); render(); break;
+      }
+      case 'save-settings': {
+        const st = adminData?.settings || {};
+        const reason = ($('set-reason')?.value || '').trim();
+        if (!reason) throw Error('Reason required');
+        const capacityRaw = ($('set-capacity')?.value || '').trim();
+        const capacityLimit = capacityRaw === '' ? null : Number(capacityRaw);
+        const pollSeconds = Number($('set-poll')?.value);
+        const gatewayState = $('set-state')?.value;
+        await api('/admin/settings', { maintenance: Boolean(st.maintenance), gatewayState, capacityLimit, pollSeconds, reason, version: st.version });
+        toast('System controls saved'); await loadAdmin(); render(); break;
+      }
       case 'resolve': { const raw = window.prompt('Verified billable seconds for this call:', '0'); if (raw === null) return; await api(`/admin/calls/${id}/resolve`, { seconds: Number(raw) }); toast('Call settled'); await loadAdmin(); render(); break; }
       case 'logout': { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); location.reload(); break; }
     }
@@ -1332,6 +1614,10 @@ document.addEventListener('submit', async e => {
       await api('/admin/rates', { prefix: form.get('prefix'), label: form.get('label'), rate: Number(form.get('rate')), providerCost: Number(form.get('providerCost')), enabled: true });
       toast('Rate saved'); await loadAdmin(); render();
     } catch (error) { toast(error.message); }
+  } else if (e.target.id === 'admin-user-search') {
+    e.preventDefault(); const form = new FormData(e.target);
+    adminUsersQuery = { q: String(form.get('q') || '').trim(), status: String(form.get('status') || '') };
+    try { await loadAdmin(); render(); } catch (error) { toast(error.message); }
   } else if (e.target.id === 'line-form') {
     e.preventDefault(); const form = new FormData(e.target);
     try {
@@ -1348,6 +1634,9 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => { if (e.target.id === 'range') { range = e.target.value; render(); } });
 if ($('modal')) $('modal').addEventListener('cancel', () => { modalAction = null; });
+for (const event of ['pointerdown', 'touchstart', 'keydown']) {
+  document.addEventListener(event, () => { unlockRemoteAudio(); retryRemoteAudio(); }, { capture: true, passive: true });
+}
 
 window.addEventListener('pagehide', () => {
   if (!current || current.ended_at || !token) return;

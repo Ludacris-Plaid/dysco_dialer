@@ -1,4 +1,13 @@
 const bool = (value, fallback = false) => value === undefined ? fallback : /^(1|true|yes)$/i.test(String(value));
+const DEFAULT_ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+function parseIceServers(value) {
+  if (!value) return DEFAULT_ICE_SERVERS;
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.length) return parsed;
+  } catch {}
+  return DEFAULT_ICE_SERVERS;
+}
 
 function required(value, name, errors) {
   if (!value) errors.push(`${name} is required`);
@@ -27,7 +36,9 @@ export function loadConfig(env = process.env) {
     sessionSecret: env.SESSION_SECRET || (dev ? 'development-only-session-secret-change-me-32chars' : ''),
     telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
     telegramBotUsername: env.TELEGRAM_BOT_USERNAME || '',
+    parseApiKey: env.PARSEAPI_KEY || '',
     vriApiKey: env.VRI_API_KEY || '',
+    trestleApiKey: env.TRESTLE_API_KEY || '',
     ownerTelegramId: env.OWNER_TELEGRAM_ID || '',
     devAuth: dev && bool(env.DEV_AUTH, true),
     devTelegramId: env.DEV_TELEGRAM_ID || '900000001',
@@ -38,7 +49,7 @@ export function loadConfig(env = process.env) {
     workerPollMs: Math.max(50, Number(env.CALL_WORKER_POLL_MS || 300)),
     sipDomain: env.SIP_DOMAIN || 'dysco.local',
     sipWssUrl: env.SIP_WSS_URL || '',
-    iceServers: JSON.parse(env.ICE_SERVERS_JSON || '[]'),
+    iceServers: parseIceServers(env.ICE_SERVERS_JSON),
     freeswitch: {
       host: env.FREESWITCH_ESL_HOST || '127.0.0.1',
       port: Number(env.FREESWITCH_ESL_PORT || 8021),
