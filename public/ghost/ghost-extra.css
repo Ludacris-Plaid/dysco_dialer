@@ -272,3 +272,12 @@ body.call-page footer{padding:5px 8px 6px}
 body.call-page .video-call .video-stage{padding:0;overflow:hidden;background:#05060a;border-color:#3a3348}
 .video-stage video{display:block;width:100%;max-height:46dvh;background:#000;object-fit:contain}
 .video-placeholder{display:grid;place-items:center;min-height:180px;color:var(--muted);font:11px var(--mono)}
+
+
+/* Caller ID lock button */
+.dialer-page .caller-row{display:flex;align-items:center;gap:8px}
+.dialer-page .caller-row .input-wrap{flex:1;min-width:0}
+.dialer-page .lock-btn{flex:0 0 auto;width:48px;min-width:48px;height:58px;min-height:58px;padding:0;font-size:20px;line-height:1;border-radius:8px;background:rgba(12,14,22,.72);border:1px solid #3a3a4d;color:#8e93a8}
+.dialer-page .lock-btn:hover:not(:disabled){border-color:var(--violet)}
+.dialer-page .lock-btn.locked{color:#eadfff;border-color:var(--violet);background:rgba(44,32,67,.7);box-shadow:0 0 16px rgba(185,138,255,.22)}
+@media(max-width:500px){.dialer-page .lock-btn{height:54px;min-height:54px;width:46px;min-width:46px;font-size:18px}}

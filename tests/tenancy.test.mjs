@@ -94,3 +94,19 @@ test('tenant tiers isolate users and admin is only the configured owner', async 
     await ctx.close();
   }
 });
+
+test('locked caller id is per-user and survives reload', async () => {
+  const ctx = await setupTestApp({ configOverrides: { TELEGRAM_BOT_TOKEN: 'test-bot-token-123' } });
+  try {
+    const client = await httpClient(ctx.base);
+    const auth = await client.request('/auth', { body: {} });
+    client.setToken(auth.data.token);
+    const locked = await client.request('/me/locked-caller-id', { body: { callerId: '17805550100' } });
+    assert.equal(locked.status, 200);
+    assert.equal(locked.data.locked_caller_id, '17805550100');
+    const me = await client.request('/me');
+    assert.equal(me.data.user.locked_caller_id, '17805550100');
+    const unlocked = await client.request('/me/locked-caller-id', { body: { callerId: null } });
+    assert.equal(unlocked.data.locked_caller_id, null);
+  } finally { await ctx.close(); }
+});

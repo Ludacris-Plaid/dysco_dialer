@@ -39,6 +39,7 @@ let activeField = 'destination';
 let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0 };
 let audioOutputs = [], audioOutputId = '';
+let lockedCallerId = null;
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
 let videoApp = 'telegram';
@@ -766,9 +767,12 @@ function dialer() {
       <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
       <div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
-        <div class="input-wrap">
-          <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
-          <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>
+        <div class="caller-row">
+          <div class="input-wrap">
+            <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
+            <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>
+          </div>
+          <button class="lock-btn ${lockedCallerId ? 'locked' : ''}" data-action="toggle-lock" aria-label="${lockedCallerId ? 'Unlock caller ID' : 'Lock caller ID'}" title="${lockedCallerId ? 'Caller ID locked — tap to unlock' : 'Lock this caller ID for future calls'}">${lockedCallerId ? '🔒' : '🔓'}</button>
         </div>
       </div>
       <div class="field-stack" data-field-wrap="destination">
@@ -1188,12 +1192,16 @@ async function handleCallEnded(call) {
   ambient?.setMode('idle');
   await Promise.allSettled([refreshMe(), refreshCalls()]);
   const toastEl = $('toast'); if (toastEl) toastEl.style.display = 'none';
-  dialerCallerId = '';
   dialerDestination = '';
   cnamPreviewName = null;
-  localStorage.removeItem('dysco-last-caller-id');
+  if (lockedCallerId) {
+    dialerCallerId = displayDigits(lockedCallerId);
+  } else {
+    dialerCallerId = '';
+    localStorage.removeItem('dysco-last-caller-id');
+  }
   const callerInput = $('caller-id'), destInput = $('number');
-  if (callerInput) callerInput.value = '';
+  if (callerInput) callerInput.value = dialerCallerId;
   if (destInput) destInput.value = '';
   postCall = call;
   clearTimeout(postCallTimer);
@@ -1662,13 +1670,30 @@ function adminContent() {
 }
 
 /* ---------------- data refresh ---------------- */
-async function refreshMe() { me = await api('/me'); }
+async function refreshMe() {
+  me = await api('/me');
+  lockedCallerId = me?.user?.locked_caller_id || null;
+  if (lockedCallerId && !dialerCallerId) dialerCallerId = displayDigits(lockedCallerId);
+}
 async function refreshCalls() {
   calls = await api('/calls');
   recentCallerIds = [...new Set(calls.map(c => c.caller_id).filter(Boolean))].slice(0, 8);
   if (!summary) summary = calls.find(c => c.ended_at && c.started_at) || null;
 }
 async function refreshContacts() { contacts = await api('/contacts'); }
+async function toggleCallerLock() {
+  try {
+    if (lockedCallerId) {
+      await api('/me/locked-caller-id', { callerId: null });
+      lockedCallerId = null; toast('Caller ID unlocked');
+    } else {
+      if (!validCaller()) throw Error('Enter a caller ID first');
+      const res = await api('/me/locked-caller-id', { callerId: toE164(dialerCallerId) });
+      lockedCallerId = res.locked_caller_id; toast(`Caller ID locked: ${displayDigits(lockedCallerId)}`);
+    }
+    render();
+  } catch (error) { toast(error.message); }
+}
 async function refreshVideoModels() { if (!config?.videoEnabled) return; videoModels = await api('/video/models').catch(() => []); }
 async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
@@ -1846,6 +1871,7 @@ document.addEventListener('click', async e => {
       case 'fx': fxOpen = !fxOpen; render(); if (fxOpen) applyFxSettings().catch(error => toast(error.message)); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;
+      case 'toggle-lock': await toggleCallerLock(); break;
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
