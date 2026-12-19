@@ -313,6 +313,7 @@ function onSessionEstablished(invite) {
     attachRemoteAudio(invite);
     attachWebAudioPlayback(invite);
     setTimeout(() => { if (media.session === invite) { attachRemoteAudio(invite); attachWebAudioPlayback(invite); } }, 250);
+    if (fxActive() || fxOpen) applyFxSettings().catch(() => {});
     attachScopeStreams();
     updateCallView();
   } catch (error) { toast(`Audio attachment failed: ${error.message}`); }
@@ -380,6 +381,9 @@ async function attachScopeStreams() {
 }
 
 /* ---------------- voice FX ---------------- */
+function fxActive() {
+  return Math.abs(Number(fxSettings.semitones || 0)) > 0.01 || Number(fxSettings.clarity || 0) > 0.01 || Math.abs(Number(fxSettings.gain || 1) - 1) > 0.01;
+}
 async function ensureFx() {
   if (media.fx) return media.fx;
   if (config.carrier === 'mock') throw Error('Voice FX needs live browser media');
@@ -406,6 +410,7 @@ async function ensureFx() {
   return media.fxLoading;
 }
 async function applyFxSettings() {
+  if (!media.session) { updateCallView(); return; }
   try {
     const fx = await ensureFx();
     fx.node.parameters.get('semitones').value = fxSettings.semitones;
@@ -828,6 +833,7 @@ function backspaceKey() {
 }
 function callScreen() {
   const c = current, active = c.state === 'connected';
+  const live = Boolean(media.session) && config.carrier !== 'mock';
   const callMinute = c.started_at ? c.rate_milli_per_min / 100000 : 0;
   return head('Live communications', 'Dysco Signal Intelligence · live media') + `
   <div class="active-call stack">
@@ -857,11 +863,11 @@ function callScreen() {
         <div class="panel metric"><div class="overline">Codec</div><strong id="metric-codec" style="font-size:16px">—</strong><small>Negotiated</small></div>
       </div>
       <div class="call-controls">
-        ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!active || config.carrier === 'mock') ? 'disabled' : ''}`)}
+        ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
         ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || config.carrier === 'mock') ? 'disabled' : ''}`)}
-        ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!active || config.carrier === 'mock') ? 'disabled' : ''}`)}
-        ${btn('Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!active || config.carrier === 'mock') ? 'disabled' : ''}`)}
-        ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${!active ? 'disabled' : ''}`)}
+        ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!live) ? 'disabled' : ''}`)}
+        ${btn(fxActive() ? 'Voice FX ●' : 'Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!live) ? 'disabled' : ''}`)}
+        ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${(!live && !active) ? 'disabled' : ''}`)}
         ${config.carrier === 'mock' ? '' : btn('Media info', 'media-info', '', 'disabled title="Shown in the Signal Intelligence panel"')}
       </div>
       ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
@@ -928,6 +934,7 @@ function updateCallView() {
   if (next) next.textContent = active ? `Next minute in ${Math.max(0, Math.ceil((callElapsed(current) + 1) / 60) * 60 - callElapsed(current))}s` : '';
   const end = $('end'); if (end) end.disabled = busy || current.state === 'ending' || current.state === 'review';
   const mock = config?.carrier === 'mock';
+  const live = Boolean(media.session) && !mock;
   const ctl = (action, enabled, label, pressed) => {
     const b = document.querySelector(`.call-controls button[data-action="${action}"]`);
     if (!b) return;
@@ -935,11 +942,11 @@ function updateCallView() {
     if (label !== undefined) b.innerHTML = label;
     if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
   };
-  ctl('mute', active && !mock, muted ? 'Unmute' : 'Mute', muted);
+  ctl('mute', live, muted ? 'Unmute' : 'Mute', muted);
   ctl('hold', active && !mock, held ? 'Resume' : 'Hold', held);
-  ctl('dtmf', active && !mock, 'Keypad', dtmfOpen);
-  ctl('fx', active && !mock, 'Voice FX', fxOpen);
-  ctl('speaker', active, audioOutputId && audioOutputs.length ? `Speaker · ${audioOutputs.find(d => d.deviceId === audioOutputId)?.label?.slice(0, 14) || 'out'}` : 'Speaker', false);
+  ctl('dtmf', live, 'Keypad', dtmfOpen);
+  ctl('fx', live, fxActive() ? 'Voice FX ●' : 'Voice FX', fxOpen);
+  ctl('speaker', live || active, audioOutputId && audioOutputs.length ? `Speaker · ${audioOutputs.find(d => d.deviceId === audioOutputId)?.label?.slice(0, 14) || 'out'}` : 'Speaker', false);
   const liveChip = document.querySelector('.signal-live-chip');
   if (liveChip) liveChip.textContent = media.session ? 'LIVE' : 'WAITING';
   if (scope) { scope.active = active; scope.muted = muted; scope.held = held; }
@@ -1268,12 +1275,13 @@ async function toggleSpeaker() {
   haptic(); render();
 }
 function toggleMute() {
-  if (current?.state !== 'connected' || config.carrier === 'mock') return;
+  if (config.carrier === 'mock') return;
   const sender = localSender();
-  if (!sender?.track) return toast('Media is not ready yet');
+  if (!sender?.track && !media.fx) return toast('Media is not ready yet');
   muted = !muted;
-  sender.track.enabled = !muted && !held;
+  if (sender?.track) sender.track.enabled = !muted && !held;
   if (media.fx?.originalTrack) media.fx.originalTrack.enabled = !muted && !held;
+  if (media.fx?.processedTrack) media.fx.processedTrack.enabled = !muted && !held;
   haptic(); render();
 }
 function toggleHold() {
