@@ -1,8 +1,8 @@
 class DyscoFxProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
-      { name: 'semitones', defaultValue: 0, minValue: -9, maxValue: 9, automationRate: 'k-rate' },
-      { name: 'gain', defaultValue: 1, minValue: 0.2, maxValue: 2.5, automationRate: 'k-rate' },
+      { name: 'semitones', defaultValue: 0, minValue: -12, maxValue: 12, automationRate: 'k-rate' },
+      { name: 'gain', defaultValue: 1, minValue: 0.2, maxValue: 3, automationRate: 'k-rate' },
       { name: 'clarity', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
     ];
   }

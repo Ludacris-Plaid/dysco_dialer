@@ -414,9 +414,9 @@ async function ensureFx() {
 function applyFxPreset(name) {
   const presets = {
     clean: { semitones: 0, gain: 1, clarity: 0.55 },
-    deep: { semitones: -3.5, gain: 1.15, clarity: 0.35 },
-    bright: { semitones: 2.5, gain: 1.05, clarity: 0.45 },
-    robot: { semitones: -5, gain: 1, clarity: 0.15 },
+    deep: { semitones: -5.5, gain: 1.2, clarity: 0.35 },
+    bright: { semitones: 4, gain: 1.1, clarity: 0.45 },
+    robot: { semitones: -7, gain: 1, clarity: 0.15 },
     reset: { semitones: 0, gain: 1, clarity: 0 }
   };
   const preset = presets[name];
@@ -891,8 +891,8 @@ function callScreen() {
       ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
       <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
       ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? keys('send-dtmf') : ''}${fxOpen ? `<div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
-        <label>Semitones <input id="fx-sem" type="range" min="-9" max="9" step="0.5" value="${fxSettings.semitones}"></label>
-        <label>Gain <input id="fx-gain" type="range" min="0.2" max="2.5" step="0.05" value="${fxSettings.gain}"></label>
+        <label>Semitones <input id="fx-sem" type="range" min="-12" max="12" step="0.5" value="${fxSettings.semitones}"></label>
+        <label>Gain <input id="fx-gain" type="range" min="0.2" max="3" step="0.05" value="${fxSettings.gain}"></label>
         <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
       </div>` : ''}</div>` : ''}
     </div>
@@ -1881,7 +1881,7 @@ function profileView() {
       <div class="panel" style="margin-top:14px">
         <div class="between"><h2>Call recordings</h2><span class="muted" style="font-size:11px">last 3 kept unless saved</span></div>
         ${recordings.length ? recordings.map(r => `<div class="listrow rec-row"><div class="between" style="align-items:flex-start"><div><b class="mono">${esc(r.destination || 'call')}</b><small class="muted">${dateText(r.created_at)} · ${clock(r.seconds || r.call_seconds || 0)} · ${(Number(r.bytes || 0) / 1024).toFixed(0)} KB ${r.saved ? '· <span class="green">saved</span>' : ''}</small></div>
-          <div class="row"><button class="ghost small-btn" data-action="play-recording" data-id="${esc(r.id)}">Play</button><button class="ghost small-btn" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? 'Unsave' : 'Save'}</button><button class="ghost small-btn" data-action="delete-recording" data-id="${esc(r.id)}">Delete</button></div></div>
+          <div class="row"><button class="ghost small-btn" data-action="play-recording" data-id="${esc(r.id)}">Play</button><button class="ghost small-btn" data-action="export-recording" data-id="${esc(r.id)}">Export</button><button class="ghost small-btn" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? 'Unsave' : 'Save'}</button><button class="ghost small-btn" data-action="delete-recording" data-id="${esc(r.id)}">Delete</button></div></div>
           <audio id="rec-audio-${esc(r.id)}" controls preload="none" src="/api/recordings/${esc(r.id)}/audio?token=${encodeURIComponent(token || '')}" style="display:none;width:100%;margin-top:6px"></audio></div>`).join('') : empty('No recordings yet.')}
         <p class="mini-note">Recordings start automatically when a call connects. Older unsaved recordings are removed automatically after the newest ${3}.</p>
       </div>
@@ -1965,6 +1965,16 @@ document.addEventListener('click', async e => {
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;
       case 'toggle-lock': await toggleCallerLock(); break;
+      case 'export-recording': {
+        const res = await fetch(`${API_BASE}/recordings/${id}/export`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        if (!res.ok) throw Error('Recording file not available');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = `dysco-recording-${id}.wav`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast('Recording exported');
+        break;
+      }
       case 'play-recording': { const audio = $(`rec-audio-${id}`); if (audio) { const show = audio.style.display === 'none'; audio.style.display = show ? 'block' : 'none'; if (show) { await refreshRecordingBlob(audio, id); audio.play().catch(() => {}); } } break; }
       case 'toggle-save-recording': await api(`/recordings/${id}/save`, { saved: v === '1' }); toast(v === '1' ? 'Recording saved' : 'Recording unsaved'); await refreshRecordings(); render(); break;
       case 'delete-recording': await api(`/recordings/${id}`, undefined, { method: 'DELETE' }); toast('Recording deleted'); await refreshRecordings(); render(); break;

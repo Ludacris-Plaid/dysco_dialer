@@ -588,6 +588,17 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': stat.size, 'Content-Disposition': `inline; filename="dysco-${safeName}"`, 'Cache-Control': 'private, no-store' });
       return createReadStream(file).pipe(res);
     }
+    const recExport = path.match(/^\/api\/recordings\/([\w-]+)\/export$/);
+    if (recExport && method === 'GET') {
+      const rec = await repo.getRecording(user, recExport[1]);
+      const dir = resolve(config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data');
+      const safeName = rec.filename.replace(/[^A-Za-z0-9._-]/g, '');
+      const file = resolve(dir, safeName);
+      if (!file.startsWith(dir + sep) || !existsSync(file)) throw httpError('Recording file not found', 404);
+      const stat = statSync(file);
+      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': stat.size, 'Content-Disposition': `attachment; filename="dysco-${safeName}"`, 'Cache-Control': 'private, no-store' });
+      return createReadStream(file).pipe(res);
+    }
     const recSave = path.match(/^\/api\/recordings\/([\w-]+)\/save$/);
     if (recSave && method === 'POST') {
       const body = await readBody(req);

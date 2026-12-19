@@ -22,7 +22,7 @@
 .scope-metrics .metric strong{font-size:18px;margin-top:4px}
 .fx-grid{display:grid;gap:8px;margin-top:8px}
 .fx-grid label{font:10px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:1px;display:grid;gap:4px}
-.fx-grid input[type=range]{width:100%;padding:0}
+.fx-grid input[type=range]{width:100%;padding:0;min-width:0;pointer-events:auto}
 .call-meta{text-align:center;display:grid;gap:5px;margin:8px 0}
 .chip.green{color:var(--green);border-color:var(--green)}
 .chip.amber{color:var(--amber);border-color:var(--amber)}
@@ -221,7 +221,7 @@ body.call-page .shell{overflow:hidden}
 body.call-page main{padding:8px 12px;display:flex;flex-direction:column;overflow:hidden;min-height:0}
 body.call-page .pagehead{display:none}
 body.call-page .active-call{display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;justify-content:space-between;margin:0 auto;max-width:520px;width:100%;padding:2.2dvh 0}
-body.call-page .call-overlays{position:fixed;left:8px;right:8px;bottom:74px;z-index:6;max-height:44dvh;overflow:auto;margin:0;padding:10px 12px;border:1px solid #5a447a;border-radius:12px;background:rgba(14,12,22,.97);box-shadow:0 -12px 40px #000a,0 0 0 100vmax rgba(0,0,0,.35)}
+body.call-page .call-overlays{position:fixed;left:8px;right:8px;bottom:150px;z-index:6;max-height:34dvh;overflow:auto;margin:0;padding:10px 12px;border:1px solid #5a447a;border-radius:12px;background:rgba(14,12,22,.97);box-shadow:0 -12px 40px #000a,0 0 0 100vmax rgba(0,0,0,.35)}
 body.call-page .active-call>.panel{padding:10px 12px}
 body.call-page .active-call h1{font-size:21px;margin:4px 0}
 body.call-page .active-call .overline{font-size:9px}
