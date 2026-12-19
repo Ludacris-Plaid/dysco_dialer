@@ -39,20 +39,29 @@
       this.W = 720; this.H = 320; this.dpr = 1;
       this.frame = requestAnimationFrame(this.tick.bind(this));
     }
-    async attachStreams(local, remote) {
+    async attachStreams(local, remote, sharedCtx = null) {
       this.detach();
       this.mode = 'live';
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
-      this.audioContext = new Ctx();
+      this.ownsContext = !sharedCtx;
+      this.audioContext = sharedCtx || new Ctx();
       try { await this.audioContext.resume(); } catch {}
+      if (this.audioContext.state === 'suspended') {
+        // try once more; if still suspended the UI gesture handler will resume it
+        try { await this.audioContext.resume(); } catch {}
+      }
       this.nodes = [local, remote].map(stream => {
         if (!stream?.getAudioTracks().length) return null;
         const source = this.audioContext.createMediaStreamSource(stream);
         const analyser = this.audioContext.createAnalyser();
         analyser.fftSize = 2048;
         analyser.smoothingTimeConstant = 0.78;
+        const silent = this.audioContext.createGain();
+        silent.gain.value = 0;
         source.connect(analyser);
+        analyser.connect(silent);
+        silent.connect(this.audioContext.destination);
         return {
           source, analyser,
           time: new Float32Array(analyser.fftSize),
@@ -63,7 +72,11 @@
     detach() {
       for (const n of this.nodes) { try { n?.source.disconnect(); n?.analyser.disconnect(); } catch {} }
       this.nodes = [];
-      if (this.audioContext) { try { this.audioContext.close(); } catch {} this.audioContext = null; }
+      if (this.audioContext && this.ownsContext !== false) { try { this.audioContext.close(); } catch {} }
+      this.audioContext = null;
+    }
+    resume() {
+      if (this.audioContext && this.audioContext.state === 'suspended') this.audioContext.resume().catch(() => {});
     }
     setPaused(value) { this.paused = Boolean(value); }
     setGlitch(value) { this.glitches = Boolean(value); }
@@ -82,29 +95,48 @@
     measure() {
       if (this.mode !== 'live') {
         const a = this.phase * tau;
-        this.score = round(56 + 24 * sin(a) + 9 * sin(3 * a + 1) + 6 * cos(5 * a));
+        this.score = Math.max(0, Math.min(100, round(26 + 20 * sin(a) + 8 * sin(3 * a + 1) + 5 * cos(5 * a))));
         this.pitch = 90 + this.score;
         this.jitter = this.score * .023;
         return;
       }
-      const n = this.nodes[0] || this.nodes[1];
-      if (!n) { this.score = 0; this.pitch = 0; this.jitter = 0; return; }
-      n.analyser.getFloatTimeDomainData(n.time);
-      let sum = 0, peak = 0;
-      for (let i = 0; i < n.time.length; i++) {
-        const v = n.time[i];
-        sum += v * v;
-        const av = v < 0 ? -v : v;
-        if (av > peak) peak = av;
+      const local = this.nodes[0];
+      const remote = this.nodes[1];
+      const read = (node) => {
+        if (!node) return { rms: 0, peak: 0 };
+        node.analyser.getFloatTimeDomainData(node.time);
+        let sum = 0, peak = 0;
+        for (let i = 0; i < node.time.length; i++) {
+          const v = node.time[i];
+          sum += v * v;
+          const av = v < 0 ? -v : v;
+          if (av > peak) peak = av;
+        }
+        return { rms: Math.sqrt(sum / node.time.length), peak };
+      };
+      let source = local ? read(local) : { rms: 0, peak: 0 };
+      if (source.rms < 0.001 && remote) {
+        // fall back to inbound audio if the local leg is muted or not flowing
+        const r = read(remote);
+        if (r.rms > source.rms) source = r;
       }
-      const rms = Math.sqrt(sum / n.time.length);
+      const n = local || remote;
+      if (!n) { this.score = 0; this.pitch = 0; this.jitter = 0; return; }
+      const { rms, peak } = source;
       const drive = max(rms, peak * .45);
-      const target = max(1.2, min(14, .58 / max(drive, .004)));
+      // adaptive gain only drives the visual bars; stress score is absolute dBFS
+      const target = max(1.2, min(6, .42 / max(drive, .004)));
       const g = this.gain[0];
       this.gain[0] = g + (target - g) * (target > g ? .12 : .03);
       const level = min(1, rms * this.gain[0]);
       this.rms[0] += (level - this.rms[0]) * .25;
-      this.score = Math.max(0, Math.min(100, round(this.rms[0] * 100)));
+      const dbfs = 20 * Math.log10(max(rms, 0.00001)); // 0 = clipping, -60 = near silence
+      let raw = (dbfs + 46) * 2.2;                       // ~-36 dBFS => 22, -20 => 57
+      if (peak > 0.62) raw += (peak - 0.62) * 90;        // peaks push shouting/screaming upward
+      if (rms < 0.0015) raw = 0;
+      const smooth = this._scoreSmooth ?? raw;
+      this._scoreSmooth = smooth + (raw - smooth) * (raw > smooth ? .5 : .12);
+      this.score = Math.max(0, Math.min(100, round(this._scoreSmooth)));
       const now = performance.now();
       if (now - this.lastPitchAt > 180 && rms > .004) {
         this.lastPitchAt = now;

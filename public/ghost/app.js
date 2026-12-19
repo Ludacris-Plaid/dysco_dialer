@@ -182,6 +182,7 @@ function closeWebAudioPlayback() {
   try { p.source?.disconnect(); p.gain?.disconnect(); p.ctx?.close(); } catch {}
 }
 function unlockRemoteAudio() {
+  scope?.resume?.();
   const audio = $('remote-audio');
   if (!audio || media.session || audio.dataset.unlocked) return;
   try {
@@ -378,7 +379,7 @@ async function attachScopeStreams() {
   const remoteTracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio');
   const local = localTracks.length ? new MediaStream(localTracks) : null;
   const remote = remoteTracks.length ? new MediaStream(remoteTracks) : null;
-  try { await scope.attachStreams(local, remote); } catch { scope.mode = 'live'; }
+  try { await scope.attachStreams(local, remote, media.remotePlayback?.ctx || null); } catch { scope.mode = 'live'; }
 }
 
 /* ---------------- voice FX ---------------- */
@@ -409,6 +410,22 @@ async function ensureFx() {
     return media.fx;
   })().finally(() => { media.fxLoading = null; });
   return media.fxLoading;
+}
+function applyFxPreset(name) {
+  const presets = {
+    clean: { semitones: 0, gain: 1, clarity: 0.55 },
+    deep: { semitones: -3.5, gain: 1.15, clarity: 0.35 },
+    bright: { semitones: 2.5, gain: 1.05, clarity: 0.45 },
+    robot: { semitones: -5, gain: 1, clarity: 0.15 },
+    reset: { semitones: 0, gain: 1, clarity: 0 }
+  };
+  const preset = presets[name];
+  if (!preset) return;
+  fxSettings = { ...preset };
+  if (!fxOpen) fxOpen = true;
+  applyFxSettings().catch(() => {});
+  render();
+  toast(`Voice FX: ${name}`);
 }
 async function applyFxSettings() {
   if (!media.session) { updateCallView(); return; }
@@ -873,7 +890,7 @@ function callScreen() {
       </div>
       ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
       <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
-      ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? keys('send-dtmf') : ''}${fxOpen ? `<div class="fx-grid">
+      ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? keys('send-dtmf') : ''}${fxOpen ? `<div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
         <label>Semitones <input id="fx-sem" type="range" min="-9" max="9" step="0.5" value="${fxSettings.semitones}"></label>
         <label>Gain <input id="fx-gain" type="range" min="0.2" max="2.5" step="0.05" value="${fxSettings.gain}"></label>
         <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
@@ -1944,6 +1961,7 @@ document.addEventListener('click', async e => {
       case 'hold': toggleHold(); break;
       case 'dtmf': dtmfOpen = !dtmfOpen; render(); break;
       case 'fx': fxOpen = !fxOpen; render(); if (fxOpen) applyFxSettings().catch(error => toast(error.message)); break;
+      case 'fx-preset': applyFxPreset(v); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;
       case 'toggle-lock': await toggleCallerLock(); break;
