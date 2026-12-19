@@ -1,4 +1,4 @@
-import { cpSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -73,4 +73,6 @@ if (existsSync(tlsSource)) {
     }
   }
 }
+mkdirSync(join(target, 'recordings'), { recursive: true });
+try { chmodSync(join(target, 'recordings'), 0o777); } catch {}
 console.log(`Rendered FreeSWITCH configuration to ${target}`);
