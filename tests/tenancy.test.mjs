@@ -110,3 +110,23 @@ test('locked caller id is per-user and survives reload', async () => {
     assert.equal(unlocked.data.locked_caller_id, null);
   } finally { await ctx.close(); }
 });
+
+test('locked destination is per-user and validated', async () => {
+  const ctx = await setupTestApp();
+  try {
+    const client = await httpClient(ctx.base);
+    const auth = await client.request('/auth', { body: {} });
+    client.setToken(auth.data.token);
+    const bad = await client.request('/me/locked-destination', { body: { destination: 'abc' } });
+    assert.equal(bad.status, 400);
+    const set = await client.request('/me/locked-destination', { body: { destination: '5873358767' } });
+    assert.equal(set.status, 400); // needs +1 international from client toE164; server normalizeNumber wants +
+    const ok = await client.request('/me/locked-destination', { body: { destination: '+15873358767' } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.locked_destination, '+15873358767');
+    const me = await client.request('/me');
+    assert.equal(me.data.user.locked_destination, '+15873358767');
+    const clear = await client.request('/me/locked-destination', { body: { destination: null } });
+    assert.equal(clear.data.locked_destination, null);
+  } finally { await ctx.close(); }
+});

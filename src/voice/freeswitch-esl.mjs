@@ -112,7 +112,7 @@ export class FreeSwitchESL {
 export class EslEventClient extends EventEmitter {
   constructor({ host = '127.0.0.1', port = 8021, password, timeoutMs = 8000, events = [
     'CHANNEL_ANSWER', 'CHANNEL_BRIDGE', 'CHANNEL_PROGRESS', 'CHANNEL_PROGRESS_MEDIA',
-    'CHANNEL_HANGUP_COMPLETE', 'BACKGROUND_JOB'
+    'CHANNEL_HANGUP_COMPLETE', 'BACKGROUND_JOB', 'CUSTOM'
   ] } = {}) {
     super();
     this.host = host;

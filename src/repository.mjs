@@ -125,7 +125,7 @@ export function createRepository(pool, config) {
   async function me(user) {
     const wallet = (await pool.query('select balance_milli,reserved_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
     return {
-      user: { id: user.id, name: user.name, telegram_id: user.telegram_id, status: user.status || 'active', locked_caller_id: user.locked_caller_id || null },
+      user: { id: user.id, name: user.name, telegram_id: user.telegram_id, status: user.status || 'active', locked_caller_id: user.locked_caller_id || null, locked_destination: user.locked_destination || null },
       tenant: { id: user.tenant_id, name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer' },
       wallet: { balance_milli: wallet.balance_milli, reserved_milli: wallet.reserved_milli, unlimited: Boolean(user.unlimited_calls) }
     };
@@ -862,6 +862,19 @@ export function createRepository(pool, config) {
     };
   }
 
+  async function setLockedDestination(user, value) {
+    let locked = null;
+    if (value !== null && value !== undefined && String(value).trim() !== '') {
+      locked = normalizeNumber(value);
+    }
+    const updated = (await pool.query(
+      'update users set locked_destination=$2, updated_at=now() where id=$1 returning id, locked_destination',
+      [user.id, locked]
+    )).rows[0];
+    await audit(pool, { tenantId: user.tenant_id, actorId: user.id, action: locked ? 'destination.lock' : 'destination.unlock', target: user.id, detail: { locked } });
+    return updated.locked_destination;
+  }
+
   async function setLockedCallerId(user, value) {
     let locked = null;
     if (value !== null && value !== undefined && String(value).trim() !== '') {
@@ -1482,7 +1495,7 @@ export function createRepository(pool, config) {
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
     adminAudit, adminFinance, adminHealth,
-    videoPublic, listFaceModels, createFaceModel, setLockedCallerId, allocateVideoSession, getVideoSession, listVideoSessions,
+    videoPublic, listFaceModels, createFaceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
     updateVideoSession, endVideoSession, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,

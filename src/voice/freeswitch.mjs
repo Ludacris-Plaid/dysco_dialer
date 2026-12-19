@@ -42,6 +42,7 @@ export function buildOriginateCommand({ gateway, destination, callerId, callerNa
     'originate_timeout=30',
     `media_timeout=${(maxSeconds + 20) * 1000}`,
     'media_heartbeat=10',
+    'execute_on_answer=avmd_start',
     'hangup_after_bridge=true',
     'continue_on_fail=false',
     `originate_inline=false`

@@ -39,7 +39,7 @@ let activeField = 'destination';
 let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0 };
 let audioOutputs = [], audioOutputId = '';
-let lockedCallerId = null;
+let lockedCallerId = null, lockedDestination = null;
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
 let videoApp = 'telegram';
@@ -444,10 +444,11 @@ function projectedMilli(call, seconds) {
 function callStatusOf(c) {
   if (!c.ended_at) return c.state === 'connected' ? 'connected' : c.state === 'ringing' ? 'ringing' : 'connecting';
   if (c.state === 'review') return 'review';
+  if (String(c.reason || '').toUpperCase().includes('VOICEMAIL')) return 'voicemail';
   return c.started_at ? 'answered' : 'unanswered';
 }
 function chipFor(v) {
-  const map = { online: 'green', active: 'green', connected: 'green', answered: 'green', finished: 'green', paid: 'green', ready: 'green', redeemed: 'violet', busy: 'amber', suspended: 'amber', expired: 'amber', missed: 'amber', waiting: 'amber', confirming: 'amber', sending: 'amber', partially_paid: 'amber', queued: 'violet', connecting: 'violet', ringing: 'violet', ending: 'amber', review: 'amber', banned: 'red', deleted: 'red', offline: 'red', cancelled: 'red', failed: 'red', revoked: 'red', unanswered: 'amber', creating: 'violet' };
+  const map = { online: 'green', active: 'green', connected: 'green', answered: 'green', finished: 'green', paid: 'green', ready: 'green', redeemed: 'violet', busy: 'amber', suspended: 'amber', expired: 'amber', missed: 'amber', waiting: 'amber', confirming: 'amber', sending: 'amber', partially_paid: 'amber', queued: 'violet', connecting: 'violet', ringing: 'violet', ending: 'amber', review: 'amber', banned: 'red', deleted: 'red', offline: 'red', cancelled: 'red', failed: 'red', revoked: 'red', unanswered: 'amber', creating: 'violet', voicemail: 'cyan' };
   return `<span class="chip ${map[v] || 'violet'}">${esc(v)}</span>`;
 }
 function tierLabel(t) { return t === 'vip' ? 'VIP' : t === 'tester' ? 'Tester' : 'Customer'; }
@@ -777,7 +778,10 @@ function dialer() {
       </div>
       <div class="field-stack" data-field-wrap="destination">
         <label for="number">Destination number</label>
-        <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
+        <div class="caller-row">
+          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
+          <button class="lock-btn ${lockedDestination ? 'locked' : ''}" data-action="toggle-dest-lock" aria-label="${lockedDestination ? 'Unlock destination' : 'Lock destination'}" title="${lockedDestination ? 'Destination locked — tap to unlock' : 'Lock this destination for future calls'}">${lockedDestination ? '🔒' : '🔓'}</button>
+        </div>
       </div>
       ${dialKeys()}
       <div class="dial-mode-row">
@@ -1210,7 +1214,6 @@ async function handleCallEnded(call) {
   ambient?.setMode('idle');
   await Promise.allSettled([refreshMe(), refreshCalls()]);
   const toastEl = $('toast'); if (toastEl) toastEl.style.display = 'none';
-  dialerDestination = '';
   cnamPreviewName = null;
   if (lockedCallerId) {
     dialerCallerId = displayDigits(lockedCallerId);
@@ -1218,9 +1221,14 @@ async function handleCallEnded(call) {
     dialerCallerId = '';
     localStorage.removeItem('dysco-last-caller-id');
   }
+  if (lockedDestination) {
+    dialerDestination = displayDigits(lockedDestination);
+  } else {
+    dialerDestination = '';
+  }
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
-  if (destInput) destInput.value = '';
+  if (destInput) destInput.value = dialerDestination;
   postCall = call;
   clearTimeout(postCallTimer);
   postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
@@ -1691,7 +1699,9 @@ function adminContent() {
 async function refreshMe() {
   me = await api('/me');
   lockedCallerId = me?.user?.locked_caller_id || null;
+  lockedDestination = me?.user?.locked_destination || null;
   if (lockedCallerId && !dialerCallerId) dialerCallerId = displayDigits(lockedCallerId);
+  if (lockedDestination && !dialerDestination) dialerDestination = displayDigits(lockedDestination);
 }
 async function refreshCalls() {
   calls = await api('/calls');
@@ -1708,6 +1718,19 @@ async function toggleCallerLock() {
       if (!validCaller()) throw Error('Enter a caller ID first');
       const res = await api('/me/locked-caller-id', { callerId: toE164(dialerCallerId) });
       lockedCallerId = res.locked_caller_id; toast(`Caller ID locked: ${displayDigits(lockedCallerId)}`);
+    }
+    render();
+  } catch (error) { toast(error.message); }
+}
+async function toggleDestinationLock() {
+  try {
+    if (lockedDestination) {
+      await api('/me/locked-destination', { destination: null });
+      lockedDestination = null; toast('Destination unlocked');
+    } else {
+      if (!validDestination()) throw Error('Enter a valid destination first');
+      const res = await api('/me/locked-destination', { destination: toE164(dialerDestination) });
+      lockedDestination = res.locked_destination; toast(`Destination locked: ${displayDigits(lockedDestination)}`);
     }
     render();
   } catch (error) { toast(error.message); }
@@ -1890,6 +1913,7 @@ document.addEventListener('click', async e => {
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;
       case 'toggle-lock': await toggleCallerLock(); break;
+      case 'toggle-dest-lock': await toggleDestinationLock(); break;
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;

@@ -277,6 +277,7 @@ body.call-page .video-call .video-stage{padding:0;overflow:hidden;background:#05
 /* Caller ID lock button */
 .dialer-page .caller-row{display:flex;align-items:center;gap:8px}
 .dialer-page .caller-row .input-wrap{flex:1;min-width:0}
+.dialer-page .caller-row>.dial-input{flex:1;min-width:0}
 .dialer-page .lock-btn{flex:0 0 auto;width:48px;min-width:48px;height:58px;min-height:58px;padding:0;font-size:20px;line-height:1;border-radius:8px;background:rgba(12,14,22,.5);border:1px solid #33333f;color:#6b7082;opacity:.5;filter:grayscale(1);transition:opacity .15s,border-color .15s,box-shadow .15s,filter .15s}
 .dialer-page .lock-btn:hover:not(:disabled){border-color:var(--violet)}
 .dialer-page .lock-btn.locked{color:#eadfff;border-color:var(--violet);background:rgba(44,32,67,.85);box-shadow:0 0 18px rgba(185,138,255,.35),inset 0 1px #ffffff14;opacity:1;filter:none}

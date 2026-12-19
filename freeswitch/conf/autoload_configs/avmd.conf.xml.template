@@ -1,0 +1,16 @@
+<configuration name="avmd.conf" description="AVMD voicemail beep detection">
+  <settings>
+    <param name="debug" value="0"/>
+    <param name="report_status" value="1"/>
+    <param name="fast_math" value="1"/>
+    <param name="require_continuous_streak" value="1"/>
+    <param name="sample_n_continuous_streak" value="3"/>
+    <param name="sample_n_to_skip" value="0"/>
+    <param name="require_continuous_streak_amp" value="1"/>
+    <param name="sample_n_continuous_streak_amp" value="3"/>
+    <param name="simplified_estimation" value="1"/>
+    <param name="inbound_channel" value="0"/>
+    <param name="outbound_channel" value="1"/>
+    <param name="detection_mode" value="2"/>
+  </settings>
+</configuration>

@@ -153,6 +153,19 @@ export class CallWorker {
   async handleEvent(event) {
     const name = event['Event-Name'];
     if (!name || name === 'BACKGROUND_JOB') return;
+    if (name === 'CUSTOM' && /avmd/i.test(event['Event-Subclass'] || '') && /beep|detect/i.test(event['Event-Subclass'] || '')) {
+      const callId = event['variable_dysco_call_id'];
+      if (callId && UUID_RE.test(callId)) {
+        const call = await this.repo.getCallById(callId).catch(() => null);
+        if (call && !call.ended_at) {
+          await this.repo.pool.query(
+            `update calls set reason=case when coalesce(reason,'')='' or reason='NORMAL_CLEARING' then 'VOICEMAIL' else reason end, updated_at=now() where id=$1`,
+            [callId]
+          );
+        }
+      }
+      return;
+    }
     const uniqueId = event['Unique-ID'];
     const callId = event['variable_dysco_call_id'];
     let call = callId && UUID_RE.test(callId)

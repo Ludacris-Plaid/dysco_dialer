@@ -71,7 +71,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     ? String(user.telegram_id) === String(config.ownerTelegramId)
     : Boolean(config.dev && config.devAuth);
   const publicUser = user => ({
-    id: user.id, name: user.name, telegram_id: user.telegram_id, locked_caller_id: user.locked_caller_id || null,
+    id: user.id, name: user.name, telegram_id: user.telegram_id, locked_caller_id: user.locked_caller_id || null, locked_destination: user.locked_destination || null,
     admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer'
   });
   const photoCache = new Map();
@@ -474,6 +474,11 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const body = await readBody(req);
       const locked = await repo.setLockedCallerId(user, body.callerId === null || body.callerId === '' ? null : body.callerId);
       return sendJson(res, 200, { locked_caller_id: locked });
+    }
+    if (path === '/api/me/locked-destination' && method === 'POST') {
+      const body = await readBody(req);
+      const locked = await repo.setLockedDestination(user, body.destination === null || body.destination === '' ? null : body.destination);
+      return sendJson(res, 200, { locked_destination: locked });
     }
     if (path === '/api/me/photo' && method === 'GET') {
       const photo = await telegramPhoto(user).catch(() => null);
