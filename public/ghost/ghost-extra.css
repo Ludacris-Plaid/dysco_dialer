@@ -282,3 +282,10 @@ body.call-page .video-call .video-stage{padding:0;overflow:hidden;background:#05
 .dialer-page .lock-btn:hover:not(:disabled){border-color:var(--violet)}
 .dialer-page .lock-btn.locked{color:#eadfff;border-color:var(--violet);background:rgba(44,32,67,.85);box-shadow:0 0 18px rgba(185,138,255,.35),inset 0 1px #ffffff14;opacity:1;filter:none}
 @media(max-width:500px){.dialer-page .lock-btn{height:54px;min-height:54px;width:46px;min-width:46px;font-size:18px}}
+
+
+/* IRIS voice scan fonts + sizing */
+@font-face{font-family:IrisSpace;src:url(/ghost/assets/fonts/SpaceGrotesk_700Bold.ttf) format('truetype');font-display:swap}
+@font-face{font-family:IrisMono;src:url(/ghost/assets/fonts/DejaVuSansMono.ttf) format('truetype');font-display:swap}
+body.call-page .scope.iris-scope{width:100%;height:clamp(116px,17dvh,160px);aspect-ratio:720/320;display:block;background:#100811;border-radius:8px;border:1px solid #3a2547;box-shadow:inset 0 1px #ffffff0a}
+@media(max-width:500px){body.call-page .scope.iris-scope{height:clamp(104px,15.5dvh,138px)}}

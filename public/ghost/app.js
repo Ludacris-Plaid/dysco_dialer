@@ -367,6 +367,7 @@ function ensureScope() {
   scope.active = current?.state === 'connected';
   scope.muted = muted; scope.held = held;
   attachScopeStreams();
+  updateIrisReadouts();
   return scope;
 }
 async function attachScopeStreams() {
@@ -853,7 +854,7 @@ function callScreen() {
     </div>
     <div class="panel">
       <div class="between"><h2>Dysco Signal Intelligence</h2><span class="chip cyan signal-live-chip">${media.session ? 'LIVE' : 'WAITING'}</span></div>
-      <canvas id="scope" class="scope" width="720" height="210" aria-label="Outbound and inbound audio waveform"></canvas>
+      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Iris voice scan: stress, pitch and jitter"></canvas>
       <div class="between"><span class="violet overline">● Outbound</span><span class="cyan overline">● Inbound</span></div>
       <div class="scope-metrics">
         <div class="panel metric"><div class="overline">Voice energy</div><strong id="metric-energy">—</strong><small>RMS outbound</small></div>
@@ -919,6 +920,13 @@ function postCallScreen() {
     <button class="primary wide" id="post-call-done" data-action="post-call-done">Return to dialer</button>
   </div>`;
 }
+function updateIrisReadouts() {
+  if (!scope) return;
+  const pitchEl = document.querySelector('.iris-pitch');
+  if (pitchEl) pitchEl.textContent = scope.mode === 'live' ? (scope.pitch ? `${scope.pitch} Hz` : '— Hz') : `${90 + (scope.score || 0)} Hz`;
+  const jitterEl = document.querySelector('.iris-jitter');
+  if (jitterEl) jitterEl.textContent = `${(scope.jitter || 0).toFixed(2)} %`;
+}
 function updateCallView() {
   if (!current) return;
   const active = current.state === 'connected';
@@ -963,6 +971,7 @@ function ensureTimerLoop() {
         checkEarlyMedia().catch(() => {});
         const energy = $('metric-energy');
         if (energy && scope) { const v = scope.energy(0); energy.textContent = v == null ? '—' : `${Math.round(v * 100)}%`; }
+        updateIrisReadouts();
       }
     } else if (tab === 'admin' && adminTab === 'health' && adminData?.settings) {
       const pollMs = Math.max(15000, Number(adminData.settings.poll_seconds || 60) * 1000);

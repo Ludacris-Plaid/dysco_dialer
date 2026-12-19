@@ -333,7 +333,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
     res.setHeader('Content-Security-Policy',
-      `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; ` +
+      `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; ` +
       `img-src 'self' data: blob: https://t.me https://*.telegram.org https://telegram.org; media-src 'self' blob: data: ${config.videoHostUrl || ''}; connect-src 'self' ${config.sipWssUrl || ''} ${config.videoHostUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
 
     const requestOrigin = req.headers.origin;
