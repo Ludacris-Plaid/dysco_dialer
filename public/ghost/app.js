@@ -40,6 +40,7 @@ let cnamPreviewName = null;
 let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0 };
 let audioOutputs = [], audioOutputId = '';
 let lockedCallerId = null, lockedDestination = null;
+let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
 let videoApp = 'telegram';
@@ -1709,6 +1710,15 @@ async function refreshCalls() {
   if (!summary) summary = calls.find(c => c.ended_at && c.started_at) || null;
 }
 async function refreshContacts() { contacts = await api('/contacts'); }
+async function refreshRecordings() { recordings = await api('/recordings').catch(() => []); }
+async function refreshRecordingBlob(audio, id) {
+  try {
+    const res = await fetch(`${API_BASE}/recordings/${id}/audio`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw Error('Audio not available');
+    const blob = await res.blob();
+    audio.src = URL.createObjectURL(blob);
+  } catch (error) { toast(error.message); }
+}
 async function toggleCallerLock() {
   try {
     if (lockedCallerId) {
@@ -1774,7 +1784,7 @@ async function go(nextTab) {
     if (tab === 'dialer') { await refreshMe(); await refreshCalls(); }
     else if (tab === 'stats') { await refreshCalls(); render(); }
     else if (tab === 'wallet') { await refreshMe(); await loadWalletData(); render(); if (activeOrder?.address) { renderQr(activeOrder.address); startOrderPolling(activeOrder.id); } }
-    else if (tab === 'profile') { await refreshMe(); await refreshContacts(); render(); }
+    else if (tab === 'profile') { await refreshMe(); await refreshContacts(); await refreshRecordings(); render(); }
     else if (tab === 'admin') { await loadAdmin(); render(); }
   } catch (error) { toast(error.message); render(); }
   if (tab === 'dialer') render();
@@ -1833,6 +1843,13 @@ function profileView() {
           <div class="listrow between"><span class="muted">Coins</span><b>BTC · LTC · USDT</b></div>
           <p class="mini-note">Caller ID is free-form on every call. Saved contacts are for quick dialing.</p>
         </div>
+      </div>
+      <div class="panel" style="margin-top:14px">
+        <div class="between"><h2>Call recordings</h2><span class="muted" style="font-size:11px">last 3 kept unless saved</span></div>
+        ${recordings.length ? recordings.map(r => `<div class="listrow rec-row"><div class="between" style="align-items:flex-start"><div><b class="mono">${esc(r.destination || 'call')}</b><small class="muted">${dateText(r.created_at)} · ${clock(r.seconds || r.call_seconds || 0)} · ${(Number(r.bytes || 0) / 1024).toFixed(0)} KB ${r.saved ? '· <span class="green">saved</span>' : ''}</small></div>
+          <div class="row"><button class="ghost small-btn" data-action="play-recording" data-id="${esc(r.id)}">Play</button><button class="ghost small-btn" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? 'Unsave' : 'Save'}</button><button class="ghost small-btn" data-action="delete-recording" data-id="${esc(r.id)}">Delete</button></div></div>
+          <audio id="rec-audio-${esc(r.id)}" controls preload="none" src="/api/recordings/${esc(r.id)}/audio?token=${encodeURIComponent(token || '')}" style="display:none;width:100%;margin-top:6px"></audio></div>`).join('') : empty('No recordings yet.')}
+        <p class="mini-note">Recordings start automatically when a call connects. Older unsaved recordings are removed automatically after the newest ${3}.</p>
       </div>
       <div class="panel" style="margin-top:14px">
         <div class="between"><h2>Contacts</h2><span class="muted" style="font-size:11px">${contacts.length} saved</span></div>
@@ -1913,6 +1930,9 @@ document.addEventListener('click', async e => {
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;
       case 'toggle-lock': await toggleCallerLock(); break;
+      case 'play-recording': { const audio = $(`rec-audio-${id}`); if (audio) { const show = audio.style.display === 'none'; audio.style.display = show ? 'block' : 'none'; if (show) { await refreshRecordingBlob(audio, id); audio.play().catch(() => {}); } } break; }
+      case 'toggle-save-recording': await api(`/recordings/${id}/save`, { saved: v === '1' }); toast(v === '1' ? 'Recording saved' : 'Recording unsaved'); await refreshRecordings(); render(); break;
+      case 'delete-recording': await api(`/recordings/${id}`, undefined, { method: 'DELETE' }); toast('Recording deleted'); await refreshRecordings(); render(); break;
       case 'toggle-dest-lock': await toggleDestinationLock(); break;
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;

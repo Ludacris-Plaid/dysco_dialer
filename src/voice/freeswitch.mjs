@@ -81,6 +81,22 @@ export class FreeSwitchProvider {
     await this.esl.command(`sched_api +${call.max_seconds} cap-${call.id} uuid_kill ${bLegUuid} NORMAL_CLEARING`);
   }
 
+  async startRecording(call, bLegUuid, path) {
+    if (!UUID_RE.test(bLegUuid || '') || !path) return false;
+    try {
+      await this.esl.command(`uuid_record ${bLegUuid} start ${path}`);
+      return true;
+    } catch (error) {
+      this.logger.error?.('FreeSWITCH record start failed', call.id, error.message);
+      return false;
+    }
+  }
+
+  async stopRecording(call, bLegUuid) {
+    if (!UUID_RE.test(bLegUuid || '')) return;
+    try { await this.esl.command(`uuid_record ${bLegUuid} stop`); } catch {}
+  }
+
   async cancelCap(callId) {
     await this.esl.command(`sched_del cap-${callId}`).catch(() => null);
   }
@@ -165,6 +181,8 @@ export class FreeSwitchProvider {
 
 export class MockProvider {
   async originate(call) { return { aLegUuid: uuid(), jobUuid: 'mock' }; }
+  async startRecording() { return false; }
+  async stopRecording() {}
   async hardCap() {}
   async cancelCap() {}
   async hangup() { return true; }

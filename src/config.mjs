@@ -46,6 +46,8 @@ export function loadConfig(env = process.env) {
     videoHostUrl: (env.VIDEO_HOST_URL || '').replace(/\/$/, ''),
     videoHostToken: env.VIDEO_HOST_TOKEN || '',
     videoAgentToken: env.VIDEO_AGENT_TOKEN || '',
+    recordingsDir: env.RECORDINGS_DIR || '/opt/dysco-dialer/freeswitch/rendered/recordings',
+    freeswitchRecordingsPath: env.FREESWITCH_RECORDINGS_PATH || '/etc/freeswitch/recordings',
     vriApiKey: env.VRI_API_KEY || '',
     trestleApiKey: env.TRESTLE_API_KEY || '',
     ownerTelegramId: env.OWNER_TELEGRAM_ID || '',

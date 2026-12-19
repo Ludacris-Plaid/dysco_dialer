@@ -1034,6 +1034,92 @@ export function createRepository(pool, config) {
     return model;
   }
 
+  async function createRecording({ call, filename }) {
+    const row = (await pool.query(
+      `insert into call_recordings(tenant_id,user_id,call_id,filename)
+       values($1,$2,$3,$4)
+       on conflict(call_id) do update set filename=excluded.filename, deleted_at=null
+       returning *`,
+      [call.tenant_id, call.user_id, call.id, filename]
+    )).rows[0];
+    return row;
+  }
+
+  async function finishRecording(callId, { seconds = 0, bytes = 0 } = {}) {
+    await pool.query(
+      `update call_recordings set seconds=greatest(seconds,$2), bytes=greatest(bytes,$3) where call_id=$1 and deleted_at is null`,
+      [callId, Math.max(0, Number(seconds) || 0), Math.max(0, Number(bytes) || 0)]
+    );
+  }
+
+  async function listRecordings(user, { limit = 100 } = {}) {
+    return (await pool.query(
+      `select r.*, c.destination, c.caller_id, c.started_at, c.ended_at, c.reason
+       from call_recordings r join calls c on c.id=r.call_id
+       where r.tenant_id=$1 and r.user_id=$2 and r.deleted_at is null
+       order by r.created_at desc limit $3`,
+      [user.tenant_id, user.id, Math.min(Math.max(1, Number(limit) || 100), 200)]
+    )).rows;
+  }
+
+  async function getRecording(user, id) {
+    const row = (await pool.query(
+      `select r.*, c.destination, c.caller_id, c.seconds call_seconds, c.reason
+       from call_recordings r join calls c on c.id=r.call_id
+       where r.id=$1 and r.tenant_id=$2 and r.user_id=$3 and r.deleted_at is null`,
+      [id, user.tenant_id, user.id]
+    )).rows[0];
+    if (!row) throw httpError('Recording not found', 404);
+    return row;
+  }
+
+  async function setRecordingSaved(user, id, saved) {
+    const row = (await pool.query(
+      `update call_recordings set saved=$4, saved_at=case when $4 then now() else null end
+       where id=$1 and tenant_id=$2 and user_id=$3 and deleted_at is null returning *`,
+      [id, user.tenant_id, user.id, Boolean(saved)]
+    )).rows[0];
+    if (!row) throw httpError('Recording not found', 404);
+    await audit(pool, { tenantId: user.tenant_id, actorId: user.id, action: saved ? 'recording.save' : 'recording.unsave', target: id, detail: { callId: row.call_id } });
+    return row;
+  }
+
+  async function deleteRecording(user, id) {
+    const row = (await pool.query(
+      `update call_recordings set deleted_at=now() where id=$1 and tenant_id=$2 and user_id=$3 and deleted_at is null returning *`,
+      [id, user.tenant_id, user.id]
+    )).rows[0];
+    if (!row) throw httpError('Recording not found', 404);
+    await audit(pool, { tenantId: user.tenant_id, actorId: user.id, action: 'recording.delete', target: id, detail: { callId: row.call_id } });
+    return row;
+  }
+
+  async function pruneUnsavedRecordings(user, keep = 3) {
+    const rows = (await pool.query(
+      `select id, filename from call_recordings
+       where tenant_id=$1 and user_id=$2 and deleted_at is null and saved=false
+       order by created_at desc offset $3`,
+      [user.tenant_id, user.id, keep]
+    )).rows;
+    if (rows.length) {
+      await pool.query(`update call_recordings set deleted_at=now() where id = any($1::uuid[])`, [rows.map(r => r.id)]);
+    }
+    return rows.map(r => r.filename);
+  }
+
+  async function pruneUnsavedForCall(call, keep = 3) {
+    const rows = (await pool.query(
+      `select id, filename from call_recordings
+       where tenant_id=$1 and user_id=$2 and deleted_at is null and saved=false
+       order by created_at desc offset $3`,
+      [call.tenant_id, call.user_id, keep]
+    )).rows;
+    if (rows.length) {
+      await pool.query(`update call_recordings set deleted_at=now() where id = any($1::uuid[])`, [rows.map(r => r.id)]);
+    }
+    return rows.map(r => r.filename);
+  }
+
   async function adminListUsers({ q = '', status = '', tier = '', includeDeleted = false, limit = 50, offset = 0 } = {}) {
     const where = [], params = [];
     if (status) {
@@ -1494,7 +1580,7 @@ export function createRepository(pool, config) {
     getSettings, adminListUsers, adminUserDetail, adminCreateUser, adminUpdateUser, adminAdjustBalance,
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
-    adminAudit, adminFinance, adminHealth,
+    adminAudit, adminFinance, adminHealth, createRecording, finishRecording, listRecordings, getRecording, setRecordingSaved, deleteRecording, pruneUnsavedRecordings, pruneUnsavedForCall,
     videoPublic, listFaceModels, createFaceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
     updateVideoSession, endVideoSession, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,

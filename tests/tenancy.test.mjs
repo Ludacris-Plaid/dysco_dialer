@@ -130,3 +130,39 @@ test('locked destination is per-user and validated', async () => {
     assert.equal(clear.data.locked_destination, null);
   } finally { await ctx.close(); }
 });
+
+test('recordings: keep last 3 unsaved, save/delete, tenant isolation', async () => {
+  const ctx = await setupTestApp();
+  try {
+    const alice = await ctx.repo.bootstrapUser({ id: '111111111', name: 'Alice Rec' });
+    const bob = await ctx.repo.bootstrapUser({ id: '222222222', name: 'Bob Rec' });
+    const mkCall = async (user, idx) => {
+      const key = `rec-${user.id}-${idx}-${Math.random()}`;
+      const row = (await ctx.pool.query(
+        `insert into calls(tenant_id,user_id,caller_id,destination,label,rate_milli_per_min,max_seconds,hold_milli,state,idempotency_key,request_fingerprint)
+         values($1,$2,'+15550000001','+12125550148','North America',100000,600,100000,'ended',$3,$3) returning *`,
+        [user.tenant_id, user.id, key]
+      )).rows[0];
+      return row;
+    };
+    for (let i = 0; i < 4; i++) {
+      const call = await mkCall(alice, i);
+      await ctx.repo.createRecording({ call, filename: `dysco-${call.id}.wav` });
+      await new Promise(r => setTimeout(r, 5));
+    }
+    let list = await ctx.repo.listRecordings(alice);
+    assert.equal(list.length, 4);
+    const pruned = await ctx.repo.pruneUnsavedRecordings(alice, 3);
+    assert.equal(pruned.length, 1);
+    list = await ctx.repo.listRecordings(alice);
+    assert.equal(list.length, 3);
+    const saved = await ctx.repo.setRecordingSaved(alice, list[0].id, true);
+    assert.equal(saved.saved, true);
+    assert.deepEqual(await ctx.repo.listRecordings(bob), []);
+    await assert.rejects(() => ctx.repo.getRecording(bob, list[0].id), /not found/);
+    await ctx.repo.deleteRecording(alice, list[0].id);
+    assert.equal((await ctx.repo.listRecordings(alice)).length, 2);
+    const anon = await fetch(`${ctx.base}/api/recordings`);
+    assert.equal(anon.status, 401);
+  } finally { await ctx.close(); }
+});

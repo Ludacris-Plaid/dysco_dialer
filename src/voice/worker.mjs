@@ -1,4 +1,5 @@
 import { sha256 } from '../core.mjs';
+import { join } from 'node:path';
 
 const UUID_RE = /^[0-9a-f-]{36}$/i;
 const secs = ms => Math.floor(Math.max(0, ms) / 1000);
@@ -113,6 +114,35 @@ export class CallWorker {
     }
   }
 
+  recordingPath(call) {
+    const file = `dysco-${String(call.id).replace(/[^a-zA-Z0-9_-]/g, '')}.wav`;
+    const inside = join(this.config.freeswitchRecordingsPath || '/etc/freeswitch/recordings', file);
+    return { file, full: inside };
+  }
+
+  async startRecording(call, legUuid) {
+    if (this.config.callProvider !== 'freeswitch') return;
+    try {
+      const { file, full } = this.recordingPath(call);
+      const row = await this.repo.createRecording({ call, filename: file });
+      if (!row) return;
+      const ok = await this.provider.startRecording(call, legUuid, full);
+      if (!ok) return;
+    } catch (error) { this.logger.error?.('recording start failed', call.id, error.message); }
+  }
+
+  async stopRecording(call, seconds) {
+    if (this.config.callProvider !== 'freeswitch') return;
+    try { await this.provider.stopRecording(call, call.b_leg_uuid || call.a_leg_uuid); } catch {}
+    try {
+      await this.repo.finishRecording(call.id, { seconds: Number(seconds ?? call.seconds ?? 0) });
+      const stale = await this.repo.pruneUnsavedForCall(call, 3);
+      for (const name of stale) {
+        try { const { unlinkSync } = await import('node:fs'); const dir = this.config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data'; unlinkSync(join(dir, name)); } catch {}
+      }
+    } catch (error) { this.logger.error?.('recording finish failed', call.id, error.message); }
+  }
+
   async #recoverStale() {
     const jobs = await this.repo.staleJobs();
     for (const job of jobs) {
@@ -192,6 +222,7 @@ export class CallWorker {
         if (!wasConnected && connected?.started_at) {
           await this.provider.hardCap(connected, uniqueId);
           await this.repo.extendLease(call.id, connected.max_seconds + 120);
+          await this.startRecording(connected, uniqueId);
         }
       }
       return;
@@ -208,6 +239,7 @@ export class CallWorker {
         const capLeg = bLeg || connected.b_leg_uuid || uniqueId;
         await this.provider.hardCap(connected, capLeg);
         await this.repo.extendLease(call.id, connected.max_seconds + 120);
+        await this.startRecording(connected, capLeg);
       }
       return;
     }
@@ -229,6 +261,7 @@ export class CallWorker {
         : call.started_at ? secs(Date.now() - new Date(call.started_at).getTime()) : 0;
       if (!call.started_at) seconds = 0;
       const reason = event['variable_hangup_cause'] || event['Hangup-Cause'] || 'completed';
+      await this.stopRecording(call, seconds);
       await this.repo.settleCall(call.id, seconds, reason);
     }
   }

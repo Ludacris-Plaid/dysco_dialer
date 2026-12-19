@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync, createReadStream } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -344,7 +344,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
     if (path.startsWith('/api/') && method === 'OPTIONS') {
       if (!originAllowed) throw httpError('Cross-origin request rejected', 403);
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
       res.setHeader('Access-Control-Max-Age', '600');
       res.writeHead(204); return res.end();
@@ -574,6 +574,36 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
     const orderGet = path.match(/^\/api\/orders\/([\w-]+)$/);
     if (orderGet && method === 'GET') return sendJson(res, 200, publicOrder(await repo.getOrder(user, orderGet[1])));
+
+    if (path === '/api/recordings' && method === 'GET') {
+      return sendJson(res, 200, await repo.listRecordings(user));
+    }
+    const recAudio = path.match(/^\/api\/recordings\/([\w-]+)\/audio$/);
+    if (recAudio && method === 'GET') {
+      const rec = await repo.getRecording(user, recAudio[1]);
+      const safeName = rec.filename.replace(/[^A-Za-z0-9._-]/g, '');
+      const file = resolve(config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data', safeName);
+      if (!file.startsWith(resolve(config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data') + sep) || !existsSync(file)) throw httpError('Recording file not found', 404);
+      const stat = statSync(file);
+      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': stat.size, 'Content-Disposition': `inline; filename="dysco-${safeName}"`, 'Cache-Control': 'private, no-store' });
+      return createReadStream(file).pipe(res);
+    }
+    const recSave = path.match(/^\/api\/recordings\/([\w-]+)\/save$/);
+    if (recSave && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await repo.setRecordingSaved(user, recSave[1], body.saved !== false));
+    }
+    const recDelete = path.match(/^\/api\/recordings\/([\w-]+)$/);
+    if (recDelete && method === 'DELETE') {
+      const rec = await repo.deleteRecording(user, recDelete[1]);
+      try {
+        const dir = resolve(config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data');
+        const safeName = rec.filename.replace(/[^A-Za-z0-9._-]/g, '');
+        const file = resolve(dir, safeName);
+        if (file.startsWith(dir + sep) && existsSync(file)) unlinkSync(file);
+      } catch {}
+      return sendJson(res, 200, { deleted: true });
+    }
 
     if (path.startsWith('/api/video') && config.videoEnabled) {
       if (path === '/api/video/models' && method === 'GET') {
