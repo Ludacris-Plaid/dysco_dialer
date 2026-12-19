@@ -911,7 +911,8 @@ function postCallScreen() {
 function updateCallView() {
   if (!current) return;
   const active = current.state === 'connected';
-  if (current.state === 'ringing' || current.state === 'connecting' || current.state === 'queued' || current.state === 'reserved') startRingback();
+  const awaiting = current.state === 'ringing' || current.state === 'connecting' || current.state === 'queued' || current.state === 'reserved';
+  if (awaiting && !current.__earlyMedia) startRingback();
   else stopRingback();
   const timer = $('timer'); if (timer) timer.textContent = clock(callElapsed(current));
   const status = $('call-status');
@@ -946,6 +947,8 @@ function ensureTimerLoop() {
       updateCallView();
       if (current.state === 'connected' && tab === 'dialer') {
         updateSignalMetrics().catch(() => {});
+      } else if (current.state === 'ringing' || current.state === 'connecting') {
+        checkEarlyMedia().catch(() => {});
         const energy = $('metric-energy');
         if (energy && scope) { const v = scope.energy(0); energy.textContent = v == null ? '—' : `${Math.round(v * 100)}%`; }
       }
@@ -957,6 +960,21 @@ function ensureTimerLoop() {
       }
     }
   }, 500);
+}
+async function checkEarlyMedia() {
+  const pc = media.session?.sessionDescriptionHandler?.peerConnection;
+  if (!pc) return;
+  const stats = await pc.getStats();
+  let inboundAudio = 0;
+  stats.forEach(r => {
+    if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) inboundAudio += Number(r.packetsReceived || 0);
+  });
+  if (inboundAudio > 2 && media.ringback) {
+    stopRingback();
+    current.__earlyMedia = true;
+    const next = $('next-charge');
+    if (next && !next.textContent) next.textContent = 'Remote audio received';
+  }
 }
 async function updateSignalMetrics() {
   if (rtcBusy) return;
