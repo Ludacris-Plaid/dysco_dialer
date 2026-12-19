@@ -794,7 +794,7 @@ function dialer() {
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
           <div class="input-wrap">
-            <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" placeholder="7805550100" data-field="caller" aria-label="Caller ID to display">
+            <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" data-field="caller" aria-label="Caller ID to display">
             <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>
           </div>
           <button class="lock-btn ${lockedCallerId ? 'locked' : ''}" data-action="toggle-lock" aria-label="${lockedCallerId ? 'Unlock caller ID' : 'Lock caller ID'}" title="${lockedCallerId ? 'Caller ID locked — tap to unlock' : 'Lock this caller ID for future calls'}">${lockedCallerId ? '🔒' : '🔓'}</button>
@@ -803,7 +803,7 @@ function dialer() {
       <div class="field-stack" data-field-wrap="destination">
         <label for="number">Destination number</label>
         <div class="caller-row">
-          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" placeholder="5873358767" value="${esc(dialerDestination)}" data-field="destination">
+          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" value="${esc(dialerDestination)}" data-field="destination">
           <button class="lock-btn ${lockedDestination ? 'locked' : ''}" data-action="toggle-dest-lock" aria-label="${lockedDestination ? 'Unlock destination' : 'Lock destination'}" title="${lockedDestination ? 'Destination locked — tap to unlock' : 'Lock this destination for future calls'}">${lockedDestination ? '🔒' : '🔓'}</button>
         </div>
       </div>
