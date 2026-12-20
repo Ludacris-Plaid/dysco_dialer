@@ -447,16 +447,26 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
           `update video_sessions set state='booting', host=$2, slot=$3, started_at=coalesce(started_at,now()), updated_at=now()
            where id=$1 returning *`, [candidate.id, host, slot]
         )).rows[0];
-        return sendJson(res, 200, { session: repo.videoPublic(updated) });
+        return sendJson(res, 200, { session: { ...repo.videoPublic(updated), tenant_id: updated.tenant_id } });
       }
       if (path === '/api/video/agent/heartbeat' && method === 'POST') {
         const body = await readBody(req);
         const session = (await repo.pool.query('select * from video_sessions where id=$1', [body.sessionId])).rows[0];
         if (!session) return sendJson(res, 200, { ok: true, ignored: true });
+        if (['ended', 'failed'].includes(session.state)) return sendJson(res, 200, { session: repo.videoPublic(session) });
+        // enforce max duration server-side; agent sees ended state and wipes the slot
+        if (session.started_at && !['ending'].includes(session.state)) {
+          const elapsed = (Date.now() - new Date(session.started_at).getTime()) / 1000;
+          if (elapsed >= Number(session.max_seconds || 0)) {
+            const ended = await repo.settleVideoSessionById(session.id, 'ended', 'Session limit reached');
+            return sendJson(res, 200, { session: repo.videoPublic(ended) });
+          }
+        }
+        const nextState = ['booting', 'pairing', 'ready', 'ending'].includes(body.state) ? body.state : session.state;
         const updated = (await repo.pool.query(
           `update video_sessions set state=$2, paired_account=coalesce($3,paired_account), last_heartbeat_at=now(), updated_at=now()
            where id=$1 returning *`,
-          [session.id, ['booting', 'pairing', 'ready', 'ending', 'ended', 'failed'].includes(body.state) ? body.state : session.state, body.pairedAccount || null]
+          [session.id, nextState, body.pairedAccount || null]
         )).rows[0];
         return sendJson(res, 200, { session: repo.videoPublic(updated) });
       }
@@ -631,7 +641,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (path === '/api/video/sessions' && method === 'POST') {
         const body = await readBody(req);
         const session = await repo.allocateVideoSession(user, { app: body.app, faceModelId: body.faceModelId || null });
-        return sendJson(res, 201, repo.videoPublic(session));
+        return sendJson(res, 201, { ...repo.videoPublic(session), host_url: config.videoHostUrl || null });
       }
       const videoSession = path.match(/^\/api\/video\/sessions\/([\w-]+)$/);
       if (videoSession && method === 'GET') {

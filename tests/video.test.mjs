@@ -4,7 +4,7 @@ import { setupTestApp, httpClient } from './helpers.mjs';
 import { uuid } from '../src/core.mjs';
 
 test('cloud video sessions: tenant isolation, capacity, face models, lifecycle, tier limits', async () => {
-  const ctx = await setupTestApp({ configOverrides: { VIDEO_ENABLED: 'true', VIDEO_AGENT_TOKEN: 'agent-secret-123' } });
+  const ctx = await setupTestApp({ configOverrides: { VIDEO_ENABLED: 'true', VIDEO_AGENT_TOKEN: 'agent-secret-123', VIDEO_PRICE_MILLI_PER_MIN: '0' } });
   try {
     const owner = await httpClient(ctx.base);
     const ownerAuth = await owner.request('/auth', { body: {} });
@@ -64,5 +64,23 @@ test('cloud video sessions: tenant isolation, capacity, face models, lifecycle, 
     const { sessionToken } = await import('../src/core.mjs');
     aliceClient.setToken(sessionToken({ id: alice.id, sv: alice.session_version }, ctx.config.sessionSecret));
     assert.equal((await aliceClient.request('/admin/video/sessions')).status, 403);
+  } finally { await ctx.close(); }
+});
+
+test('video session billing settles once and caps duration by balance', async () => {
+  const ctx = await setupTestApp({ configOverrides: { VIDEO_ENABLED: 'true', VIDEO_AGENT_TOKEN: 'agent-secret-123', VIDEO_PRICE_MILLI_PER_MIN: '200000' } });
+  try {
+    const owner = await ctx.repo.bootstrapUser({ id: '900000001', name: 'Owner' });
+    const alice = await ctx.repo.bootstrapUser({ id: '111222333', name: 'Alice Video' });
+    await ctx.pool.query('update tenants set tier=$1 where id=$2', ['vip', alice.tenant_id]);
+    alice.tenant_tier = 'vip';
+    await ctx.pool.query('update wallets set balance_milli=$2 where tenant_id=$1', [alice.tenant_id, 500000]);
+    const session = await ctx.repo.allocateVideoSession(alice, { app: 'telegram' });
+    assert.equal(session.rate_milli_per_min, 200000);
+    assert.equal(session.max_seconds, 120); // 2.5 DTK * 2 DTK/min
+    await ctx.pool.query("update video_sessions set state='ready', started_at=now()-interval '125 seconds' where id=$1", [session.id]);
+    const ended = await ctx.repo.updateVideoSession(alice, session.id, { state: 'ended', endReason: 'user ended' });
+    assert.equal(ended.state, 'ended');
+    assert.equal(Number(ended.charge_milli), 400000);
   } finally { await ctx.close(); }
 });

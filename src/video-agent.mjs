@@ -1,32 +1,48 @@
-// Cloud Android video-call host daemon.
-// Runs on a GPU-capable Linux host: claims video sessions from the API,
-// boots a containerized Android instance with a virtual camera (v4l2loopback)
-// fed by DeepFaceLive / the deepfake pipeline, and exposes a per-session
-// stream + control channel that the Mini App or relay consumes.
+// Cloud Android video-call host agent.
+// Runs on a KVM-capable GPU host. Claims video sessions from the Dysco API,
+// boots an Android instance per slot (AVD preferred: webcam + audio support;
+// redroid fallback), streams the screen as MJPEG, forwards touch/keyboard
+// input, bridges two-way PCM audio to ALSA loopback devices, and feeds a
+// DeepFaceLive/lab frame source into v4l2loopback as the Android camera.
 //
-// Lightweight by design: no framework, Node 22 only, shell-outs to docker/adb/
-// ffmpeg. Every session is wiped on release.
+// Zero npm dependencies: Node 22 http + child_process + the local video-ws helper.
 
 import http from 'node:http';
-import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import net from 'node:net';
+import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { existsSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { acceptWebSocket } from './video-ws.mjs';
 
 const run = promisify(execFile);
 const env = process.env;
+const log = (...args) => console.log(new Date().toISOString(), ...args);
+
 const API_BASE = (env.DYSCO_API_BASE || 'https://148.116.71.38.nip.io').replace(/\/$/, '');
 const AGENT_TOKEN = env.VIDEO_AGENT_TOKEN || '';
 const HOST_NAME = env.VIDEO_HOST_NAME || `gpu-${Math.random().toString(36).slice(2, 8)}`;
 const SLOTS = Math.max(1, Number(env.VIDEO_SLOTS || 2));
-const ADB_PORT_BASE = Number(env.VIDEO_ADB_PORT_BASE || 5555);
-const STREAM_PORT_BASE = Number(env.VIDEO_STREAM_PORT_BASE || 18100);
-const DOCKER_IMAGE = env.VIDEO_ANDROID_IMAGE || 'redroid/redroid:14.0.0-latest';
-const CAMERA_DEVICE = env.VIDEO_CAMERA_DEVICE || '/dev/video10';
-const DEEPFACE_WS = env.DEEPFACE_WS_URL || '';
+const AGENT_PORT = Number(env.VIDEO_AGENT_PORT || 8800);
+const AGENT_BIND = env.VIDEO_AGENT_BIND || '0.0.0.0';
 const POLL_MS = Math.max(1000, Number(env.VIDEO_AGENT_POLL_MS || 2000));
 const HEARTBEAT_MS = Math.max(2000, Number(env.VIDEO_HEARTBEAT_MS || 5000));
-
-const log = (...args) => console.log(new Date().toISOString(), ...args);
+const MODE = env.VIDEO_ANDROID_MODE || 'avd';           // avd | redroid
+const AVD_NAME = env.VIDEO_AVD_NAME || 'dysco';
+const AVD_BASE_DIR = env.VIDEO_AVD_HOME || join(env.HOME || '/root', '.android', 'avd');
+const PROFILE_DIR = env.VIDEO_PROFILE_DIR || '/var/lib/dysco/profiles';
+const PERSIST_PROFILES = env.VIDEO_PERSIST_PROFILES !== 'false';
+const ADB_BASE_PORT = Number(env.VIDEO_ADB_PORT_BASE || 5555);
+const ADB_POLL_MS = Number(env.VIDEO_ADB_POLL_MS || 500);
+const STREAM_FPS = Math.max(4, Number(env.VIDEO_STREAM_FPS || 12));
+const STREAM_QUALITY = Number(env.VIDEO_STREAM_QUALITY || 5);
+const STREAM_SCALE = env.VIDEO_STREAM_SCALE || '';        // e.g. 720:
+const CAMERA_DEVICE_BASE = Number(env.VIDEO_CAMERA_DEVICE_INDEX || 10);
+const CAMERA_TEST = env.VIDEO_CAMERA_TEST !== 'false';     // test card until real frames arrive
+const AUDIO_IN_DEV = env.VIDEO_AUDIO_IN_DEV || '';         // host playback -> emulator mic
+const AUDIO_OUT_DEV = env.VIDEO_AUDIO_OUT_DEV || '';       // emulator output -> host capture
+const REDROID_IMAGE = env.VIDEO_ANDROID_IMAGE || 'redroid/redroid:14.0.0-latest';
+const DEEPFACE_WS = env.DEEPFACE_WS_URL || '';
 
 async function api(path, body) {
   const res = await fetch(`${API_BASE}/api/video/agent${path}`, {
@@ -39,116 +55,405 @@ async function api(path, body) {
 }
 
 function sh(cmd, args = [], opts = {}) {
-  return run(cmd, args, { timeout: opts.timeout || 30000, maxBuffer: 4 * 1024 * 1024 }).then(r => r.stdout);
+  return run(cmd, args, { timeout: opts.timeout || 30000, maxBuffer: opts.maxBuffer || 4 * 1024 * 1024, env: opts.env || process.env })
+    .then(r => r.stdout);
+}
+function bg(cmd, args = [], opts = {}) {
+  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: opts.env || process.env });
+  child.stderr.on('data', d => { if (opts.verbose) log(`[${cmd}]`, String(d).trim().slice(0, 240)); });
+  return child;
 }
 
-const slots = new Map(); // slotId -> { sessionId, container, adbPort, streamPort, state, pairedAccount, timer }
-
-function slotIdFor(session) {
-  for (let i = 0; i < SLOTS; i++) {
-    const id = `slot-${i + 1}`;
-    if (!slots.has(id)) return id;
-  }
+// slotId -> record
+const slots = new Map();
+function freeSlotId() {
+  for (let i = 0; i < SLOTS; i++) { const id = `slot-${i + 1}`; if (!slots.has(id)) return id; }
   return null;
 }
+function slotBySession(id) {
+  for (const rec of slots.values()) if (rec.sessionId === id) return rec;
+  return null;
+}
+function slotTokenOk(rec, url) {
+  return Boolean(rec) && url.searchParams.get('token') === rec.streamToken;
+}
 
-async function bootSlot(slotId, session) {
-  const index = Number(slotId.replace('slot-', '')) - 1;
-  const adbPort = ADB_PORT_BASE + index;
-  const streamPort = STREAM_PORT_BASE + index;
-  const container = `dysco-android-${slotId}-${session.id.slice(0, 8)}`;
-  const cameraLabel = `DyscoCam-${session.id.slice(0, 8)}`;
-  const record = { sessionId: session.id, container, adbPort, streamPort, state: 'booting', pairedAccount: null, timer: null };
-  slots.set(slotId, record);
+function adbFor(rec) { return ['-s', `127.0.0.1:${rec.adbPort}`]; }
+async function adb(rec, args, opts = {}) {
+  return sh('adb', [...adbFor(rec), ...args], opts);
+}
+
+async function waitForAdb(rec, timeoutMs = 90000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const state = (await sh('adb', ['-s', `127.0.0.1:${rec.adbPort}`, 'get-state'], { timeout: 4000 })).trim();
+      if (state === 'device') {
+        const boot = (await adb(rec, ['shell', 'getprop', 'sys.boot_completed'], { timeout: 4000 })).trim();
+        if (boot === '1') return true;
+      }
+    } catch {}
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  return false;
+}
+
+async function bootAvd(rec, session) {
+  const idx = Number(rec.slotId.replace('slot-', '')) - 1;
+  const port = 5554 + idx * 2;
+  rec.adbPort = port + 1;
+  rec.consolePort = port;
+  let dataArgs = [];
+  if (PERSIST_PROFILES && session.tenant_id) {
+    try {
+      mkdirSync(PROFILE_DIR, { recursive: true });
+      const profile = join(PROFILE_DIR, String(session.tenant_id).replace(/[^a-zA-Z0-9_-]/g, ''));
+      mkdirSync(profile, { recursive: true });
+      const userdata = join(profile, 'userdata-qemu.img');
+      const base = join(AVD_BASE_DIR, `${AVD_NAME}.avd`, 'userdata-qemu.img');
+      if (!existsSync(userdata) && existsSync(base)) {
+        try { await sh('cp', ['--reflink=auto', '--sparse=always', base, userdata], { timeout: 120000 }); }
+        catch { copyFileSync(base, userdata); }
+      }
+      if (existsSync(userdata)) dataArgs = ['-data', userdata];
+      rec.profileDir = profile;
+    } catch (error) { log('profile setup failed (continuing ephemeral)', error.message); }
+  }
+  const args = [
+    '-avd', AVD_NAME, '-no-window', '-no-boot-anim', '-no-snapshot-save',
+    '-gpu', env.VIDEO_AVD_GPU || 'swiftshader_indirect',
+    '-camera-back', env.VIDEO_AVD_CAMERA_BACK || 'webcam0',
+    '-camera-front', env.VIDEO_AVD_CAMERA_FRONT || 'emulated',
+    '-port', String(port),
+    ...dataArgs,
+    ...(env.VIDEO_AVD_EXTRA_ARGS ? env.VIDEO_AVD_EXTRA_ARGS.split(/\s+/).filter(Boolean) : [])
+  ];
+  const audioEnv = { ...process.env };
+  if (AUDIO_IN_DEV || AUDIO_OUT_DEV) {
+    audioEnv.QEMU_AUDIO_DRV = 'alsa';
+    if (AUDIO_OUT_DEV) audioEnv.QEMU_ALSA_DAC_DEV = AUDIO_OUT_DEV;
+    if (AUDIO_IN_DEV) audioEnv.QEMU_ALSA_ADC_DEV = AUDIO_IN_DEV;
+  }
+  rec.emulator = bg(env.EMULATOR_BIN || 'emulator', args, { env: audioEnv, verbose: true });
+  log('avd boot', rec.slotId, 'port', port, 'session', session.id);
+}
+
+async function bootRedroid(rec, session) {
+  const idx = Number(rec.slotId.replace('slot-', '')) - 1;
+  rec.adbPort = ADB_BASE_PORT + idx;
+  rec.container = `dysco-android-${rec.slotId}-${session.id.slice(0, 8)}`;
+  const cameraDev = `/dev/video${CAMERA_DEVICE_BASE + idx}`;
+  await sh('docker', ['run', '-d', '--name', rec.container, '--privileged',
+    '-p', `${rec.adbPort}:5555`,
+    '-v', `${cameraDev}:/dev/video0`,
+    '--add-host=host.docker.internal:host-gateway',
+    '-e', `SESSION_ID=${session.id}`, '-e', `CAMERA_LABEL=DyscoCam-${rec.slotId}`,
+    REDROID_IMAGE]);
+  await sh('adb', ['connect', `127.0.0.1:${rec.adbPort}`], { timeout: 10000 }).catch(() => {});
+  log('redroid boot', rec.slotId, 'adb', rec.adbPort, 'session', session.id);
+}
+
+async function cameraDevice(rec) {
+  const idx = Number(rec.slotId.replace('slot-', '')) - 1;
+  return `/dev/video${CAMERA_DEVICE_BASE + idx}`;
+}
+
+async function startCameraTest(rec) {
+  const dev = await cameraDevice(rec);
+  if (!existsSync(dev)) return;
   try {
-    // Ensure virtual camera and DeepFaceLive relay are up (host setup does the
-    // heavy lifting once; per-session work is just container + camera label).
-    if (DEEPFACE_WS) {
-      await sh('curl', ['-sS', '-m', '3', `${DEEPFACE_WS}/health`]).catch(() => log('deepface health probe failed (continuing)'));
+    rec.cameraTest = bg('ffmpeg', ['-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `testsrc2=size=640x480:rate=12`, '-vf', 'format=yuv420p', '-f', 'v4l2', dev]);
+    rec.cameraTest.on('error', () => {});
+  } catch {}
+}
+
+async function feedCamera(rec, jpeg) {
+  const dev = await cameraDevice(rec);
+  if (!existsSync(dev)) return false;
+  if (!rec.cameraProc || rec.cameraProc.killed) {
+    if (rec.cameraTest) { try { rec.cameraTest.kill('SIGKILL'); } catch {} rec.cameraTest = null; }
+    rec.cameraProc = bg('ffmpeg', ['-loglevel', 'error', '-f', 'mjpeg', '-i', '-', '-vf', 'fps=25,format=yuv420p', '-f', 'v4l2', dev]);
+    rec.cameraProc.on('exit', () => { rec.cameraProc = null; });
+  }
+  try { rec.cameraProc.stdin.write(jpeg); return true; } catch { return false; }
+}
+
+// ---------- MJPEG screen streaming ----------
+function startScreenStream(rec) {
+  if (rec.capture) return;
+  rec.clients = rec.clients || new Set();
+  rec.lastFrame = rec.lastFrame || null;
+  let frameBuf = Buffer.alloc(0);
+  let running = true;
+  const broadcast = (jpeg) => {
+    rec.lastFrame = jpeg;
+    for (const res of rec.clients) {
+      if (res.writableEnded || res.destroyed) { rec.clients.delete(res); continue; }
+      try {
+        res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n`);
+        res.write(jpeg); res.write('\r\n');
+      } catch { rec.clients.delete(res); }
     }
-    await sh('docker', ['run', '-d', '--name', container, '--privileged',
-      '--network', 'bridge',
-      '-p', `${adbPort}:5555`, '-p', `${streamPort}:8080`,
-      '-v', `${CAMERA_DEVICE}:/dev/video0`,
-      '-e', `SESSION_ID=${session.id}`, '-e', `CAMERA_LABEL=${cameraLabel}`,
-      DOCKER_IMAGE]);
-    log('booted slot', slotId, 'container', container, 'session', session.id);
-    record.state = 'booted';
-    await api('/heartbeat', { sessionId: session.id, state: 'pairing' });
-    startStream(slotId, record);
+  };
+  const parseMjpeg = (chunk) => {
+    frameBuf = Buffer.concat([frameBuf, chunk]);
+    for (;;) {
+      const start = frameBuf.indexOf(Buffer.from([0xFF, 0xD8]));
+      if (start < 0) { if (frameBuf.length > 2 * 1024 * 1024) frameBuf = Buffer.alloc(0); return; }
+      const end = frameBuf.indexOf(Buffer.from([0xFF, 0xD9]), start + 2);
+      if (end < 0) { if (start > 0) frameBuf = frameBuf.subarray(start); return; }
+      const jpeg = frameBuf.subarray(start, end + 2);
+      broadcast(jpeg);
+      frameBuf = frameBuf.subarray(end + 2);
+    }
+  };
+  const loop = async () => {
+    while (running && slots.get(rec.slotId) === rec) {
+      const dev = Math.floor(STREAM_FPS);
+      const h264 = bg('adb', [...adbFor(rec), 'exec-out', 'screenrecord', '--output-format=h264', '--time-limit', '170', '--size', `${STREAM_SCALE || '720x1600'}`, '-']);
+      const scale = STREAM_SCALE ? ['-vf', `scale=${STREAM_SCALE}:-2`] : [];
+      const ff = bg('ffmpeg', ['-loglevel', 'error', '-f', 'h264', '-i', 'pipe:0', ...scale, '-r', String(dev), '-q:v', String(STREAM_QUALITY), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']);
+      h264.stdout.pipe(ff.stdin);
+      h264.on('error', () => {});
+      h264.stderr.on('data', () => {});
+      ff.stdout.on('data', parseMjpeg);
+      ff.on('error', () => {});
+      await new Promise(resolve => {
+        let done = false;
+        const finish = () => { if (done) return; done = true; try { h264.kill('SIGKILL'); } catch {} try { ff.kill('SIGKILL'); } catch {} resolve(); };
+        h264.on('exit', finish); ff.on('exit', finish);
+        setTimeout(finish, 180000);
+      });
+      if (!running || slots.get(rec.slotId) !== rec) break;
+      await new Promise(r => setTimeout(r, 120));
+    }
+  };
+  rec.capture = { stop() { running = false; } };
+  loop().catch(error => log('screen capture error', rec.slotId, error.message));
+}
+
+// ---------- audio bridge ----------
+function setupAudio(rec) {
+  if (!AUDIO_IN_DEV && !AUDIO_OUT_DEV) return {};
+  const audio = { sockets: new Set(), player: null, recorder: null };
+  if (AUDIO_IN_DEV) {
+    audio.player = bg('aplay', ['-q', '-D', AUDIO_IN_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
+    audio.player.on('error', () => {});
+  }
+  if (AUDIO_OUT_DEV) {
+    audio.recorder = bg('arecord', ['-q', '-D', AUDIO_OUT_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
+    audio.recorder.on('error', () => {});
+    audio.recorder.stdout.on('data', chunk => {
+      for (const ws of audio.sockets) { if (!ws.closed) ws.sendBinary(chunk); }
+    });
+  }
+  return audio;
+}
+
+// ---------- slot lifecycle ----------
+async function startSession(slotId, session) {
+  const rec = {
+    slotId, sessionId: session.id, tenantId: session.tenant_id || null, streamToken: session.stream_token,
+    app: session.app, faceLabel: session.face_label || null, state: 'booting', pairedAccount: null,
+    cameraFrames: 0
+  };
+  slots.set(slotId, rec);
+  try {
+    if (MODE === 'redroid') await bootRedroid(rec, session);
+    else await bootAvd(rec, session);
+    const online = await waitForAdb(rec);
+    if (!online) throw new Error('Android did not finish booting');
+    try { await adb(rec, ['shell', 'wm', 'dismiss-keyguard']); } catch {}
+    try { await adb(rec, ['shell', 'settings', 'put', 'global', 'auto_time', '1']); } catch {}
+    try { await adb(rec, ['shell', 'svc', 'power', 'stayon', 'true']); } catch {}
+    try { await adb(rec, ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']); } catch {}
+    rec.state = 'pairing';
+    rec.audio = setupAudio(rec);
+    if (CAMERA_TEST) await startCameraTest(rec);
+    startScreenStream(rec);
+    if (rec.cameraProc) rec.cameraProc.stdin.on('error', () => {});
+    rec.heartbeat = setInterval(() => {
+      if (!slots.has(slotId)) return;
+      api('/heartbeat', { sessionId: rec.sessionId, state: rec.state, pairedAccount: rec.pairedAccount })
+        .then(result => {
+          if (result?.session && ['ended', 'failed'].includes(result.session.state)) releaseSlot(slotId, result.session.end_reason || 'server ended').catch(() => {});
+        })
+        .catch(() => {});
+    }, HEARTBEAT_MS);
+    await api('/heartbeat', { sessionId: rec.sessionId, state: 'pairing' });
+    log('slot ready', slotId, 'session', session.id);
   } catch (error) {
     log('boot failed', slotId, error.message);
-    record.state = 'failed';
+    rec.state = 'failed';
     await releaseSlot(slotId, 'boot failed').catch(() => {});
   }
 }
 
-function startStream(slotId, record) {
-  // scrcpy WebRTC/WS bridge runs per slot; kept in its own process group so a
-  // session end kills it cleanly with the container.
-  const args = ['-s', `127.0.0.1:${record.adbPort}`, '--no-audio', '--max-size=1280', '--max-fps=30',
-    '--video-bit-rate=2M', '--v4l2-sink=' + `/dev/video${10 + Number(slotId.replace('slot-', '')) - 1}`];
-  const ff = execFile('scrcpy', args, { env: { ...process.env } }, (error) => {
-    if (error && record.state !== 'ending') log('scrcpy exited', slotId, error.message);
-  });
-  record.scrcpy = ff;
-  if (record.timer) clearInterval(record.timer);
-  record.timer = setInterval(async () => {
-    if (!slots.has(slotId)) return;
-    try {
-      await api('/heartbeat', { sessionId: record.sessionId, state: record.state === 'ready' ? 'ready' : 'pairing', pairedAccount: record.pairedAccount });
-    } catch (error) { log('heartbeat failed', slotId, error.message); }
-  }, HEARTBEAT_MS);
-}
-
 async function releaseSlot(slotId, reason = 'ended') {
-  const record = slots.get(slotId);
-  if (!record) return;
+  const rec = slots.get(slotId);
+  if (!rec) return;
   slots.delete(slotId);
-  if (record.timer) clearInterval(record.timer);
-  try { record.scrcpy?.kill('SIGKILL'); } catch {}
-  try {
-    await sh('docker', ['rm', '-f', record.container], { timeout: 20000 });
-    log('wiped container', record.container);
-  } catch (error) { log('wipe failed', slotId, error.message); }
-  await api('/heartbeat', { sessionId: record.sessionId, state: 'ended', pairedAccount: record.pairedAccount }).catch(() => {});
-}
-
-async function ensureCameraDevice(slotId) {
-  const index = Number(slotId.replace('slot-', '')) - 1;
-  const dev = `/dev/video${10 + index}`;
-  return dev;
+  rec.state = 'ending';
+  clearInterval(rec.heartbeat);
+  try { rec.capture?.stop(); } catch {}
+  for (const res of rec.clients || []) { try { res.end(); } catch {} }
+  try { rec.cameraProc?.kill('SIGKILL'); } catch {}
+  try { rec.cameraTest?.kill('SIGKILL'); } catch {}
+  try { rec.emulator?.kill('SIGKILL'); } catch {}
+  try { rec.audio?.recorder?.kill('SIGKILL'); } catch {}
+  try { rec.audio?.player?.kill('SIGKILL'); } catch {}
+  if (rec.container) { try { await sh('docker', ['rm', '-f', rec.container], { timeout: 20000 }); } catch {} }
+  try { await adb(rec, ['emu', 'kill'], { timeout: 5000 }); } catch {}
+  // wipe profile on end unless persistence keeps it; explicit wipe endpoint handles removal
+  if (!PERSIST_PROFILES && rec.profileDir) { try { rmSync(rec.profileDir, { recursive: true, force: true }); } catch {} }
+  await api('/heartbeat', { sessionId: rec.sessionId, state: 'ended', pairedAccount: rec.pairedAccount }).catch(() => {});
+  log('released', slotId, rec.sessionId, reason);
 }
 
 async function pollOnce() {
-  const free = Array.from({ length: SLOTS }, (_, i) => `slot-${i + 1}`).filter(slotIdFor);
-  if (!free.length) return;
-  const { session } = await api('/claim', { slot: free[0], host: HOST_NAME });
+  if (!freeSlotId()) return;
+  const slotId = freeSlotId();
+  const { session } = await api('/claim', { slot: slotId, host: HOST_NAME });
   if (!session) return;
-  const slotId = free[0];
-  log('claimed', session.id, 'app', session.app, 'slot', slotId);
-  await ensureCameraDevice(slotId).catch(() => {});
-  await bootSlot(slotId, session);
+  log('claimed', session.id, session.app, 'slot', slotId);
+  startSession(slotId, session).catch(error => log('startSession error', error.message));
 }
 
-// Local control endpoint for the relay / operator: list slots, stop a slot.
+// ---------- HTTP + WS server ----------
+function json(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+async function readRaw(req, max = 8 * 1024 * 1024) {
+  const chunks = []; let size = 0;
+  for await (const c of req) { size += c.length; if (size > max) throw new Error('too large'); chunks.push(c); }
+  return Buffer.concat(chunks);
+}
+
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', 'http://127.0.0.1');
-  if (url.pathname === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ ok: true, host: HOST_NAME, slots: [...slots.entries()].map(([id, r]) => ({ id, sessionId: r.sessionId, state: r.state })) }));
+  try {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = url.pathname;
+    if (pathname === '/health') {
+      return json(res, 200, { ok: true, host: HOST_NAME, mode: MODE, slots: [...slots.entries()].map(([id, r]) => ({ id, sessionId: r.sessionId, state: r.state, cameraFrames: r.cameraFrames })) });
+    }
+    if (pathname === '/slots' && req.headers.authorization === `Bearer ${AGENT_TOKEN}`) {
+      return json(res, 200, [...slots.entries()].map(([id, r]) => ({ id, sessionId: r.sessionId, state: r.state })));
+    }
+    const stopMatch = pathname.match(/^\/slots\/([\w-]+)\/stop$/);
+    if (stopMatch && req.method === 'POST') {
+      if (req.headers.authorization !== `Bearer ${AGENT_TOKEN}`) return json(res, 403, { error: 'forbidden' });
+      await releaseSlot(stopMatch[1], 'operator stop');
+      return json(res, 200, { ok: true });
+    }
+    const streamMatch = pathname.match(/^\/stream\/([\w-]+)$/);
+    if (streamMatch && req.method === 'GET') {
+      const rec = slotBySession(streamMatch[1]);
+      if (!slotTokenOk(rec, url)) return json(res, 403, { error: 'forbidden' });
+      res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame', 'Cache-Control': 'no-store, no-cache', 'Pragma': 'no-cache', 'Connection': 'keep-alive' });
+      rec.clients = rec.clients || new Set();
+      rec.clients.add(res);
+      if (rec.lastFrame) {
+        res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${rec.lastFrame.length}\r\n\r\n`);
+        res.write(rec.lastFrame); res.write('\r\n');
+      }
+      req.on('close', () => { rec.clients?.delete(res); });
+      return;
+    }
+    const inputMatch = pathname.match(/^\/input\/([\w-]+)$/);
+    if (inputMatch && req.method === 'POST') {
+      const rec = slotBySession(inputMatch[1]);
+      if (!slotTokenOk(rec, url)) return json(res, 403, { error: 'forbidden' });
+      const body = JSON.parse((await readRaw(req, 65536)).toString('utf8') || '{}');
+      await handleInput(rec, body);
+      return json(res, 200, { ok: true });
+    }
+    const cameraMatch = pathname.match(/^\/camera\/([\w-]+)$/);
+    if (cameraMatch && req.method === 'POST') {
+      const rec = slotBySession(cameraMatch[1]);
+      if (!slotTokenOk(rec, url)) return json(res, 403, { error: 'forbidden' });
+      const jpeg = await readRaw(req, 4 * 1024 * 1024);
+      const ok = await feedCamera(rec, jpeg);
+      if (ok) rec.cameraFrames++;
+      return json(res, ok ? 200 : 503, { ok, frames: rec.cameraFrames });
+    }
+    if (pathname === '/pair') {
+      return json(res, 404, { error: 'not found' });
+    }
+    res.writeHead(404).end();
+  } catch (error) {
+    try { json(res, 500, { error: error.message }); } catch {}
   }
-  const stop = url.pathname.match(/^\/slots\/([\w-]+)\/stop$/);
-  if (stop && req.method === 'POST') {
-    await releaseSlot(stop[1], 'operator stop');
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ ok: true }));
-  }
-  res.writeHead(404).end();
 });
 
-log(`video agent ${HOST_NAME} slots=${SLOTS} image=${DOCKER_IMAGE} api=${API_BASE}`);
-server.listen(Number(env.VIDEO_AGENT_PORT || 8799), '127.0.0.1');
+async function handleInput(rec, body) {
+  const type = String(body.type || '');
+  if (type === 'tap') {
+    const { w, h } = await screenSize(rec);
+    const x = Math.max(0, Math.min(w - 1, Math.round(Number(body.x) * w)));
+    const y = Math.max(0, Math.min(h - 1, Math.round(Number(body.y) * h)));
+    await adb(rec, ['shell', 'input', 'tap', String(x), String(y)]);
+  } else if (type === 'swipe') {
+    const { w, h } = await screenSize(rec);
+    const x1 = Math.round(Number(body.x1) * w), y1 = Math.round(Number(body.y1) * h);
+    const x2 = Math.round(Number(body.x2) * w), y2 = Math.round(Number(body.y2) * h);
+    await adb(rec, ['shell', 'input', 'swipe', String(x1), String(y1), String(x2), String(y2), String(Math.max(50, Number(body.duration || 250)))]);
+  } else if (type === 'key') {
+    const map = { home: 'KEYCODE_HOME', back: 'KEYCODE_BACK', recents: 'KEYCODE_APP_SWITCH', enter: 'KEYCODE_ENTER', del: 'KEYCODE_DEL', power: 'KEYCODE_POWER', wake: 'KEYCODE_WAKEUP' };
+    const key = map[String(body.key || '').toLowerCase()];
+    if (key) await adb(rec, ['shell', 'input', 'keyevent', key]);
+  } else if (type === 'text') {
+    const text = String(body.text || '').replace(/[^\w .,@:+_-]/g, '').slice(0, 200);
+    if (text) await adb(rec, ['shell', 'input', 'text', text.replace(/ /g, '%s')]);
+  }
+}
+
+const sizeCache = new Map();
+async function screenSize(rec) {
+  const cached = sizeCache.get(rec.slotId);
+  if (cached && Date.now() - cached.at < 30000) return cached;
+  try {
+    const out = await adb(rec, ['shell', 'wm', 'size'], { timeout: 4000 });
+    const m = out.match(/Override size:\s*(\d+)x(\d+)/) || out.match(/Physical size:\s*(\d+)x(\d+)/);
+    if (m) { const v = { w: Number(m[1]), h: Number(m[2]), at: Date.now() }; sizeCache.set(rec.slotId, v); return v; }
+  } catch {}
+  return { w: 1080, h: 2400 };
+}
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  const audioMatch = url.pathname.match(/^\/audio\/([\w-]+)$/);
+  const cameraMatch = url.pathname.match(/^\/camera\/([\w-]+)$/);
+  if (audioMatch) {
+    const rec = slotBySession(audioMatch[1]);
+    if (!slotTokenOk(rec, url)) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
+    const ws = acceptWebSocket(req, socket, head);
+    if (!ws) return;
+    if (!rec.audio?.player && !rec.audio?.recorder) {
+      ws.sendText(JSON.stringify({ type: 'error', error: 'audio devices not configured on host' }));
+      ws.close(); return;
+    }
+    rec.audio.sockets.add(ws);
+    ws.on('binary', chunk => { if (rec.audio?.player && !rec.audio.player.killed) { try { rec.audio.player.stdin.write(chunk); } catch {} } });
+    ws.on('message', text => { try { const msg = JSON.parse(text); if (msg.type === 'ping') ws.sendText('{"type":"pong"}'); } catch {} });
+    ws.on('close', () => rec.audio?.sockets.delete(ws));
+    ws.sendText(JSON.stringify({ type: 'ready' }));
+    return;
+  }
+  if (cameraMatch) {
+    const rec = slotBySession(cameraMatch[1]);
+    if (!slotTokenOk(rec, url)) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
+    const ws = acceptWebSocket(req, socket, head);
+    if (!ws) return;
+    ws.on('binary', async jpeg => { if (await feedCamera(rec, jpeg)) rec.cameraFrames++; });
+    return;
+  }
+  socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy();
+});
+
+server.listen(AGENT_PORT, AGENT_BIND, () => {
+  log(`video agent ${HOST_NAME} mode=${MODE} slots=${SLOTS} api=${API_BASE} listen=${AGENT_BIND}:${AGENT_PORT}`);
+});
 (async function loop() {
   for (;;) {
     try { await pollOnce(); } catch (error) { log('poll error', error.message); }

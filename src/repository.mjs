@@ -857,7 +857,8 @@ export function createRepository(pool, config) {
     return {
       id: row.id, app: row.app, state: row.state, stream_token: row.stream_token,
       face_model_id: row.face_model_id, face_label: row.face_label, paired_account: row.paired_account,
-      max_seconds: row.max_seconds, started_at: row.started_at, last_heartbeat_at: row.last_heartbeat_at,
+      max_seconds: row.max_seconds, rate_milli_per_min: Number(row.rate_milli_per_min || 0), charge_milli: Number(row.charge_milli || 0),
+      started_at: row.started_at, last_heartbeat_at: row.last_heartbeat_at,
       ended_at: row.ended_at, end_reason: row.end_reason, error: row.error, created_at: row.created_at
     };
   }
@@ -933,12 +934,18 @@ export function createRepository(pool, config) {
       )).rows[0].n;
       const capacity = Math.max(1, Number(settings.capacity_limit || 4));
       if (running >= capacity) throw httpError('All cloud video slots busy', 409);
-      const maxSeconds = VIDEO_TIER_SECONDS[user.tenant_tier || 'customer'] || 900;
+      const rate = Number(config.videoMilliPerMin || 0);
+      const wallet = (await client.query('select balance_milli,reserved_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
+      const available = user.unlimited_calls ? Infinity : Math.max(0, Number(wallet?.balance_milli || 0) - Number(wallet?.reserved_milli || 0));
+      if (rate > 0 && available < rate) throw httpError('Insufficient DTK for a video call (1 minute minimum)', 402);
+      const tierCap = VIDEO_TIER_SECONDS[user.tenant_tier || 'customer'] || 900;
+      const affordable = rate > 0 && Number.isFinite(available) ? Math.floor(available / rate) * 60 : tierCap;
+      const maxSeconds = Math.max(60, Math.min(tierCap, affordable || tierCap));
       const token = randomBytes(24).toString('hex');
       const session = (await client.query(
-        `insert into video_sessions(tenant_id,user_id,app,state,stream_token,face_model_id,face_label,max_seconds)
-         values($1,$2,$3,'allocating',$4,$5,$6,$7) returning *`,
-        [user.tenant_id, user.id, app, token, model?.id || null, model?.label || null, maxSeconds]
+        `insert into video_sessions(tenant_id,user_id,app,state,stream_token,face_model_id,face_label,max_seconds,rate_milli_per_min)
+         values($1,$2,$3,'allocating',$4,$5,$6,$7,$8) returning *`,
+        [user.tenant_id, user.id, app, token, model?.id || null, model?.label || null, maxSeconds, rate]
       )).rows[0];
       await audit(client, {
         tenantId: user.tenant_id, actorId: user.id, action: 'video.session.start', target: session.id,
@@ -964,6 +971,45 @@ export function createRepository(pool, config) {
     )).rows.map(videoPublic);
   }
 
+  async function finalizeVideoSession(client, session, state, reason) {
+    const seconds = session.started_at ? Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000)) : 0;
+    const capped = Math.min(Number(session.max_seconds || 0), seconds);
+    const rate = Number(session.rate_milli_per_min || 0);
+    const charge = session.started_at && rate > 0 ? Math.max(1, Math.ceil(capped / 60)) * rate : 0;
+    let charged = 0;
+    if (charge > 0) {
+      const wallet = (await client.query('select balance_milli from wallets where tenant_id=$1 for update', [session.tenant_id])).rows[0];
+      charged = Math.min(charge, Math.max(0, Number(wallet?.balance_milli || 0)));
+      if (charged > 0) {
+        const reference = `video:${session.id}`;
+        const existing = (await client.query('select id from ledger_entries where reference=$1', [reference])).rows[0];
+        if (!existing) {
+          await client.query('update wallets set balance_milli=balance_milli-$1,updated_at=now() where tenant_id=$2', [charged, session.tenant_id]);
+          await ledger(client, session.tenant_id, reference, 'call', -charged, 'clearing:call');
+        } else charged = 0;
+      }
+    }
+    const updated = (await client.query(
+      `update video_sessions set state=$2, ended_at=coalesce(ended_at,now()), end_reason=coalesce($3,end_reason),
+         charge_milli=charge_milli+$4, updated_at=now() where id=$1 returning *`,
+      [session.id, state, reason || null, charged]
+    )).rows[0];
+    await audit(client, {
+      tenantId: session.tenant_id, actorId: session.user_id, action: 'video.session.end', target: session.id,
+      detail: { state, reason: reason || null, seconds: capped, charge_milli: charged }
+    });
+    return updated;
+  }
+
+  async function settleVideoSessionById(sessionId, state, reason) {
+    return withTransaction(pool, async client => {
+      const session = (await client.query('select * from video_sessions where id=$1 for update', [sessionId])).rows[0];
+      if (!session) return null;
+      if (['ended', 'failed'].includes(session.state)) return session;
+      return finalizeVideoSession(client, session, state, reason);
+    });
+  }
+
   async function updateVideoSession(user, id, fields = {}) {
     return withTransaction(pool, async client => {
       const session = (await client.query(
@@ -975,6 +1021,9 @@ export function createRepository(pool, config) {
       const state = fields.state === undefined ? session.state : String(fields.state);
       if (!['allocating', 'booting', 'pairing', 'ready', 'ending', 'ended', 'failed'].includes(state)) throw httpError('Invalid state', 400);
       const ended = ['ended', 'failed'].includes(state);
+      if (ended) {
+        return finalizeVideoSession(client, session, state, fields.endReason || null);
+      }
       const updated = (await client.query(
         `update video_sessions set
            state=$2,
@@ -985,20 +1034,12 @@ export function createRepository(pool, config) {
            slot=coalesce($7,slot),
            started_at=case when $2 in ('booting','pairing','ready') then coalesce(started_at,now()) else started_at end,
            last_heartbeat_at=now(),
-           ended_at=case when $8 then coalesce(ended_at,now()) else ended_at end,
-           end_reason=case when $8 then coalesce($9,end_reason) else end_reason end,
-           error=coalesce($10,error),
+           error=coalesce($8,error),
            updated_at=now()
          where id=$1 returning *`,
         [id, state, fields.faceLabel ?? null, fields.faceModelId ?? null, fields.pairedAccount ?? null,
-          fields.host ?? null, fields.slot ?? null, ended, fields.endReason ?? null, fields.error ?? null]
+          fields.host ?? null, fields.slot ?? null, fields.error ?? null]
       )).rows[0];
-      if (ended) {
-        await audit(client, {
-          tenantId: user.tenant_id, actorId: user.id, action: 'video.session.end', target: id,
-          detail: { state, reason: fields.endReason || null }
-        });
-      }
       return updated;
     });
   }
@@ -1582,7 +1623,7 @@ export function createRepository(pool, config) {
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
     adminAudit, adminFinance, adminHealth, createRecording, finishRecording, listRecordings, getRecording, setRecordingSaved, deleteRecording, pruneUnsavedRecordings, pruneUnsavedForCall,
     videoPublic, listFaceModels, createFaceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
-    updateVideoSession, endVideoSession, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
+    updateVideoSession, endVideoSession, settleVideoSessionById, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,
     setDeviceHealth, listDevices, adminOverview, adminSetRate, updateDevice, provisionDevice,

@@ -291,3 +291,11 @@ body.call-page .video-call .video-stage{padding:0;overflow:hidden;background:#05
 @font-face{font-family:IrisMono;src:url(/ghost/assets/fonts/DejaVuSansMono.ttf) format('truetype');font-display:swap}
 body.call-page .scope.iris-scope{width:100%;height:clamp(116px,17dvh,160px);aspect-ratio:720/320;display:block;background:#100811;border-radius:8px;border:1px solid #3a2547;box-shadow:inset 0 1px #ffffff0a}
 @media(max-width:500px){body.call-page .scope.iris-scope{height:clamp(104px,15.5dvh,138px)}}
+
+/* Cloud video call stage */
+.video-touch-wrap{position:relative;display:flex;justify-content:center;align-items:center;background:#000;border-radius:8px;overflow:hidden;min-height:160px}
+.video-touch-wrap img{display:block;width:100%;height:auto;max-height:50dvh;object-fit:contain;background:#000;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.video-touch{position:absolute;inset:0;touch-action:none;cursor:pointer;z-index:2}
+.video-keys{justify-content:center}
+.video-keys button{min-height:36px;padding:6px 10px;font-size:11px}
+body.call-page .video-call .video-stage{padding:6px;background:#05060a}

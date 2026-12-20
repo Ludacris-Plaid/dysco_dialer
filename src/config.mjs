@@ -46,6 +46,7 @@ export function loadConfig(env = process.env) {
     videoHostUrl: (env.VIDEO_HOST_URL || '').replace(/\/$/, ''),
     videoHostToken: env.VIDEO_HOST_TOKEN || '',
     videoAgentToken: env.VIDEO_AGENT_TOKEN || '',
+    videoMilliPerMin: Math.max(0, Number(env.VIDEO_PRICE_MILLI_PER_MIN || 200000)),
     recordingsDir: env.RECORDINGS_DIR || '/var/lib/docker/volumes/freeswitch_recordings/_data',
     freeswitchRecordingsPath: env.FREESWITCH_RECORDINGS_PATH || '/var/lib/freeswitch/recordings',
     vriApiKey: env.VRI_API_KEY || '',

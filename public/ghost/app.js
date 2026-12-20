@@ -44,6 +44,7 @@ let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
 let videoApp = 'telegram';
+let videoAudio = null;
 const pageState = { stats: 1, ledger: 1 };
 const PAGE_SIZE = 25;
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
@@ -1085,12 +1086,19 @@ function requestKey(caller, destination) {
   sessionStorage.setItem('dysco-call-request', JSON.stringify(value));
   return value;
 }
+function videoHostBase(session) {
+  return (session?.host_url || '').replace(/\/$/, '');
+}
+function videoStreamUrl(session) {
+  const host = videoHostBase(session);
+  return host ? `${host}/stream/${session.id}?token=${encodeURIComponent(session.stream_token)}` : '';
+}
 function videoScreen() {
   const v = videoSession;
   const state = v.state || 'allocating';
-  const host = v.host_url || '';
-  const streamUrl = host ? `${host}/stream/${v.id}?token=${encodeURIComponent(v.stream_token)}` : '';
+  const streamUrl = videoStreamUrl(v);
   const models = videoModels.length ? videoModels : [];
+  const rate = Number(v.rate_milli_per_min || 0) / 100000;
   return `<div class="active-call stack video-call">
     <div class="panel center">
       <div class="overline">Cloud Android video call</div>
@@ -1099,23 +1107,130 @@ function videoScreen() {
         <span class="chip ${state === 'ready' ? 'green' : state === 'failed' ? 'red' : 'amber'}">${esc(state.toUpperCase())}</span>
         ${v.paired_account ? `<span class="chip cyan">${esc(v.paired_account)}</span>` : ''}
         ${v.face_label ? `<span class="chip violet">${esc(v.face_label)}</span>` : ''}
+        ${rate > 0 ? `<span class="chip">${rate} DTK/min</span>` : ''}
       </div>
-      <div class="small muted" style="margin-top:6px">${state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? 'Scan the pairing QR inside the instance with Telegram' : state === 'ready' ? 'Linked. Open the app on the screen and start a video call.' : ''}</div>
+      <div class="small muted" style="margin-top:6px">${state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? (v.face_label ? 'Scan the QR inside the Android screen with Telegram, then tap Linked.' : 'Scan the QR inside the Android screen with Telegram, then tap Linked.') : state === 'ready' ? 'Linked. Open the app on the screen and start a video call.' : ''}</div>
     </div>
     <div class="panel video-stage">
-      ${streamUrl ? `<video id="video-stream" src="${esc(streamUrl)}" autoplay playsinline muted></video>` : `<div class="video-placeholder">${state === 'allocating' || state === 'booting' ? 'Provisioning…' : 'Stream unavailable'}</div>`}
+      ${streamUrl ? `<div class="video-touch-wrap"><img id="video-stream" src="${esc(streamUrl)}" alt="Cloud Android screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Remote screen touch surface"></div></div>` : `<div class="video-placeholder">${state === 'allocating' || state === 'booting' ? 'Provisioning…' : 'Stream unavailable'}</div>`}
     </div>
     <div class="panel">
-      <div class="formrow">
+      <div class="row wrap video-keys">
+        <button class="ghost small-btn" data-action="video-key" data-value="back">Back</button>
+        <button class="ghost small-btn" data-action="video-key" data-value="home">Home</button>
+        <button class="ghost small-btn" data-action="video-key" data-value="recents">Recents</button>
+        ${state === 'pairing' ? `<button class="primary small-btn" data-action="video-ready">Linked, continue</button>` : ''}
+        <button class="ghost small-btn" data-action="video-audio">${videoAudio ? 'Audio on' : 'Enable audio'}</button>
+      </div>
+      <div class="formrow" style="margin-top:8px">
         <label for="video-app">App</label>
         <select id="video-app">${['telegram','whatsapp','signal','meet','zoom','discord','browser','other'].map(a => `<option value="${a}" ${v.app === a ? 'selected' : ''}>${a}</option>`).join('')}</select>
         ${models.length ? `<label for="video-model">Face</label><select id="video-model">${models.map(m => `<option value="${esc(m.id)}" ${v.face_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>` : ''}
-        <button class="ghost" data-action="video-refresh">Refresh</button>
+        <button class="ghost small-btn" data-action="video-refresh">Refresh</button>
       </div>
-      <div class="row" style="margin-top:8px;justify-content:center"><span class="mini-note">Session limit ${Math.round((v.max_seconds || 900) / 60)} min · slot wiped on end</span></div>
+      <div class="row" style="margin-top:8px;justify-content:center"><span class="mini-note">Session limit ${Math.round((v.max_seconds || 900) / 60)} min · billing ${rate || 0} DTK/started min · slot wiped on end</span></div>
       <button class="danger wide" data-action="video-end" ${busy ? 'disabled' : ''}>END VIDEO SESSION</button>
     </div>
   </div>`;
+}
+function stopVideoAudio() {
+  const a = videoAudio; videoAudio = null;
+  if (!a) return;
+  try { a.ws?.close(); } catch {}
+  try { a.node?.disconnect(); } catch {}
+  try { a.gain?.disconnect(); } catch {}
+  try { a.dest?.disconnect?.(); } catch {}
+  try { a.stream?.getTracks().forEach(t => t.stop()); } catch {}
+  try { a.processed?.stop(); } catch {}
+  try { a.ctx?.close(); } catch {}
+  try { a.playCtx?.close(); } catch {}
+}
+async function startVideoAudio() {
+  if (!videoSession?.id) return;
+  if (videoAudio) return;
+  const host = videoHostBase(videoSession);
+  if (!host) return toast('Video host not available');
+  const wsUrl = host.replace(/^http/, 'ws') + `/audio/${videoSession.id}?token=${encodeURIComponent(videoSession.stream_token)}`;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+    await ctx.resume();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const source = ctx.createMediaStreamSource(stream);
+    let dest = ctx.createMediaStreamDestination();
+    let node = null;
+    try {
+      await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
+      node = new AudioWorkletNode(ctx, 'dysco-fx', { parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
+      source.connect(node); node.connect(dest);
+    } catch { source.connect(dest); }
+    const proc = ctx.createScriptProcessor(1024, 1, 1);
+    const muteGain = ctx.createGain(); muteGain.gain.value = 0;
+    dest.connect(proc); proc.connect(muteGain); muteGain.connect(ctx.destination);
+    const playCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+    await playCtx.resume();
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    const state = { ctx, playCtx, stream, source, node, dest, proc, gain: muteGain, ws, processed: dest.stream.getAudioTracks()[0] };
+    videoAudio = state;
+    proc.onaudioprocess = e => {
+      if (ws.readyState !== 1) return;
+      const input = e.inputBuffer.getChannelData(0);
+      const pcm = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-1, Math.min(1, input[i])) * 32767;
+      ws.send(pcm.buffer);
+    };
+    ws.onmessage = ev => {
+      if (typeof ev.data === 'string') { try { const msg = JSON.parse(ev.data); if (msg.type === 'error') toast(msg.error); } catch {} return; }
+      const pcm = new Int16Array(ev.data);
+      if (!pcm.length) return;
+      const buf = playCtx.createBuffer(1, pcm.length, 48000);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+      const src = playCtx.createBufferSource(); src.buffer = buf; src.connect(playCtx.destination); src.start();
+    };
+    ws.onerror = () => { toast('Video audio connection failed'); };
+    ws.onclose = () => { stopVideoAudio(); };
+    toast('Video audio live');
+  } catch (error) { toast(error.message); stopVideoAudio(); }
+}
+async function videoInput(body) {
+  if (!videoSession?.id) return;
+  const host = videoHostBase(videoSession);
+  if (!host) return;
+  try {
+    await fetch(`${host}/input/${videoSession.id}?token=${encodeURIComponent(videoSession.stream_token)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+  } catch {}
+}
+function bindVideoTouch() {
+  const img = $('video-stream');
+  const touch = $('video-touch');
+  if (!img || !touch) return;
+  const point = (clientX, clientY) => {
+    const r = img.getBoundingClientRect();
+    const nw = img.naturalWidth || 720, nh = img.naturalHeight || 1600;
+    const scale = Math.min(r.width / nw, r.height / nh);
+    const dw = nw * scale, dh = nh * scale;
+    const ox = r.left + (r.width - dw) / 2, oy = r.top + (r.height - dh) / 2;
+    return {
+      x: Math.max(0, Math.min(1, (clientX - ox) / dw)),
+      y: Math.max(0, Math.min(1, (clientY - oy) / dh))
+    };
+  };
+  let start = null;
+  touch.addEventListener('pointerdown', e => { e.preventDefault(); start = { ...point(e.clientX, e.clientY), t: Date.now() }; touch.setPointerCapture?.(e.pointerId); });
+  touch.addEventListener('pointerup', async e => {
+    if (!start) return;
+    e.preventDefault();
+    const end = point(e.clientX, e.clientY);
+    const dt = Date.now() - start.t;
+    const dist = Math.hypot((end.x - start.x) * 1000, (end.y - start.y) * 1000);
+    if (dt > 250 && dist > 12) await videoInput({ type: 'swipe', x1: start.x, y1: start.y, x2: end.x, y2: end.y, duration: Math.min(1000, dt) });
+    else await videoInput({ type: 'tap', x: end.x, y: end.y });
+    start = null;
+  });
+  touch.addEventListener('pointercancel', () => { start = null; });
 }
 async function startVideoSession() {
   if (busy) return;
@@ -1124,9 +1239,9 @@ async function startVideoSession() {
   try {
     haptic('medium');
     videoModels = await api('/video/models').catch(() => []);
-    const session = await api('/video/sessions', { app: videoApp, faceModelId: videoModels[0]?.id || null });
-    videoSession = session;
-    startVideoPolling(session.id);
+    const created = await api('/video/sessions', { app: videoApp, faceModelId: videoModels[0]?.id || null });
+    videoSession = { ...created, host_url: created.host_url || config?.videoHostUrl || null };
+    startVideoPolling(videoSession.id);
     render();
   } catch (error) { toast(error.message); }
   finally { busy = false; render(); }
@@ -1136,7 +1251,13 @@ async function refreshVideoSession() {
   try {
     const fresh = await api(`/video/sessions/${videoSession.id}`);
     videoSession = fresh;
-    if (['ended', 'failed'].includes(fresh.state)) { stopVideoPolling(); toast(`Video session ${fresh.state}`); }
+    if (['ended', 'failed'].includes(fresh.state)) {
+      stopVideoPolling(); stopVideoAudio();
+      postCall = { id: fresh.id, destination: `Cloud ${fresh.app || 'video'} call`, caller_id: fresh.paired_account || '—', started_at: fresh.started_at, ended_at: fresh.ended_at || new Date().toISOString(), seconds: fresh.started_at ? Math.max(0, Math.floor((new Date(fresh.ended_at || Date.now()).getTime() - new Date(fresh.started_at).getTime()) / 1000)) : 0, charge_milli: fresh.charge_milli || 0, state: 'ended', reason: fresh.end_reason || fresh.state, cnam_preview: fresh.face_label || null };
+      videoSession = null;
+      clearTimeout(postCallTimer);
+      postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
+    }
     render();
   } catch (error) { toast(error.message); stopVideoPolling(); }
 }
@@ -1150,10 +1271,10 @@ async function endVideoSession() {
   busy = true; render();
   try {
     const ended = await api(`/video/sessions/${videoSession.id}/end`, { reason: 'user ended' });
-    stopVideoPolling();
+    stopVideoPolling(); stopVideoAudio();
     videoSession = null;
     toast('Video session ended and slot wiped');
-    postCall = { id: ended.id, destination: `Cloud ${ended.app || 'video'} call`, caller_id: ended.paired_account || '—', started_at: ended.started_at, ended_at: ended.ended_at || new Date().toISOString(), seconds: ended.started_at ? Math.max(0, Math.floor((Date.now() - new Date(ended.started_at).getTime()) / 1000)) : 0, charge_milli: 0, state: 'ended', reason: ended.end_reason || 'Ended', cnam_preview: ended.face_label || null };
+    postCall = { id: ended.id, destination: `Cloud ${ended.app || 'video'} call`, caller_id: ended.paired_account || '—', started_at: ended.started_at, ended_at: ended.ended_at || new Date().toISOString(), seconds: ended.started_at ? Math.max(0, Math.floor((new Date(ended.ended_at || Date.now()).getTime() - new Date(ended.started_at).getTime()) / 1000)) : 0, charge_milli: ended.charge_milli || 0, state: 'ended', reason: ended.end_reason || 'Ended', cnam_preview: ended.face_label || null };
     clearTimeout(postCallTimer);
     postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
   } catch (error) { toast(error.message); }
@@ -1808,7 +1929,7 @@ async function loadAdmin() {
 }
 
 async function go(nextTab) {
-  if (nextTab !== 'dialer') { clearTimeout(postCallTimer); postCall = null; postCallTimer = null; }
+  if (nextTab !== 'dialer') { clearTimeout(postCallTimer); postCall = null; postCallTimer = null; if (videoAudio) stopVideoAudio(); }
   if (nextTab === 'dialer') await refreshVideoModels();
   if (current && !current.ended_at) {
     tab = nextTab; render(); return;
@@ -1928,6 +2049,10 @@ function bindRendered() {
     syncStartButton();
     resumeCnam();
   }
+  if (tab === 'dialer' && videoSession && !videoAudio) {
+    bindVideoTouch();
+    // audio needs a user gesture; do not auto-start here
+  }
   if (tab === 'dialer' && current && fxOpen) {
     const sem = $('fx-sem'), gain = $('fx-gain'), clarity = $('fx-clarity');
     if (sem) sem.oninput = e => { fxSettings.semitones = Number(e.target.value); applyFxSettings().catch(() => {}); };
@@ -1986,6 +2111,14 @@ document.addEventListener('click', async e => {
       case 'video-end': await endVideoSession(); break;
       case 'video-refresh': await refreshVideoSession(); break;
       case 'video-app': videoApp = v; break;
+      case 'video-key': await videoInput({ type: 'key', key: v }); break;
+      case 'video-audio': if (videoAudio) { stopVideoAudio(); render(); } else await startVideoAudio(); render(); break;
+      case 'video-ready': {
+        if (!videoSession?.id) break;
+        const updated = await api(`/video/sessions/${videoSession.id}`, { state: 'ready' });
+        videoSession = { ...videoSession, ...updated, host_url: videoSession.host_url };
+        toast('Session marked ready'); render(); break;
+      }
       case 'page': {
         const [kind, page] = String(v || '').split(':');
         if (kind) pageState[kind] = Math.max(1, Number(page) || 1);
