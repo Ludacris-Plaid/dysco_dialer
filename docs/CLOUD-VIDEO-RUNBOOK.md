@@ -59,3 +59,22 @@ VIDEO_PRICE_MILLI_PER_MIN=200000
 - audio button connects and plays both ways
 - POST a JPEG to `/camera/:id?token=` updates cameraFrames and v4l2loopback
 - end session: wallet debited, receipt shows charge, container killed
+
+## Voice cloning (RVC v2 / Seed-VC)
+
+The agent pipes browser mic PCM through an external converter when a session has
+a voice model. Set on the GPU host:
+
+```
+VOICE_CONVERT_CMD=python3 /opt/dysco/voice/rvc_stream.py --model {model}
+```
+
+`{model}` is replaced with the voice model's `ref` from `voice_models`.
+Contract: process reads raw PCM16 48 kHz mono on stdin and writes converted
+PCM16 48 kHz mono to stdout. Anything that speaks that contract works:
+w-okada VCClient wrapper, RVC v2 + RMVPE script, Seed-VC streaming worker, or
+your lab. Browser Voice FX (semitones/gain/clarity) still runs before the
+converter. Recommended: 10–30 min clean reference audio per voice, RVC v2
+300–500 epochs, 40 ms chunks, RMVPE F0, RTX 3060+/4070+ for 55–150 ms total.
+
+Admin creates models: `POST /api/admin/video/voices {label, engine, ref, tenantId}`.

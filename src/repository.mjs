@@ -858,6 +858,7 @@ export function createRepository(pool, config) {
       id: row.id, app: row.app, state: row.state, stream_token: row.stream_token,
       face_model_id: row.face_model_id, face_label: row.face_label, paired_account: row.paired_account,
       max_seconds: row.max_seconds, rate_milli_per_min: Number(row.rate_milli_per_min || 0), charge_milli: Number(row.charge_milli || 0),
+      voice_model_id: row.voice_model_id || null, voice_model_label: row.voice_model_label || null,
       started_at: row.started_at, last_heartbeat_at: row.last_heartbeat_at,
       ended_at: row.ended_at, end_reason: row.end_reason, error: row.error, created_at: row.created_at
     };
@@ -898,6 +899,24 @@ export function createRepository(pool, config) {
     return rows;
   }
 
+  async function listVoiceModels(user) {
+    return (await pool.query(
+      `select id,label,engine,ref,enabled,created_at from voice_models
+       where enabled and (tenant_id is null or tenant_id=$1) order by tenant_id nulls first, created_at desc limit 100`,
+      [user.tenant_id]
+    )).rows;
+  }
+
+  async function createVoiceModel(user, { label, engine = 'rvc', ref = '' }) {
+    const clean = String(label || '').trim();
+    if (!clean || clean.length > 80) throw httpError('Voice model label required (max 80 chars)', 400);
+    if (!['rvc', 'seedvc', 'lab', 'other'].includes(engine)) throw httpError('Invalid voice engine', 400);
+    return (await pool.query(
+      `insert into voice_models(tenant_id,label,engine,ref,created_by) values($1,$2,$3,$4,$5) returning *`,
+      [user.tenant_id, clean, engine, String(ref || '').slice(0, 500), user.id]
+    )).rows[0];
+  }
+
   async function createFaceModel(user, { label, sourceKind = 'image', ref = '' }) {
     const clean = String(label || '').trim();
     if (!clean || clean.length > 80) throw httpError('Face model label required (max 80 chars)', 400);
@@ -908,7 +927,7 @@ export function createRepository(pool, config) {
     )).rows[0];
   }
 
-  async function allocateVideoSession(user, { app = 'telegram', faceModelId = null } = {}) {
+  async function allocateVideoSession(user, { app = 'telegram', faceModelId = null, voiceModelId = null } = {}) {
     if (!VIDEO_APPS.includes(app)) throw httpError('Unsupported app', 400);
     if (user.status && user.status !== 'active') throw httpError('Account suspended by operator', 403);
     if (!VIDEO_TIERS.includes(user.tenant_tier || 'customer')) throw httpError('Video calls not available on this tier', 403);
@@ -929,6 +948,14 @@ export function createRepository(pool, config) {
         )).rows[0];
         if (!model) throw httpError('Face model not found', 404);
       }
+      let voice = null;
+      if (voiceModelId) {
+        voice = (await client.query(
+          `select * from voice_models where id=$1 and enabled and (tenant_id is null or tenant_id=$2)`,
+          [voiceModelId, user.tenant_id]
+        )).rows[0];
+        if (!voice) throw httpError('Voice model not found', 404);
+      }
       const running = (await client.query(
         `select count(*)::int n from video_sessions where state in ('allocating','booting','pairing','ready')`
       )).rows[0].n;
@@ -943,9 +970,9 @@ export function createRepository(pool, config) {
       const maxSeconds = Math.max(60, Math.min(tierCap, affordable || tierCap));
       const token = randomBytes(24).toString('hex');
       const session = (await client.query(
-        `insert into video_sessions(tenant_id,user_id,app,state,stream_token,face_model_id,face_label,max_seconds,rate_milli_per_min)
-         values($1,$2,$3,'allocating',$4,$5,$6,$7,$8) returning *`,
-        [user.tenant_id, user.id, app, token, model?.id || null, model?.label || null, maxSeconds, rate]
+        `insert into video_sessions(tenant_id,user_id,app,state,stream_token,face_model_id,face_label,voice_model_id,voice_model_label,max_seconds,rate_milli_per_min)
+         values($1,$2,$3,'allocating',$4,$5,$6,$7,$8,$9,$10) returning *`,
+        [user.tenant_id, user.id, app, token, model?.id || null, model?.label || null, voice?.id || null, voice?.label || null, maxSeconds, rate]
       )).rows[0];
       await audit(client, {
         tenantId: user.tenant_id, actorId: user.id, action: 'video.session.start', target: session.id,
@@ -1032,13 +1059,15 @@ export function createRepository(pool, config) {
            paired_account=coalesce($5,paired_account),
            host=coalesce($6,host),
            slot=coalesce($7,slot),
+           voice_model_id=coalesce($8,voice_model_id),
+           voice_model_label=coalesce($9,voice_model_label),
            started_at=case when $2 in ('booting','pairing','ready') then coalesce(started_at,now()) else started_at end,
            last_heartbeat_at=now(),
-           error=coalesce($8,error),
+           error=coalesce($10,error),
            updated_at=now()
          where id=$1 returning *`,
         [id, state, fields.faceLabel ?? null, fields.faceModelId ?? null, fields.pairedAccount ?? null,
-          fields.host ?? null, fields.slot ?? null, fields.error ?? null]
+          fields.host ?? null, fields.slot ?? null, fields.voiceModelId ?? null, fields.voiceLabel ?? null, fields.error ?? null]
       )).rows[0];
       return updated;
     });
@@ -1061,6 +1090,24 @@ export function createRepository(pool, config) {
       `select m.*, t.name tenant_name from video_face_models m left join tenants t on t.id=m.tenant_id
        order by m.created_at desc limit 200`
     )).rows;
+  }
+
+  async function adminListVoiceModels() {
+    return (await pool.query(
+      `select m.*, t.name tenant_name from voice_models m left join tenants t on t.id=m.tenant_id order by m.created_at desc limit 200`
+    )).rows;
+  }
+
+  async function adminCreateVoiceModel({ actorId = null, label, engine = 'rvc', ref = '', tenantId = null }) {
+    const clean = String(label || '').trim();
+    if (!clean || clean.length > 80) throw httpError('Voice model label required (max 80 chars)', 400);
+    if (!['rvc', 'seedvc', 'lab', 'other'].includes(engine)) throw httpError('Invalid voice engine', 400);
+    const model = (await pool.query(
+      `insert into voice_models(tenant_id,label,engine,ref,created_by) values($1,$2,$3,$4,$5) returning *`,
+      [tenantId, clean, engine, String(ref || '').slice(0, 500), actorId]
+    )).rows[0];
+    await audit(pool, { tenantId, actorId, action: 'voice.model.create', target: model.id, detail: { label: clean, engine } });
+    return model;
   }
 
   async function adminCreateVideoModel({ actorId = null, label, sourceKind = 'image', ref = '', tenantId = null }) {
@@ -1622,7 +1669,7 @@ export function createRepository(pool, config) {
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
     adminAudit, adminFinance, adminHealth, createRecording, finishRecording, listRecordings, getRecording, setRecordingSaved, deleteRecording, pruneUnsavedRecordings, pruneUnsavedForCall,
-    videoPublic, listFaceModels, createFaceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
+    videoPublic, listFaceModels, createFaceModel, listVoiceModels, createVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
     updateVideoSession, endVideoSession, settleVideoSessionById, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,

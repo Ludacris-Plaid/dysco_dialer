@@ -84,3 +84,25 @@ test('video session billing settles once and caps duration by balance', async ()
     assert.equal(Number(ended.charge_milli), 400000);
   } finally { await ctx.close(); }
 });
+
+test('voice models: tenant scoping, session selection, admin create', async () => {
+  const ctx = await setupTestApp({ configOverrides: { VIDEO_ENABLED: 'true', VIDEO_AGENT_TOKEN: 'agent-secret-123', VIDEO_PRICE_MILLI_PER_MIN: '0' } });
+  try {
+    const owner = await httpClient(ctx.base);
+    const auth = await owner.request('/auth', { body: {} });
+    owner.setToken(auth.data.token);
+    const created = await owner.request('/admin/video/voices', { body: { label: 'Warm Male EN', engine: 'rvc', ref: 'models/warm-male-en' } });
+    assert.equal(created.status, 201);
+    const voices = await owner.request('/video/voices');
+    assert.equal(voices.status, 200);
+    assert.ok(voices.data.some(v => v.label === 'Warm Male EN'));
+    const alice = await ctx.repo.bootstrapUser({ id: '111111112', name: 'Alice Voice' });
+    alice.tenant_tier = 'vip';
+    const session = await ctx.repo.allocateVideoSession(alice, { app: 'telegram', voiceModelId: created.data.id });
+    assert.equal(session.voice_model_id, created.data.id);
+    assert.equal(session.voice_model_label, 'Warm Male EN');
+    const claim = await fetch(`${ctx.base}/api/video/agent/claim`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer agent-secret-123' }, body: JSON.stringify({ slot: 'slot-1', host: 'gpu-test' }) }).then(r => r.json());
+    assert.equal(claim.session.voice_ref, 'models/warm-male-en');
+    assert.equal(claim.session.voice_engine, 'rvc');
+  } finally { await ctx.close(); }
+});

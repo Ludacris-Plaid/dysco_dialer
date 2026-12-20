@@ -447,7 +447,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
           `update video_sessions set state='booting', host=$2, slot=$3, started_at=coalesce(started_at,now()), updated_at=now()
            where id=$1 returning *`, [candidate.id, host, slot]
         )).rows[0];
-        return sendJson(res, 200, { session: { ...repo.videoPublic(updated), tenant_id: updated.tenant_id } });
+        const voice = updated.voice_model_id
+          ? (await repo.pool.query('select ref,engine from voice_models where id=$1', [updated.voice_model_id])).rows[0]
+          : null;
+        return sendJson(res, 200, { session: { ...repo.videoPublic(updated), tenant_id: updated.tenant_id, voice_ref: voice?.ref || null, voice_engine: voice?.engine || null } });
       }
       if (path === '/api/video/agent/heartbeat' && method === 'POST') {
         const body = await readBody(req);
@@ -635,12 +638,17 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const model = await repo.createFaceModel(user, { label: body.label, sourceKind: body.sourceKind, ref: body.ref });
         return sendJson(res, 201, model);
       }
+      if (path === '/api/video/voices' && method === 'GET') return sendJson(res, 200, await repo.listVoiceModels(user));
+      if (path === '/api/video/voices' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 201, await repo.createVoiceModel(user, { label: body.label, engine: body.engine, ref: body.ref }));
+      }
       if (path === '/api/video/sessions' && method === 'GET') {
         return sendJson(res, 200, await repo.listVideoSessions(user));
       }
       if (path === '/api/video/sessions' && method === 'POST') {
         const body = await readBody(req);
-        const session = await repo.allocateVideoSession(user, { app: body.app, faceModelId: body.faceModelId || null });
+        const session = await repo.allocateVideoSession(user, { app: body.app, faceModelId: body.faceModelId || null, voiceModelId: body.voiceModelId || null });
         return sendJson(res, 201, { ...repo.videoPublic(session), host_url: config.videoHostUrl || null });
       }
       const videoSession = path.match(/^\/api\/video\/sessions\/([\w-]+)$/);
@@ -652,6 +660,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const body = await readBody(req);
         const row = await repo.updateVideoSession(user, videoSession[1], {
           state: body.state, faceLabel: body.faceLabel, faceModelId: body.faceModelId || null,
+          voiceModelId: body.voiceModelId || null, voiceLabel: body.voiceLabel || null,
           pairedAccount: body.pairedAccount, host: body.host, slot: body.slot,
           endReason: body.endReason, error: body.error
         });
@@ -733,6 +742,13 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const body = await readBody(req);
         return sendJson(res, 201, await repo.adminCreateVideoModel({
           actorId: user.id, label: body.label, sourceKind: body.sourceKind, ref: body.ref, tenantId: body.tenantId || null
+        }));
+      }
+      if (path === '/api/admin/video/voices' && method === 'GET') return sendJson(res, 200, await repo.adminListVoiceModels());
+      if (path === '/api/admin/video/voices' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 201, await repo.adminCreateVoiceModel({
+          actorId: user.id, label: body.label, engine: body.engine, ref: body.ref, tenantId: body.tenantId || null
         }));
       }
       if (path === '/api/admin/settings' && method === 'GET') return sendJson(res, 200, await repo.getSettings());

@@ -233,12 +233,36 @@ function startScreenStream(rec) {
 }
 
 // ---------- audio bridge ----------
+function startVoiceConverter(rec) {
+  const template = env.VOICE_CONVERT_CMD || '';
+  if (!template) return null;
+  const model = rec.voiceRef || '';
+  const parts = template.replaceAll('{model}', model).split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  try {
+    // Contract: converter reads raw PCM16 48 kHz mono on stdin and writes
+    // converted raw PCM16 48 kHz mono to stdout (RVC v2 / Seed-VC / lab wrapper).
+    const proc = bg(parts[0], parts.slice(1));
+    proc.on('error', error => log('voice converter error', error.message));
+    proc.on('exit', () => { if (rec.voiceProc === proc) rec.voiceProc = null; });
+    log('voice converter started', rec.slotId, rec.voiceRef || 'default');
+    return proc;
+  } catch (error) { log('voice converter spawn failed', error.message); return null; }
+}
+
 function setupAudio(rec) {
   if (!AUDIO_IN_DEV && !AUDIO_OUT_DEV) return {};
   const audio = { sockets: new Set(), player: null, recorder: null };
   if (AUDIO_IN_DEV) {
     audio.player = bg('aplay', ['-q', '-D', AUDIO_IN_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
     audio.player.on('error', () => {});
+    if (rec.voiceRef !== undefined || env.VOICE_CONVERT_CMD) {
+      rec.voiceProc = startVoiceConverter(rec);
+      if (rec.voiceProc) {
+        rec.voiceProc.stdout.on('data', chunk => { if (audio.player && !audio.player.killed) { try { audio.player.stdin.write(chunk); } catch {} } });
+        rec.voiceProc.stdin.on('error', () => {});
+      }
+    }
   }
   if (AUDIO_OUT_DEV) {
     audio.recorder = bg('arecord', ['-q', '-D', AUDIO_OUT_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
@@ -254,7 +278,8 @@ function setupAudio(rec) {
 async function startSession(slotId, session) {
   const rec = {
     slotId, sessionId: session.id, tenantId: session.tenant_id || null, streamToken: session.stream_token,
-    app: session.app, faceLabel: session.face_label || null, state: 'booting', pairedAccount: null,
+    app: session.app, faceLabel: session.face_label || null, voiceRef: session.voice_ref || null,
+    voiceLabel: session.voice_model_label || null, state: 'booting', pairedAccount: null,
     cameraFrames: 0
   };
   slots.set(slotId, rec);
@@ -301,6 +326,7 @@ async function releaseSlot(slotId, reason = 'ended') {
   try { rec.cameraTest?.kill('SIGKILL'); } catch {}
   try { rec.emulator?.kill('SIGKILL'); } catch {}
   try { rec.audio?.recorder?.kill('SIGKILL'); } catch {}
+  try { rec.voiceProc?.kill('SIGKILL'); } catch {}
   try { rec.audio?.player?.kill('SIGKILL'); } catch {}
   if (rec.container) { try { await sh('docker', ['rm', '-f', rec.container], { timeout: 20000 }); } catch {} }
   try { await adb(rec, ['emu', 'kill'], { timeout: 5000 }); } catch {}
@@ -434,7 +460,7 @@ server.on('upgrade', (req, socket, head) => {
       ws.close(); return;
     }
     rec.audio.sockets.add(ws);
-    ws.on('binary', chunk => { if (rec.audio?.player && !rec.audio.player.killed) { try { rec.audio.player.stdin.write(chunk); } catch {} } });
+    ws.on('binary', chunk => { if (rec.voiceProc && !rec.voiceProc.killed) { try { rec.voiceProc.stdin.write(chunk); } catch {} } else if (rec.audio?.player && !rec.audio.player.killed) { try { rec.audio.player.stdin.write(chunk); } catch {} } });
     ws.on('message', text => { try { const msg = JSON.parse(text); if (msg.type === 'ping') ws.sendText('{"type":"pong"}'); } catch {} });
     ws.on('close', () => rec.audio?.sockets.delete(ws));
     ws.sendText(JSON.stringify({ type: 'ready' }));

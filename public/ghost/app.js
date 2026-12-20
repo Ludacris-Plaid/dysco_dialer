@@ -42,7 +42,7 @@ let audioOutputs = [], audioOutputId = '';
 let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
 let filter = '', range = 'all';
-let videoMode = false, videoSession = null, videoModels = [], videoPoll = null;
+let videoMode = false, videoSession = null, videoModels = [], videoVoices = [], videoPoll = null;
 let videoApp = 'telegram';
 let videoAudio = null;
 const pageState = { stats: 1, ledger: 1 };
@@ -1107,6 +1107,7 @@ function videoScreen() {
         <span class="chip ${state === 'ready' ? 'green' : state === 'failed' ? 'red' : 'amber'}">${esc(state.toUpperCase())}</span>
         ${v.paired_account ? `<span class="chip cyan">${esc(v.paired_account)}</span>` : ''}
         ${v.face_label ? `<span class="chip violet">${esc(v.face_label)}</span>` : ''}
+        ${v.voice_model_label ? `<span class="chip cyan">Voice · ${esc(v.voice_model_label)}</span>` : ''}
         ${rate > 0 ? `<span class="chip">${rate} DTK/min</span>` : ''}
       </div>
       <div class="small muted" style="margin-top:6px">${state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? (v.face_label ? 'Scan the QR inside the Android screen with Telegram, then tap Linked.' : 'Scan the QR inside the Android screen with Telegram, then tap Linked.') : state === 'ready' ? 'Linked. Open the app on the screen and start a video call.' : ''}</div>
@@ -1126,6 +1127,7 @@ function videoScreen() {
         <label for="video-app">App</label>
         <select id="video-app">${['telegram','whatsapp','signal','meet','zoom','discord','browser','other'].map(a => `<option value="${a}" ${v.app === a ? 'selected' : ''}>${a}</option>`).join('')}</select>
         ${models.length ? `<label for="video-model">Face</label><select id="video-model">${models.map(m => `<option value="${esc(m.id)}" ${v.face_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>` : ''}
+        ${videoVoices.length ? `<label for="video-voice">Voice</label><select id="video-voice">${videoVoices.map(m => `<option value="${esc(m.id)}" ${v.voice_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>` : ''}
         <button class="ghost small-btn" data-action="video-refresh">Refresh</button>
       </div>
       <div class="row" style="margin-top:8px;justify-content:center"><span class="mini-note">Session limit ${Math.round((v.max_seconds || 900) / 60)} min · billing ${rate || 0} DTK/started min · slot wiped on end</span></div>
@@ -1239,7 +1241,8 @@ async function startVideoSession() {
   try {
     haptic('medium');
     videoModels = await api('/video/models').catch(() => []);
-    const created = await api('/video/sessions', { app: videoApp, faceModelId: videoModels[0]?.id || null });
+    videoVoices = await api('/video/voices').catch(() => []);
+    const created = await api('/video/sessions', { app: videoApp, faceModelId: videoModels[0]?.id || null, voiceModelId: videoVoices[0]?.id || null });
     videoSession = { ...created, host_url: created.host_url || config?.videoHostUrl || null };
     startVideoPolling(videoSession.id);
     render();
@@ -1900,7 +1903,7 @@ async function toggleDestinationLock() {
     render();
   } catch (error) { toast(error.message); }
 }
-async function refreshVideoModels() { if (!config?.videoEnabled) return; videoModels = await api('/video/models').catch(() => []); }
+async function refreshVideoModels() { if (!config?.videoEnabled) return; videoModels = await api('/video/models').catch(() => []); videoVoices = await api('/video/voices').catch(() => []); }
 async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
 async function refreshPackages() { packages = await api('/packages'); }
@@ -2254,6 +2257,9 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'video-app') { videoApp = e.target.value; }
   if (e.target.id === 'video-model' && videoSession?.id) {
     try { await api(`/video/sessions/${videoSession.id}`, { faceModelId: e.target.value }); await refreshVideoSession(); } catch (error) { toast(error.message); }
+  }
+  if (e.target.id === 'video-voice' && videoSession?.id) {
+    try { const label = videoVoices.find(x => x.id === e.target.value)?.label || null; await api(`/video/sessions/${videoSession.id}`, { voiceModelId: e.target.value, voiceLabel: label }); await refreshVideoSession(); } catch (error) { toast(error.message); }
   }
 });
 if ($('modal')) $('modal').addEventListener('cancel', () => { modalAction = null; });
