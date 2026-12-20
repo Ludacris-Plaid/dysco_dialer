@@ -43,7 +43,12 @@ let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoVoices = [], videoPoll = null;
-let videoApp = 'telegram';
+let videoPresets = [], videoPresetKey = 'telegram';
+let videoSheet = '';
+let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
+let studioMic = null;
+const VIDEO_FX_KEY = 'dysco-video-fx';
+try { const saved = JSON.parse(localStorage.getItem(VIDEO_FX_KEY) || 'null'); if (saved && typeof saved === 'object') fxSettings = { ...fxSettings, ...saved }; } catch {}
 let videoAudio = null;
 const pageState = { stats: 1, ledger: 1 };
 const PAGE_SIZE = 25;
@@ -400,7 +405,7 @@ async function ensureFx() {
     const ctx = new AudioContextClass();
     await ctx.resume();
     await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
-    const node = new AudioWorkletNode(ctx, 'dysco-fx', { parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
+    const node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
     const originalTrack = sender.track;
     const source = ctx.createMediaStreamSource(new MediaStream([originalTrack]));
     const destination = ctx.createMediaStreamDestination();
@@ -761,6 +766,10 @@ function render() {
   updateHeader(); updateNav();
   document.body.classList.toggle('dialer-page', tab === 'dialer' && !current && !postCall);
   document.body.classList.toggle('call-page', tab === 'dialer' && (Boolean(current) || Boolean(postCall)));
+  const studioActive = tab === 'dialer' && videoMode && !current && !videoSession && !postCall;
+  document.body.classList.toggle('video-studio', studioActive);
+  document.body.classList.toggle('video-live', tab === 'dialer' && Boolean(videoSession) && !current);
+  if (!studioActive && studioMic) stopStudioMic();
   const main = $('main'); if (!main) return;
   if (tab === 'dialer') main.innerHTML = current ? callScreen() : videoSession ? videoScreen() : postCall ? postCallScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
@@ -787,11 +796,98 @@ function dialKeys() {
   const digit = (k, label, cls = '') => `<button class="key ${cls}" data-action="key" data-value="${k}">${label || k}</button>`;
   return `<div class="keypad dial-pad">${['1','2','3','4','5','6','7','8','9'].map(x => digit(x)).join('')}${digit('0', '0', 'key-zero')}<button class="key" data-action="backspace" aria-label="Delete digit">⌫</button></div>`;
 }
+function presetPanel() {
+  const selected = videoPresets.find(p => p.key === videoPresetKey) || videoPresets.find(p => p.category === 'call') || videoPresets[0] || null;
+  const cards = (videoPresets.length ? videoPresets : [{ key: 'telegram', label: 'Telegram', category: 'call', camera: 'front', requires_face: true, requires_voice: true }]).map(p => `
+    <button class="preset-card ${p.key === selected?.key ? 'selected' : ''}" data-action="video-preset" data-value="${esc(p.key)}">
+      <strong>${esc(p.label)}</strong>
+      <small>${p.category === 'kyc' ? 'KYC' : 'CALL'}${p.camera === 'back' ? ' · REAR' : ''}</small>
+    </button>`).join('');
+  const caps = selected ? [
+    selected.requires_face ? 'Deepfake face' : null,
+    selected.requires_voice ? 'Cloned voice' : null,
+    selected.mode === 'kyc' ? 'KYC mode' : 'Live app',
+    '2 DTK / min'
+  ].filter(Boolean).join(' · ') : '';
+  return `<div class="video-preset-panel">
+    <div class="panel-head between"><span class="overline">Target app</span>${selected ? `<span class="chip ${selected.category === 'kyc' ? 'amber' : 'cyan'}">${selected.category === 'kyc' ? 'KYC' : 'CALL'}</span>` : ''}</div>
+    <div class="preset-scroll">${cards}</div>
+    <div class="preset-meta small muted">${esc(caps)}</div>
+  </div>`;
+}
+function selectedVideoPreset() {
+  return videoPresets.find(p => p.key === videoPresetKey) || videoPresets[0] || null;
+}
+function videoFxControls() {
+  return `<div class="studio-fx">
+    <label>Pitch <input id="video-sem" type="range" min="-12" max="12" step="0.5" value="${fxSettings.semitones}"><output>${Number(fxSettings.semitones).toFixed(1)}</output></label>
+    <label>Gain <input id="video-gain" type="range" min="0.2" max="3" step="0.05" value="${fxSettings.gain}"><output>${Number(fxSettings.gain).toFixed(2)}</output></label>
+    <label>Clarity <input id="video-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"><output>${Number(fxSettings.clarity).toFixed(2)}</output></label>
+  </div>`;
+}
+function studioFaceSelection() {
+  const face = videoModels.find(m => m.id === studioFaceId) || videoModels[0] || null;
+  const typed = studioFaceRef.trim();
+  const ref = typed || (face?.ref || '').trim();
+  const kind = typed ? (/\.(mp4|webm|mov)(\?|$)/i.test(typed) ? 'video' : 'image') : (face?.source_kind || 'image');
+  const label = typed ? 'Studio ref' : (face?.label || 'No face model');
+  return { face, ref, kind, label };
+}
+function studioPreviewMediaHtml() {
+  const { ref, kind, label } = studioFaceSelection();
+  const direct = /^(https?:\/\/|data:image\/|data:video\/)/i.test(ref) || (ref.startsWith('/') && ref.length > 1);
+  if (direct && kind === 'video') return `<video class="preview-media" src="${esc(ref)}" muted loop autoplay playsinline></video>`;
+  if (direct) return `<img class="preview-media" src="${esc(ref)}" alt="${esc(label)}">`;
+  return `<div class="preview-testcard"><div class="pt-bars" aria-hidden="true"></div><span>${esc(label)}</span><small>${ref ? 'source queued · relay pending' : 'select face or paste ref'}</small></div>`;
+}
+function updateStudioPreview() {
+  const el = $('studio-preview-media'); if (!el) return;
+  el.innerHTML = studioPreviewMediaHtml();
+  const sel = studioFaceSelection();
+  const name = $('studio-preview-name'); if (name) name.textContent = sel.label;
+  const voice = videoVoices.find(m => m.id === studioVoiceId) || videoVoices[0] || null;
+  const vn = $('studio-preview-voice'); if (vn) vn.textContent = studioVoiceRef.trim() || voice?.label || 'no voice';
+}
+function studioPreviewPane() {
+  const preset = selectedVideoPreset();
+  const side = preset?.camera === 'back' ? 'REAR CAM' : 'FRONT CAM';
+  const sel = studioFaceSelection();
+  const voice = videoVoices.find(m => m.id === studioVoiceId) || videoVoices[0] || null;
+  const vlabel = studioVoiceRef.trim() || voice?.label || 'no voice';
+  return `<div class="studio-preview">
+    <div class="preview-head between"><span class="overline">Camera preview</span><span class="row" style="gap:5px"><span class="chip cyan">${side}</span><span class="chip ${studioMic ? 'green' : ''}">${studioMic ? 'MIC TEST' : 'MIC OFF'}</span></span></div>
+    <div class="preview-frame" id="studio-preview-media">${studioPreviewMediaHtml()}</div>
+    <div class="preview-meta">
+      <div><small>Face</small><strong id="studio-preview-name">${esc(sel.label)}</strong></div>
+      <div><small>Voice</small><strong id="studio-preview-voice">${esc(vlabel)}</strong></div>
+    </div>
+    <div class="studio-mic-row">
+      <div class="studio-mic-meter"><i id="studio-mic-bar"></i></div>
+      <span id="studio-mic-status" class="small muted">mic off</span>
+      <button class="ghost small-btn" data-action="studio-mic">${studioMic ? 'Stop mic test' : 'Test mic'}</button>
+    </div>
+  </div>`;
+}
+function studioControls() {
+  const face = videoModels.find(m => m.id === studioFaceId) || videoModels[0] || null;
+  const voice = videoVoices.find(m => m.id === studioVoiceId) || videoVoices[0] || null;
+  return `<div class="studio-controls">
+    <div class="formrow"><label for="studio-face">Face</label>
+      <select id="studio-face">${videoModels.length ? videoModels.map(m => `<option value="${esc(m.id)}" ${m.id === (studioFaceId || face?.id) ? 'selected' : ''}>${esc(m.label)}</option>`).join('') : `<option value="">No face model</option>`}</select>
+      <input id="studio-face-ref" type="text" placeholder="Photo / video URL or model ref" value="${esc(studioFaceRef)}">
+    </div>
+    <div class="formrow"><label for="studio-voice">Voice</label>
+      <select id="studio-voice">${videoVoices.length ? videoVoices.map(m => `<option value="${esc(m.id)}" ${m.id === (studioVoiceId || voice?.id) ? 'selected' : ''}>${esc(m.label)}</option>`).join('') : `<option value="">No voice model</option>`}</select>
+      <input id="studio-voice-ref" type="text" placeholder="RVC model ref (optional)" value="${esc(studioVoiceRef)}">
+    </div>
+    ${videoFxControls()}
+  </div>`;
+}
 function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
       <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      <div class="field-stack" data-field-wrap="caller">
+      ${videoMode ? `${studioPreviewPane()}${presetPanel()}${studioControls()}` : `<div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
           <div class="input-wrap">
@@ -808,12 +904,12 @@ function dialer() {
           <button class="lock-btn ${lockedDestination ? 'locked' : ''}" data-action="toggle-dest-lock" aria-label="${lockedDestination ? 'Unlock destination' : 'Lock destination'}" title="${lockedDestination ? 'Destination locked — tap to unlock' : 'Lock this destination for future calls'}">${lockedDestination ? '🔒' : '🔓'}</button>
         </div>
       </div>
-      ${dialKeys()}
+      ${dialKeys()}`}
       <div class="dial-mode-row">
         <button class="mode-btn ${videoMode ? '' : 'selected'}" data-action="dial-mode" data-value="voice">Voice</button>
         <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>Video</button>
       </div>
-      <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? 'OPEN CLOUD VIDEO CALL' : 'INITIATE CALL'}</button>
+      <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? `LAUNCH ${esc((videoPresets.find(p => p.key === videoPresetKey)?.label || 'CLOUD VIDEO').toUpperCase())}` : 'INITIATE CALL'}</button>
     </div>
   </div>`;
 }
@@ -1093,45 +1189,64 @@ function videoStreamUrl(session) {
   const host = videoHostBase(session);
   return host ? `${host}/stream/${session.id}?token=${encodeURIComponent(session.stream_token)}` : '';
 }
+function videoInputSheet() {
+  return `<div class="vf-sheet-head between"><strong>Keyboard / URL</strong><button class="plain" data-action="video-sheet" data-value="">Close</button></div>
+    <p class="mini-note" style="margin-bottom:8px">Tap a field inside Android first, then send text. Or open a URL in the Android browser.</p>
+    <form class="vf-form" data-video-form="text">
+      <input id="vf-text-input" type="text" autocomplete="off" placeholder="Text to type into focused field">
+      <button class="primary">Send</button>
+    </form>
+    <form class="vf-form" data-video-form="url">
+      <input id="vf-url-input" type="url" autocomplete="off" placeholder="https://example.com/onboarding">
+      <button class="primary">Open URL</button>
+    </form>`;
+}
+function videoStudioSheet(v) {
+  const models = videoModels.length ? videoModels : [];
+  const voices = videoVoices.length ? videoVoices : [];
+  return `<div class="vf-sheet-head between"><strong>Studio</strong><button class="plain" data-action="video-sheet" data-value="">Close</button></div>
+    <div class="vf-grid">
+      ${models.length ? `<label>Face<select id="video-model">${models.map(m => `<option value="${esc(m.id)}" ${v.face_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>` : `<span class="mini-note">No face models yet. Add one in studio before launch.</span>`}
+      ${voices.length ? `<label>Voice<select id="video-voice">${voices.map(m => `<option value="${esc(m.id)}" ${v.voice_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>` : ''}
+    </div>
+    ${videoFxControls()}
+    <div class="row wrap" style="margin-top:8px">
+      <button class="ghost small-btn" data-action="video-audio">${videoAudio ? 'Audio on' : 'Enable audio'}</button>
+      <button class="ghost small-btn" data-action="video-refresh">Refresh status</button>
+    </div>
+    <div class="vf-status small muted">${v.mode === 'kyc' ? 'KYC mode' : 'Live app'} · ${v.camera === 'back' ? 'rear' : 'front'} camera · limit ${Math.round((v.max_seconds || 900) / 60)} min · ${Number(v.rate_milli_per_min || 0) / 100000} DTK/started min</div>`;
+}
 function videoScreen() {
   const v = videoSession;
   const state = v.state || 'allocating';
   const streamUrl = videoStreamUrl(v);
-  const models = videoModels.length ? videoModels : [];
   const rate = Number(v.rate_milli_per_min || 0) / 100000;
-  return `<div class="active-call stack video-call">
-    <div class="panel center">
-      <div class="overline">Cloud Android video call</div>
-      <h1 style="margin:6px 0">${esc(v.app || 'telegram').toUpperCase()} session</h1>
-      <div class="row wrap" style="justify-content:center">
+  const bootMsg = state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? `Sign in or open ${v.app_label || 'the app'} on the Android panel, then tap Linked.` : '';
+  const sheet = videoSheet === 'studio' ? videoStudioSheet(v) : videoSheet === 'input' ? videoInputSheet() : '';
+  return `<div class="vf-root">
+    <div class="vf-stream">
+      ${streamUrl && state !== 'allocating' ? `<img id="video-stream" src="${esc(streamUrl)}" alt="Cloud Android screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Remote Android touch surface"></div>` : `<div class="vf-placeholder">${state === 'allocating' ? 'Provisioning cloud Android…' : 'Waiting for screen stream…'}</div>`}
+      <div class="vf-top">
+        <span class="vf-app">${esc((v.app_label || v.app || 'Android').toUpperCase())}</span>
         <span class="chip ${state === 'ready' ? 'green' : state === 'failed' ? 'red' : 'amber'}">${esc(state.toUpperCase())}</span>
-        ${v.paired_account ? `<span class="chip cyan">${esc(v.paired_account)}</span>` : ''}
-        ${v.face_label ? `<span class="chip violet">${esc(v.face_label)}</span>` : ''}
-        ${v.voice_model_label ? `<span class="chip cyan">Voice · ${esc(v.voice_model_label)}</span>` : ''}
-        ${rate > 0 ? `<span class="chip">${rate} DTK/min</span>` : ''}
+        ${v.mode === 'kyc' ? '<span class="chip amber">KYC</span>' : ''}
+        ${v.face_label ? `<span class="vf-meta">FACE ${esc(v.face_label)}</span>` : ''}
+        ${v.voice_model_label ? `<span class="vf-meta">VOICE ${esc(v.voice_model_label)}</span>` : ''}
+        ${rate > 0 ? `<span class="vf-meta">${rate} DTK/MIN</span>` : ''}
       </div>
-      <div class="small muted" style="margin-top:6px">${state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? (v.face_label ? 'Scan the QR inside the Android screen with Telegram, then tap Linked.' : 'Scan the QR inside the Android screen with Telegram, then tap Linked.') : state === 'ready' ? 'Linked. Open the app on the screen and start a video call.' : ''}</div>
+      ${state !== 'ready' && state !== 'failed' ? `<div class="vf-boot"><p>${esc(bootMsg || (v.mode === 'kyc' ? 'Complete verification on the Android screen.' : 'Start the call from the app on the Android screen.'))}</p>${state === 'pairing' ? `<button class="primary" data-action="video-ready">Linked, continue</button>` : ''}</div>` : ''}
     </div>
-    <div class="panel video-stage">
-      ${streamUrl ? `<div class="video-touch-wrap"><img id="video-stream" src="${esc(streamUrl)}" alt="Cloud Android screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Remote screen touch surface"></div></div>` : `<div class="video-placeholder">${state === 'allocating' || state === 'booting' ? 'Provisioning…' : 'Stream unavailable'}</div>`}
-    </div>
-    <div class="panel">
-      <div class="row wrap video-keys">
-        <button class="ghost small-btn" data-action="video-key" data-value="back">Back</button>
-        <button class="ghost small-btn" data-action="video-key" data-value="home">Home</button>
-        <button class="ghost small-btn" data-action="video-key" data-value="recents">Recents</button>
-        ${state === 'pairing' ? `<button class="primary small-btn" data-action="video-ready">Linked, continue</button>` : ''}
-        <button class="ghost small-btn" data-action="video-audio">${videoAudio ? 'Audio on' : 'Enable audio'}</button>
+    <div class="vf-dock-wrap">
+      ${sheet ? `<div class="vf-sheet">${sheet}</div>` : ''}
+      <div class="vf-dock">
+        <button class="vf-btn" data-action="video-key" data-value="back">Back</button>
+        <button class="vf-btn" data-action="video-key" data-value="home">Home</button>
+        <button class="vf-btn" data-action="video-key" data-value="recents">Apps</button>
+        <button class="vf-btn ${videoSheet === 'input' ? 'active' : ''}" data-action="video-sheet" data-value="input">Type</button>
+        <button class="vf-btn ${videoAudio ? 'active' : ''}" data-action="video-audio">${videoAudio ? 'Audio on' : 'Audio'}</button>
+        <button class="vf-btn ${videoSheet === 'studio' ? 'active' : ''}" data-action="video-sheet" data-value="studio">Studio</button>
+        <button class="vf-btn vf-end" data-action="video-end" ${busy ? 'disabled' : ''}>End</button>
       </div>
-      <div class="formrow" style="margin-top:8px">
-        <label for="video-app">App</label>
-        <select id="video-app">${['telegram','whatsapp','signal','meet','zoom','discord','browser','other'].map(a => `<option value="${a}" ${v.app === a ? 'selected' : ''}>${a}</option>`).join('')}</select>
-        ${models.length ? `<label for="video-model">Face</label><select id="video-model">${models.map(m => `<option value="${esc(m.id)}" ${v.face_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>` : ''}
-        ${videoVoices.length ? `<label for="video-voice">Voice</label><select id="video-voice">${videoVoices.map(m => `<option value="${esc(m.id)}" ${v.voice_model_id === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>` : ''}
-        <button class="ghost small-btn" data-action="video-refresh">Refresh</button>
-      </div>
-      <div class="row" style="margin-top:8px;justify-content:center"><span class="mini-note">Session limit ${Math.round((v.max_seconds || 900) / 60)} min · billing ${rate || 0} DTK/started min · slot wiped on end</span></div>
-      <button class="danger wide" data-action="video-end" ${busy ? 'disabled' : ''}>END VIDEO SESSION</button>
     </div>
   </div>`;
 }
@@ -1158,16 +1273,16 @@ async function startVideoAudio() {
     await ctx.resume();
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     const source = ctx.createMediaStreamSource(stream);
-    let dest = ctx.createMediaStreamDestination();
+    const dest = ctx.createMediaStreamDestination();
+    const proc = ctx.createScriptProcessor(1024, 1, 1);
+    const muteGain = ctx.createGain(); muteGain.gain.value = 0;
     let node = null;
     try {
       await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
-      node = new AudioWorkletNode(ctx, 'dysco-fx', { parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
-      source.connect(node); node.connect(dest);
-    } catch { source.connect(dest); }
-    const proc = ctx.createScriptProcessor(1024, 1, 1);
-    const muteGain = ctx.createGain(); muteGain.gain.value = 0;
-    dest.connect(proc); proc.connect(muteGain); muteGain.connect(ctx.destination);
+      node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
+      source.connect(node); node.connect(dest); node.connect(proc);
+    } catch { source.connect(dest); source.connect(proc); }
+    proc.connect(muteGain); muteGain.connect(ctx.destination);
     const playCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
     await playCtx.resume();
     const ws = new WebSocket(wsUrl);
@@ -1234,15 +1349,86 @@ function bindVideoTouch() {
   });
   touch.addEventListener('pointercancel', () => { start = null; });
 }
+function applyVideoFxParams() {
+  try { localStorage.setItem(VIDEO_FX_KEY, JSON.stringify(fxSettings)); } catch {}
+  const p = videoAudio?.node?.parameters;
+  if (!p) return;
+  try {
+    if (p.get('semitones')) p.get('semitones').value = fxSettings.semitones;
+    if (p.get('gain')) p.get('gain').value = fxSettings.gain;
+    if (p.get('clarity')) p.get('clarity').value = fxSettings.clarity;
+  } catch {}
+}
+function stopStudioMic() {
+  const m = studioMic; studioMic = null;
+  if (!m) return;
+  try { cancelAnimationFrame(m.raf); } catch {}
+  try { m.stream.getTracks().forEach(t => t.stop()); } catch {}
+  try { m.ctx.close(); } catch {}
+  const bar = $('studio-mic-bar'); if (bar) bar.style.width = '0%';
+  const st = $('studio-mic-status'); if (st) st.textContent = 'mic off';
+  const b = document.querySelector('[data-action="studio-mic"]'); if (b) b.textContent = 'Test mic';
+}
+async function toggleStudioMic() {
+  if (studioMic) { stopStudioMic(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    await ctx.resume();
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const data = new Uint8Array(an.fftSize);
+    studioMic = { stream, ctx, an, data, raf: 0 };
+    const tick = () => {
+      if (!studioMic) return;
+      studioMic.an.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) { const x = (data[i] - 128) / 128; sum += x * x; }
+      const rms = Math.sqrt(sum / data.length);
+      const pct = Math.min(100, Math.round(rms * 320));
+      const bar = $('studio-mic-bar'); if (bar) bar.style.width = `${pct}%`;
+      const st = $('studio-mic-status'); if (st) st.textContent = rms > 0.008 ? `mic live ${pct}%` : 'mic live';
+      studioMic.raf = requestAnimationFrame(tick);
+    };
+    tick();
+    const b = document.querySelector('[data-action="studio-mic"]'); if (b) b.textContent = 'Stop mic test';
+    toast('Mic test live in studio preview');
+  } catch (error) { toast(error.message); stopStudioMic(); }
+}
+async function resolveStudioModels() {
+  let faceId = studioFaceId || videoModels[0]?.id || null;
+  let voiceId = studioVoiceId || videoVoices[0]?.id || null;
+  const fref = studioFaceRef.trim();
+  if (fref) {
+    const kind = /\.(mp4|webm|mov)(\?|$)/i.test(fref) ? 'video' : 'image';
+    const name = (fref.split(/[?#]/)[0].split('/').pop() || 'Face').slice(0, 60);
+    const model = await api('/video/models', { label: name || 'Face model', sourceKind: kind, ref: fref });
+    faceId = model.id; studioFaceId = model.id; studioFaceRef = '';
+  }
+  const vref = studioVoiceRef.trim();
+  if (vref) {
+    const name = (vref.split(/[?#]/)[0].split('/').pop() || 'Voice').slice(0, 60);
+    const model = await api('/video/voices', { label: name || 'Voice model', engine: 'rvc', ref: vref });
+    voiceId = model.id; studioVoiceId = model.id; studioVoiceRef = '';
+  }
+  return { faceId, voiceId };
+}
 async function startVideoSession() {
   if (busy) return;
   if (!config?.videoEnabled) return toast('Video calls are not enabled on this server');
   busy = true; render();
   try {
     haptic('medium');
-    videoModels = await api('/video/models').catch(() => []);
-    videoVoices = await api('/video/voices').catch(() => []);
-    const created = await api('/video/sessions', { app: videoApp, faceModelId: videoModels[0]?.id || null, voiceModelId: videoVoices[0]?.id || null });
+    const picked = await resolveStudioModels();
+    videoModels = await api('/video/models').catch(() => videoModels);
+    videoVoices = await api('/video/voices').catch(() => videoVoices);
+    const created = await api('/video/sessions', {
+      preset: videoPresetKey, app: videoPresetKey,
+      faceModelId: picked.faceId || videoModels[0]?.id || null,
+      voiceModelId: picked.voiceId || videoVoices[0]?.id || null
+    });
+    stopStudioMic();
+    videoSheet = '';
     videoSession = { ...created, host_url: created.host_url || config?.videoHostUrl || null };
     startVideoPolling(videoSession.id);
     render();
@@ -1252,16 +1438,20 @@ async function startVideoSession() {
 async function refreshVideoSession() {
   if (!videoSession?.id) return;
   try {
+    const sig = s => s ? JSON.stringify([s.state, s.paired_account, s.face_label, s.voice_model_label, s.charge_milli, s.max_seconds, s.error, s.ended_at]) : '';
+    const before = sig(videoSession);
     const fresh = await api(`/video/sessions/${videoSession.id}`);
     videoSession = fresh;
     if (['ended', 'failed'].includes(fresh.state)) {
-      stopVideoPolling(); stopVideoAudio();
+      stopVideoPolling(); stopVideoAudio(); stopStudioMic(); videoSheet = '';
       postCall = { id: fresh.id, destination: `Cloud ${fresh.app || 'video'} call`, caller_id: fresh.paired_account || '—', started_at: fresh.started_at, ended_at: fresh.ended_at || new Date().toISOString(), seconds: fresh.started_at ? Math.max(0, Math.floor((new Date(fresh.ended_at || Date.now()).getTime() - new Date(fresh.started_at).getTime()) / 1000)) : 0, charge_milli: fresh.charge_milli || 0, state: 'ended', reason: fresh.end_reason || fresh.state, cnam_preview: fresh.face_label || null };
       videoSession = null;
       clearTimeout(postCallTimer);
       postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
+      render();
+      return;
     }
-    render();
+    if (before !== sig(fresh)) render();
   } catch (error) { toast(error.message); stopVideoPolling(); }
 }
 function startVideoPolling(id) {
@@ -1269,12 +1459,22 @@ function startVideoPolling(id) {
   videoPoll = setInterval(() => { if (tab === 'dialer' && videoSession?.id === id) refreshVideoSession().catch(() => {}); }, 3000);
 }
 function stopVideoPolling() { if (videoPoll) { clearInterval(videoPoll); videoPoll = null; } }
+async function resumeVideoSession() {
+  if (!config?.videoEnabled || videoSession?.id) return;
+  try {
+    const list = await api('/video/sessions');
+    const active = Array.isArray(list) ? list.find(s => !['ended', 'failed'].includes(s.state)) : null;
+    if (!active) return;
+    videoSession = { ...active, host_url: active.host_url || config?.videoHostUrl || null };
+    startVideoPolling(active.id);
+  } catch {}
+}
 async function endVideoSession() {
   if (!videoSession?.id) return;
   busy = true; render();
   try {
     const ended = await api(`/video/sessions/${videoSession.id}/end`, { reason: 'user ended' });
-    stopVideoPolling(); stopVideoAudio();
+    stopVideoPolling(); stopVideoAudio(); stopStudioMic(); videoSheet = '';
     videoSession = null;
     toast('Video session ended and slot wiped');
     postCall = { id: ended.id, destination: `Cloud ${ended.app || 'video'} call`, caller_id: ended.paired_account || '—', started_at: ended.started_at, ended_at: ended.ended_at || new Date().toISOString(), seconds: ended.started_at ? Math.max(0, Math.floor((new Date(ended.ended_at || Date.now()).getTime() - new Date(ended.started_at).getTime()) / 1000)) : 0, charge_milli: ended.charge_milli || 0, state: 'ended', reason: ended.end_reason || 'Ended', cnam_preview: ended.face_label || null };
@@ -1903,7 +2103,15 @@ async function toggleDestinationLock() {
     render();
   } catch (error) { toast(error.message); }
 }
-async function refreshVideoModels() { if (!config?.videoEnabled) return; videoModels = await api('/video/models').catch(() => []); videoVoices = await api('/video/voices').catch(() => []); }
+async function refreshVideoModels() {
+  if (!config?.videoEnabled) return;
+  videoModels = await api('/video/models').catch(() => []);
+  videoVoices = await api('/video/voices').catch(() => []);
+  videoPresets = await api('/video/presets').catch(() => []);
+  if (videoPresets.length && !videoPresets.some(p => p.key === videoPresetKey)) videoPresetKey = (videoPresets.find(p => p.category === 'call') || videoPresets[0]).key;
+  if (!studioFaceId || !videoModels.some(m => m.id === studioFaceId)) studioFaceId = videoModels[0]?.id || '';
+  if (!studioVoiceId || !videoVoices.some(m => m.id === studioVoiceId)) studioVoiceId = videoVoices[0]?.id || '';
+}
 async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
 async function refreshPackages() { packages = await api('/packages'); }
@@ -2052,7 +2260,7 @@ function bindRendered() {
     syncStartButton();
     resumeCnam();
   }
-  if (tab === 'dialer' && videoSession && !videoAudio) {
+  if (tab === 'dialer' && videoSession) {
     bindVideoTouch();
     // audio needs a user gesture; do not auto-start here
   }
@@ -2111,9 +2319,11 @@ document.addEventListener('click', async e => {
       case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'dial-mode': videoMode = v === 'video'; if (videoMode) await refreshVideoModels(); render(); break;
+      case 'video-preset': videoPresetKey = v; haptic(); render(); break;
+      case 'video-sheet': videoSheet = (videoSheet === v ? '' : v); haptic(); render(); break;
+      case 'studio-mic': await toggleStudioMic(); break;
       case 'video-end': await endVideoSession(); break;
       case 'video-refresh': await refreshVideoSession(); break;
-      case 'video-app': videoApp = v; break;
       case 'video-key': await videoInput({ type: 'key', key: v }); break;
       case 'video-audio': if (videoAudio) { stopVideoAudio(); render(); } else await startVideoAudio(); render(); break;
       case 'video-ready': {
@@ -2224,6 +2434,25 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('submit', async e => {
+  if (e.target.dataset?.videoForm === 'text') {
+    e.preventDefault();
+    const input = $('vf-text-input'); const text = (input?.value || '').trim();
+    if (!text) return;
+    await videoInput({ type: 'text', text });
+    if (input) input.value = '';
+    toast('Text sent to Android');
+    return;
+  }
+  if (e.target.dataset?.videoForm === 'url') {
+    e.preventDefault();
+    const input = $('vf-url-input'); let url = (input?.value || '').trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    await videoInput({ type: 'openUrl', url });
+    videoSheet = ''; render();
+    toast('Opening URL on Android');
+    return;
+  }
   if (e.target.id === 'contact-form') {
     e.preventDefault();
     try { await api('/contacts', Object.fromEntries(new FormData(e.target))); toast('Contact saved'); await refreshContacts(); render(); }
@@ -2251,12 +2480,25 @@ document.addEventListener('input', e => {
     filter = e.target.value; pageState.stats = 1; const cursor = e.target.selectionStart; render();
     const el = $('filter'); if (el) { el.focus(); el.setSelectionRange(cursor, cursor); }
   }
+  if (e.target.id === 'studio-face-ref') { studioFaceRef = e.target.value; updateStudioPreview(); }
+  if (e.target.id === 'studio-voice-ref') { studioVoiceRef = e.target.value; updateStudioPreview(); }
+  if (['video-sem', 'video-gain', 'video-clarity'].includes(e.target.id)) {
+    const key = e.target.id === 'video-sem' ? 'semitones' : e.target.id === 'video-gain' ? 'gain' : 'clarity';
+    fxSettings[key] = Number(e.target.value);
+    const out = e.target.nextElementSibling; if (out) out.textContent = Number(e.target.value).toFixed(key === 'semitones' ? 1 : 2);
+    applyVideoFxParams();
+  }
 });
 document.addEventListener('change', async e => {
   if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); }
-  if (e.target.id === 'video-app') { videoApp = e.target.value; }
+  if (e.target.id === 'studio-face') { studioFaceId = e.target.value; updateStudioPreview(); }
+  if (e.target.id === 'studio-voice') { studioVoiceId = e.target.value; updateStudioPreview(); }
   if (e.target.id === 'video-model' && videoSession?.id) {
-    try { await api(`/video/sessions/${videoSession.id}`, { faceModelId: e.target.value }); await refreshVideoSession(); } catch (error) { toast(error.message); }
+    try {
+      const label = videoModels.find(x => x.id === e.target.value)?.label || null;
+      await api(`/video/sessions/${videoSession.id}`, { faceModelId: e.target.value, faceLabel: label });
+      await refreshVideoSession();
+    } catch (error) { toast(error.message); }
   }
   if (e.target.id === 'video-voice' && videoSession?.id) {
     try { const label = videoVoices.find(x => x.id === e.target.value)?.label || null; await api(`/video/sessions/${videoSession.id}`, { voiceModelId: e.target.value, voiceLabel: label }); await refreshVideoSession(); } catch (error) { toast(error.message); }
@@ -2287,6 +2529,7 @@ async function boot() {
     }
     await refreshHealth();
     await Promise.all([refreshMe(), refreshCalls(), refreshContacts()]);
+    await resumeVideoSession();
     ambient = new AmbientEngine($('ambient'));
     ambient.setEnabled(ambient.enabled);
     current = calls.find(c => !c.ended_at) || null;

@@ -299,3 +299,91 @@ body.call-page .scope.iris-scope{width:100%;height:clamp(116px,17dvh,160px);aspe
 .video-keys{justify-content:center}
 .video-keys button{min-height:36px;padding:6px 10px;font-size:11px}
 body.call-page .video-call .video-stage{padding:6px;background:#05060a}
+
+/* Video presets (calls + KYC) */
+.dialer-page .video-preset-panel{display:flex;flex-direction:column;gap:7px;margin:6px 0 2px}
+.dialer-page .video-preset-panel .panel-head{display:flex;align-items:center;justify-content:space-between}
+.dialer-page .preset-scroll{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px;scrollbar-width:none;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
+.dialer-page .preset-scroll::-webkit-scrollbar{display:none}
+.dialer-page .preset-card{flex:0 0 auto;min-width:94px;padding:10px 12px;border-radius:10px;border:1px solid #322d3f;background:rgba(13,14,22,.72);color:var(--muted);display:flex;flex-direction:column;gap:3px;text-align:left;scroll-snap-align:start;transition:border-color .15s,background .15s,box-shadow .15s}
+.dialer-page .preset-card strong{font:12px/1.15 var(--display,var(--mono));letter-spacing:.4px;color:#d9d5ea}
+.dialer-page .preset-card small{font:8px var(--mono);letter-spacing:.9px;opacity:.7}
+.dialer-page .preset-card.selected{border-color:var(--violet);background:linear-gradient(145deg,rgba(74,50,112,.95),rgba(43,32,67,.95));box-shadow:0 0 16px rgba(185,138,255,.25)}
+.dialer-page .preset-card.selected strong{color:#f0e7ff}
+.dialer-page .preset-meta{font:10px var(--mono);letter-spacing:.5px;min-height:14px}
+.kyc-step{font:9px var(--mono);letter-spacing:.8px;text-transform:uppercase;padding:3px 7px;border:1px solid #6b5430;border-radius:4px;color:#ffd58a;background:rgba(255,190,90,.08)}
+body.call-page .video-call .formrow{gap:6px}
+
+/* Studio + fullscreen cloud Android */
+body.dialer-page.video-studio{height:auto;min-height:100dvh;overflow:auto}
+body.dialer-page.video-studio .shell{overflow:visible}
+body.dialer-page.video-studio main{overflow:visible}
+body.dialer-page.video-studio .dial-wrap{height:auto;max-width:460px;justify-content:flex-start;margin:10px auto}
+body.dialer-page.video-studio .dial{flex:0 0 auto;gap:9px}
+.studio-preview{display:flex;flex-direction:column;gap:6px;padding:9px;border-radius:10px;border:1px solid #3a314b;background:rgba(10,12,20,.72)}
+.preview-head{display:flex;align-items:center;justify-content:space-between}
+.preview-head .chip{font-size:8px;padding:2px 5px}
+.preview-frame{position:relative;width:100%;max-width:184px;margin:0 auto;aspect-ratio:9/16;border:1px solid #493a60;border-radius:12px;overflow:hidden;background:#05060a;box-shadow:0 0 24px rgba(185,138,255,.12)}
+.preview-frame img,.preview-frame video{width:100%;height:100%;object-fit:cover;display:block}
+.preview-testcard{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:#e8e4ff;text-align:center;padding:10px;background:linear-gradient(180deg,#0c0d16,#16111f);overflow:hidden}
+.preview-testcard .pt-bars{position:absolute;inset:0;opacity:.5;background:linear-gradient(90deg,#d53737 0 16.6%,#d5c437 16.6% 33.3%,#3cbf5d 33.3% 50%,#2dbdd1 50% 66.6%,#4f55d8 66.6% 83.3%,#b33dd6 83.3% 100%);filter:blur(1px) saturate(.7);-webkit-mask-image:linear-gradient(180deg,transparent,#000 30%,#000 70%,transparent);mask-image:linear-gradient(180deg,transparent,#000 30%,#000 70%,transparent)}
+.preview-testcard::after{content:"";position:absolute;left:-40%;top:0;width:40%;height:100%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.16),transparent);animation:preview-sweep 2.8s linear infinite}
+@keyframes preview-sweep{to{left:120%}}
+.preview-testcard span{position:relative;font:700 15px var(--display);letter-spacing:1px;text-transform:uppercase;text-shadow:0 2px 12px #000}
+.preview-testcard small{position:relative;font:9px var(--mono);letter-spacing:.8px;color:#cfc7e8}
+.preview-meta{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.preview-meta div{background:rgba(12,14,22,.7);border:1px solid #2f2b3c;border-radius:7px;padding:5px 7px;min-width:0}
+.preview-meta small{display:block;font:8px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+.preview-meta strong{display:block;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.studio-mic-row{display:flex;align-items:center;gap:7px}
+.studio-mic-meter{flex:1;height:6px;border-radius:6px;background:#1b1926;overflow:hidden;border:1px solid #322d3f}
+.studio-mic-meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,#67dfd9,#b98aff);transition:width .06s linear}
+.studio-controls{display:flex;flex-direction:column;gap:6px}
+.studio-controls .formrow label{font:9px var(--mono);letter-spacing:.8px;text-transform:uppercase;color:var(--muted);flex:0 0 auto}
+.studio-controls input[type=text]{flex:1;min-width:120px;font-size:12px;padding:8px 9px}
+.studio-controls select{font-size:12px;padding:8px}
+.studio-fx{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:2px}
+.studio-fx label{display:flex;flex-direction:column;gap:2px;font:8px var(--mono);letter-spacing:.6px;text-transform:uppercase;color:var(--muted)}
+.studio-fx input[type=range]{width:100%}
+.studio-fx output{font:9px var(--mono);color:#d9c9ff}
+
+body.video-live{height:100dvh;overflow:hidden}
+.vf-root{position:fixed;inset:0;z-index:60;background:#000;display:flex;flex-direction:column;height:100dvh;overflow:hidden}
+.vf-stream{position:relative;flex:1;min-height:0;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#video-stream{width:100%;height:100%;object-fit:contain;display:block;background:#000;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.video-touch{position:absolute;inset:0;touch-action:none;z-index:5}
+.vf-top{position:absolute;top:0;left:0;right:0;z-index:8;display:flex;align-items:center;gap:6px;padding:8px 10px;background:linear-gradient(180deg,rgba(0,0,0,.78),transparent);pointer-events:none;overflow:hidden;white-space:nowrap}
+.vf-app{font:700 12px var(--display);letter-spacing:1.4px;color:#f2ebff}
+.vf-top .chip{font-size:9px;padding:2px 5px}
+.vf-meta{font:9px var(--mono);letter-spacing:.8px;color:#b7a8d6;overflow:hidden;text-overflow:ellipsis}
+.vf-placeholder{color:var(--muted);font:12px var(--mono);text-align:center;padding:20px}
+.vf-boot{position:absolute;left:16px;right:16px;bottom:12px;z-index:9;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:10px 14px;border-radius:12px;background:rgba(8,8,14,.88);border:1px solid #4b3a66;box-shadow:0 8px 30px #000a}
+.vf-boot p{font-size:12px;color:#eadfff}
+.vf-dock-wrap{position:relative;z-index:20;background:#080a10;border-top:1px solid #2a2638;padding-bottom:env(safe-area-inset-bottom,0)}
+.vf-dock{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:7px 8px}
+.vf-btn{min-height:40px;padding:5px 4px;font:10px var(--mono);letter-spacing:.4px;border-radius:8px;background:#151622;border:1px solid #333246;color:#dcd5ee}
+.vf-btn.active{border-color:var(--violet);background:#3b2a58;color:#f0e6ff}
+.vf-btn.vf-end{grid-column:span 2;border-color:#8f3450;background:#4a1c2c;color:#ffd9e2}
+.vf-sheet{position:absolute;left:8px;right:8px;bottom:calc(100% + 8px);z-index:25;background:rgba(14,12,22,.98);border:1px solid #5a447a;border-radius:12px;padding:10px 12px;box-shadow:0 -12px 40px #000b;max-height:55dvh;overflow:auto}
+.vf-sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.vf-sheet-head strong{font:700 12px var(--display);letter-spacing:1px;text-transform:uppercase;color:#f0e7ff}
+.vf-form{display:flex;gap:6px;margin-bottom:8px}
+.vf-form input{flex:1;min-width:0;font-size:13px;padding:10px}
+.vf-form button{min-height:40px;padding:8px 12px}
+.vf-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.vf-grid label,.vf-sheet label{font:9px var(--mono);letter-spacing:.8px;text-transform:uppercase;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+.vf-grid select{font-size:12px;padding:8px}
+.vf-status{margin-top:8px;line-height:1.5}
+.vf-sheet .studio-fx{margin-top:4px}
+.video-live #toast{z-index:120}
+@media(min-width:560px){
+  .vf-dock{grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+  .vf-btn{min-height:46px;font-size:11px}
+  .vf-btn.vf-end{grid-column:auto}
+}
+
+/* full-screen cloud Android hides app chrome so every dock control is reachable */
+body.video-live .top,body.video-live footer,body.video-live .shell>nav,body.video-live aside{display:none!important}
+body.video-live .shell{display:block;min-height:0;z-index:80}
+body.video-live main{padding:0;display:block;overflow:visible;min-height:0}
+body.video-live .vf-root{z-index:100}

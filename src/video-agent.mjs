@@ -41,8 +41,13 @@ const CAMERA_DEVICE_BASE = Number(env.VIDEO_CAMERA_DEVICE_INDEX || 10);
 const CAMERA_TEST = env.VIDEO_CAMERA_TEST !== 'false';     // test card until real frames arrive
 const AUDIO_IN_DEV = env.VIDEO_AUDIO_IN_DEV || '';         // host playback -> emulator mic
 const AUDIO_OUT_DEV = env.VIDEO_AUDIO_OUT_DEV || '';       // emulator output -> host capture
+const AUDIO_PULSE = env.VIDEO_AUDIO_PULSE === 'true';
+const PULSE_MIC_SINK = env.VIDEO_PULSE_MIC_SINK || 'dysco_mic';
+const PULSE_SPEAKER_SOURCE = env.VIDEO_PULSE_SPEAKER_SOURCE || 'dysco_speaker.monitor';
 const REDROID_IMAGE = env.VIDEO_ANDROID_IMAGE || 'redroid/redroid:14.0.0-latest';
 const DEEPFACE_WS = env.DEEPFACE_WS_URL || '';
+const APK_DIR = env.VIDEO_APK_DIR || '/home/ubuntu/apks';
+const BROWSER_PKG = env.VIDEO_BROWSER_PACKAGE || 'com.android.chrome';
 
 async function api(path, body) {
   const res = await fetch(`${API_BASE}/api/video/agent${path}`, {
@@ -124,23 +129,40 @@ async function bootAvd(rec, session) {
       rec.profileDir = profile;
     } catch (error) { log('profile setup failed (continuing ephemeral)', error.message); }
   }
+  const useRear = (session.preset?.camera || session.camera || 'front') === 'back';
+  const webcam = env.VIDEO_AVD_WEBCAM || 'webcam0';
+  const camBack = env.VIDEO_AVD_CAMERA_BACK || (useRear ? webcam : 'emulated');
+  const camFront = env.VIDEO_AVD_CAMERA_FRONT || (useRear ? 'emulated' : webcam);
   const args = [
     '-avd', AVD_NAME, '-no-window', '-no-boot-anim', '-no-snapshot-save',
     '-gpu', env.VIDEO_AVD_GPU || 'swiftshader_indirect',
-    '-camera-back', env.VIDEO_AVD_CAMERA_BACK || 'webcam0',
-    '-camera-front', env.VIDEO_AVD_CAMERA_FRONT || 'emulated',
+    '-audio', env.VIDEO_AVD_AUDIO || 'pulseaudio',
+    '-allow-host-audio',
+    '-camera-back', camBack,
+    '-camera-front', camFront,
     '-port', String(port),
     ...dataArgs,
     ...(env.VIDEO_AVD_EXTRA_ARGS ? env.VIDEO_AVD_EXTRA_ARGS.split(/\s+/).filter(Boolean) : [])
   ];
   const audioEnv = { ...process.env };
-  if (AUDIO_IN_DEV || AUDIO_OUT_DEV) {
+  if (AUDIO_PULSE) {
+    if (env.PULSE_SERVER) audioEnv.PULSE_SERVER = env.PULSE_SERVER;
+    if (env.XDG_RUNTIME_DIR) audioEnv.XDG_RUNTIME_DIR = env.XDG_RUNTIME_DIR;
+    audioEnv.QEMU_PA_SERVER = env.QEMU_PA_SERVER || env.PULSE_SERVER || 'unix:/tmp/pulse-ubuntu/pulse/native';
+    audioEnv.QEMU_PA_SINK = env.VIDEO_PULSE_SPEAKER_SINK || 'dysco_speaker';
+    audioEnv.QEMU_PA_SOURCE = env.VIDEO_PULSE_MIC_SOURCE || 'dysco_mic.monitor';
+  } else if (AUDIO_IN_DEV || AUDIO_OUT_DEV) {
     audioEnv.QEMU_AUDIO_DRV = 'alsa';
-    if (AUDIO_OUT_DEV) audioEnv.QEMU_ALSA_DAC_DEV = AUDIO_OUT_DEV;
-    if (AUDIO_IN_DEV) audioEnv.QEMU_ALSA_ADC_DEV = AUDIO_IN_DEV;
+    const qemuDac = env.VIDEO_EMULATOR_DAC_DEV || AUDIO_OUT_DEV;
+    const qemuAdc = env.VIDEO_EMULATOR_ADC_DEV || AUDIO_IN_DEV;
+    if (qemuDac) audioEnv.QEMU_ALSA_DAC_DEV = qemuDac;
+    if (qemuAdc) audioEnv.QEMU_ALSA_ADC_DEV = qemuAdc;
   }
   rec.adbSerial = `emulator-${port}`;
   try { await sh('adb', ['start-server'], { timeout: 10000 }); } catch {}
+  // v4l2loopback advertises capture caps only while a writer is feeding it;
+  // start the testcard before the emulator boots so webcam0 enumerates.
+  if (CAMERA_TEST) await startCameraTest(rec);
   rec.emulator = bg(env.EMULATOR_BIN || 'emulator', args, { env: audioEnv, verbose: true, detached: true });
   log('avd boot', rec.slotId, 'port', port, 'serial', rec.adbSerial, 'session', session.id);
 }
@@ -243,30 +265,47 @@ function startScreenStream(rec) {
       resolve(rec.frames > 0);
     };
     // if the emulator refuses/queues screenrecord, fall back to screencap loop
-    const watchdog = setTimeout(() => { if (running && rec.frames === 0) finish(); }, 5000);
+    const watchdog = setTimeout(() => { if (running && rec.frames === 0) finish(); }, 3000);
     h264.on('exit', finish); ff.on('exit', finish);
     setTimeout(() => { if (!done) { try { h264.kill('SIGKILL'); } catch {} } }, 172000);
   });
   const screencapLoop = async () => {
     const width = Number(String(env.VIDEO_STREAM_WIDTH || 720));
     const fps = Math.max(2, Math.min(12, Number(env.VIDEO_STREAM_FPS || 6)));
-    const ff = bg('ffmpeg', ['-loglevel', 'error', '-f', 'image2pipe', '-vcodec', 'png', '-i', 'pipe:0', '-vf', `fps=${fps},scale=${width}:-2`, '-q:v', String(STREAM_QUALITY), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { verbose: true });
-    active = { h264: null, ff };
-    ff.stdout.on('data', chunk => { rec.rawBytes += chunk.length; parseMjpeg(chunk); });
-    ff.on('error', () => {}); ff.stdin.on('error', () => {});
+    const convert = png => new Promise(resolve => {
+      const ff = spawn('ffmpeg', ['-loglevel', 'error', '-f', 'png_pipe', '-i', 'pipe:0',
+        '-vf', `scale=${width}:-2`, '-q:v', String(STREAM_QUALITY), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'],
+        { stdio: ['pipe', 'pipe', 'pipe'] });
+      const chunks = [];
+      let done = false;
+      const finish = () => { if (done) return; done = true; resolve(chunks.length ? Buffer.concat(chunks) : null); };
+      ff.stdout.on('data', c => chunks.push(c));
+      ff.stderr.on('data', () => {});
+      ff.on('error', finish); ff.on('close', finish);
+      try { ff.stdin.end(png); } catch { finish(); }
+      setTimeout(() => { try { ff.kill('SIGKILL'); } catch {} finish(); }, 4000);
+    });
     log('screencap fallback', rec.slotId);
+    let iterations = 0;
     while (running && slots.get(rec.slotId) === rec) {
       const t0 = Date.now();
       try {
-        const r = await run('adb', [...adbFor(rec), 'exec-out', 'screencap', '-p'], { encoding: 'buffer', timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
-        if (r && Buffer.isBuffer(r.stdout) && r.stdout.length > 100) {
-          if (!ff.stdin.write(r.stdout)) await new Promise(resolve => ff.stdin.once('drain', resolve));
+        const r = await run('adb', [...adbFor(rec), 'exec-out', 'screencap', '-p'], { encoding: 'buffer', timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+        const png = r && Buffer.isBuffer(r.stdout) ? r.stdout : null;
+        if (png && png.length > 100) {
+          const jpeg = await convert(png);
+          if (jpeg && jpeg.length > 100) { rec.rawBytes += jpeg.length; broadcast(jpeg); }
         }
-      } catch {}
+        iterations++;
+        if (iterations === 1 || iterations % 10 === 0) log('screencap', rec.slotId, iterations, rec.rawBytes, Date.now() - t0 + 'ms');
+      } catch (error) {
+        iterations++;
+        if (iterations === 1 || iterations % 10 === 0) log('screencap error', rec.slotId, iterations, error.message, Date.now() - t0 + 'ms');
+      }
       const spent = Date.now() - t0;
       await new Promise(r => setTimeout(r, Math.max(0, 1000 / fps - spent)));
     }
-    try { ff.kill('SIGKILL'); } catch {}
+    killActive();
   };
   rec.capture = { stop() { running = false; killActive(); } };
   (async () => {
@@ -299,10 +338,12 @@ function startVoiceConverter(rec) {
 }
 
 function setupAudio(rec) {
-  if (!AUDIO_IN_DEV && !AUDIO_OUT_DEV) return {};
+  if (!AUDIO_PULSE && !AUDIO_IN_DEV && !AUDIO_OUT_DEV) return {};
   const audio = { sockets: new Set(), player: null, recorder: null };
-  if (AUDIO_IN_DEV) {
-    audio.player = bg('aplay', ['-q', '-D', AUDIO_IN_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
+  if (AUDIO_PULSE || AUDIO_IN_DEV) {
+    audio.player = AUDIO_PULSE
+      ? bg('paplay', ['--raw', '--format=s16le', '--rate=48000', '--channels=1', `--device=${PULSE_MIC_SINK}`])
+      : bg('aplay', ['-q', '-D', AUDIO_IN_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
     audio.player.on('error', () => {});
     if (rec.voiceRef !== undefined || env.VOICE_CONVERT_CMD) {
       rec.voiceProc = startVoiceConverter(rec);
@@ -312,8 +353,10 @@ function setupAudio(rec) {
       }
     }
   }
-  if (AUDIO_OUT_DEV) {
-    audio.recorder = bg('arecord', ['-q', '-D', AUDIO_OUT_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
+  if (AUDIO_PULSE || AUDIO_OUT_DEV) {
+    audio.recorder = AUDIO_PULSE
+      ? bg('parec', ['--raw', '--format=s16le', '--rate=48000', '--channels=1', `--device=${PULSE_SPEAKER_SOURCE}`])
+      : bg('arecord', ['-q', '-D', AUDIO_OUT_DEV, '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw']);
     audio.recorder.on('error', () => {});
     audio.recorder.stdout.on('data', chunk => {
       for (const ws of audio.sockets) { if (!ws.closed) ws.sendBinary(chunk); }
@@ -323,10 +366,83 @@ function setupAudio(rec) {
 }
 
 // ---------- slot lifecycle ----------
+async function installedPackages(rec) {
+  try {
+    const out = await adb(rec, ['shell', 'pm', 'list', 'packages'], { timeout: 8000 });
+    return new Set(String(out || '').split(/\s+/).map(line => line.replace(/^package:/, '').trim()).filter(Boolean));
+  } catch { return new Set(); }
+}
+
+async function ensureApk(rec, pkg, presetKey = '') {
+  const installed = rec._installed || (rec._installed = await installedPackages(rec));
+  if (installed.has(pkg)) return true;
+  const candidates = [
+    join(APK_DIR, `${pkg}.apk`),
+    ...(presetKey ? [join(APK_DIR, `${presetKey}.apk`)] : [])
+  ].filter(existsSync);
+  if (!candidates.length) return false;
+  try {
+    await sh('adb', [...adbFor(rec), 'install', '-r', '-g', candidates[0]], { timeout: 180000 });
+    rec._installed = await installedPackages(rec);
+    const ok = rec._installed.has(pkg);
+    log('apk installed', rec.slotId, pkg, candidates[0], ok ? 'ok' : 'not visible');
+    return ok;
+  } catch (error) {
+    log('apk install failed', rec.slotId, pkg, error.message);
+    return false;
+  }
+}
+
+async function configureDevice(rec) {
+  for (const [k, v] of [['window_animation_scale', '0'], ['transition_animation_scale', '0'], ['animator_duration_scale', '0']]) {
+    await adb(rec, ['shell', 'settings', 'put', 'global', k, v], { timeout: 4000 }).catch(() => {});
+  }
+  for (const perm of ['android.permission.CAMERA', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS']) {
+    await adb(rec, ['shell', 'pm', 'grant', BROWSER_PKG, perm], { timeout: 4000 }).catch(() => {});
+  }
+  await adb(rec, ['shell', 'cmd', 'role', 'add-role-holder', 'android.app.role.BROWSER', BROWSER_PKG], { timeout: 4000 }).catch(() => {});
+  try {
+    await adb(rec, ['shell', "echo 'chrome --disable-fre --no-first-run --no-default-browser-check --disable-signin-promo --disable-search-engine-choice-screen --disable-features=Translate' > /data/local/tmp/chrome-command-line"], { timeout: 4000 });
+  } catch {}
+}
+
+async function applyPreset(rec, preset) {
+  if (!preset) return;
+  const packages = [preset.package, ...(preset.alt_packages || [])].filter(Boolean);
+  for (const pkg of packages) await ensureApk(rec, pkg, preset.key);
+  const installed = rec._installed || await installedPackages(rec);
+  let launched = null;
+  for (const pkg of packages) {
+    if (!installed.has(pkg)) continue;
+    for (const perm of ['android.permission.CAMERA', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS']) {
+      await adb(rec, ['shell', 'pm', 'grant', pkg, perm], { timeout: 4000 }).catch(() => {});
+    }
+    try {
+      if (preset.activity) await adb(rec, ['shell', 'am', 'start', '-n', `${pkg}/${preset.activity}`], { timeout: 6000 });
+      else await adb(rec, ['shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1'], { timeout: 6000 });
+      launched = pkg;
+      break;
+    } catch (error) { log('preset launch failed', rec.slotId, pkg, error.message); }
+  }
+  if (!launched && preset.url) {
+    try {
+      await adb(rec, ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', preset.url], { timeout: 6000 });
+      launched = 'url';
+    } catch {}
+  } else if (launched && preset.url) {
+    try {
+      await adb(rec, ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', preset.url], { timeout: 6000 });
+    } catch {}
+  }
+  rec.presetLaunched = launched;
+  log('preset applied', rec.slotId, preset.key, launched || 'not installed');
+}
+
 async function startSession(slotId, session) {
   const rec = {
     slotId, sessionId: session.id, tenantId: session.tenant_id || null, streamToken: session.stream_token,
-    app: session.app, faceLabel: session.face_label || null, voiceRef: session.voice_ref || null,
+    app: session.app, preset: session.preset || null,
+    faceLabel: session.face_label || null, voiceRef: session.voice_ref || null,
     voiceLabel: session.voice_model_label || null, state: 'booting', pairedAccount: null,
     cameraFrames: 0
   };
@@ -340,9 +456,11 @@ async function startSession(slotId, session) {
     try { await adb(rec, ['shell', 'settings', 'put', 'global', 'auto_time', '1']); } catch {}
     try { await adb(rec, ['shell', 'svc', 'power', 'stayon', 'true']); } catch {}
     try { await adb(rec, ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']); } catch {}
+    await configureDevice(rec).catch(error => log('device config error', error.message));
+    await applyPreset(rec, rec.preset).catch(error => log('preset error', error.message));
     rec.state = 'pairing';
     rec.audio = setupAudio(rec);
-    if (CAMERA_TEST) await startCameraTest(rec);
+    if (CAMERA_TEST && !rec.cameraTest) await startCameraTest(rec);
     startScreenStream(rec);
     if (rec.cameraProc) rec.cameraProc.stdin.on('error', () => {});
     rec.heartbeat = setInterval(() => {
@@ -482,6 +600,10 @@ async function handleInput(rec, body) {
   } else if (type === 'text') {
     const text = String(body.text || '').replace(/[^\w .,@:+_-]/g, '').slice(0, 200);
     if (text) await adb(rec, ['shell', 'input', 'text', text.replace(/ /g, '%s')]);
+  } else if (type === 'openUrl') {
+    const url = String(body.url || '').trim().slice(0, 500);
+    if (!/^https?:\/\//i.test(url)) throw new Error('URL must start with http:// or https://');
+    await adb(rec, ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url]);
   }
 }
 

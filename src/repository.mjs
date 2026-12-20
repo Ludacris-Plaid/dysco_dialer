@@ -855,13 +855,89 @@ export function createRepository(pool, config) {
   function videoPublic(row) {
     if (!row) return null;
     return {
-      id: row.id, app: row.app, state: row.state, stream_token: row.stream_token,
+      id: row.id, app: row.app, app_label: row.app_label || null, category: row.category || 'call',
+      mode: row.mode || 'call', camera: row.camera || 'front', kyc_steps: row.kyc_steps || [],
+      state: row.state, stream_token: row.stream_token,
       face_model_id: row.face_model_id, face_label: row.face_label, paired_account: row.paired_account,
       max_seconds: row.max_seconds, rate_milli_per_min: Number(row.rate_milli_per_min || 0), charge_milli: Number(row.charge_milli || 0),
       voice_model_id: row.voice_model_id || null, voice_model_label: row.voice_model_label || null,
       started_at: row.started_at, last_heartbeat_at: row.last_heartbeat_at,
       ended_at: row.ended_at, end_reason: row.end_reason, error: row.error, created_at: row.created_at
     };
+  }
+
+  function presetPublic(row) {
+    if (!row) return null;
+    return {
+      id: row.id, key: row.key, label: row.label, category: row.category, mode: row.mode,
+      package: row.package, alt_packages: row.alt_packages || [], activity: row.activity,
+      url: row.url, camera: row.camera, requires_face: row.requires_face, requires_voice: row.requires_voice,
+      kyc_steps: row.kyc_steps || [], enabled: row.enabled, sort: row.sort, created_at: row.created_at, updated_at: row.updated_at
+    };
+  }
+
+  async function listVideoPresets() {
+    const rows = (await pool.query(
+      `select * from video_app_presets where enabled order by sort asc, label asc`
+    )).rows;
+    return rows.map(presetPublic);
+  }
+
+  async function findVideoPreset(key) {
+    return (await pool.query('select * from video_app_presets where key=$1', [String(key || '')])).rows[0] || null;
+  }
+
+  async function adminListVideoPresets() {
+    return (await pool.query('select * from video_app_presets order by sort asc, label asc limit 200')).rows.map(presetPublic);
+  }
+
+  async function adminUpsertVideoPreset({ actorId = null, id = null, ...fields }) {
+    const cleanKey = String(fields.key || '').trim().toLowerCase();
+    const cleanLabel = String(fields.label || '').trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(cleanKey)) throw httpError('Preset key: 2-40 lowercase letters, digits, - or _', 400);
+    if (!cleanLabel || cleanLabel.length > 60) throw httpError('Preset label required (max 60 chars)', 400);
+    const category = ['call', 'kyc', 'custom'].includes(fields.category) ? fields.category : 'call';
+    const mode = ['call', 'kyc'].includes(fields.mode) ? fields.mode : category === 'kyc' ? 'kyc' : 'call';
+    const camera = fields.camera === 'back' ? 'back' : 'front';
+    const pkg = String(fields.package || '').trim().slice(0, 200);
+    const alt = Array.isArray(fields.alt_packages) ? fields.alt_packages : String(fields.alt_packages || '').split(/[,\s]+/);
+    const altPackages = alt.map(x => String(x || '').trim()).filter(Boolean).slice(0, 8);
+    const url = String(fields.url || '').trim().slice(0, 500);
+    const activity = String(fields.activity || '').trim().slice(0, 200);
+    const steps = Array.isArray(fields.kyc_steps) ? fields.kyc_steps.map(x => String(x).slice(0, 40)).slice(0, 12) : [];
+    const sort = Math.max(0, Math.min(9999, Number(fields.sort) || 100));
+    const enabled = fields.enabled !== false;
+    const requiresFace = fields.requires_face !== false;
+    const requiresVoice = fields.requires_voice !== false;
+    if (id) {
+      const updated = (await pool.query(
+        `update video_app_presets set key=$2,label=$3,category=$4,mode=$5,package=$6,alt_packages=$7,activity=$8,
+           url=$9,camera=$10,requires_face=$11,requires_voice=$12,kyc_steps=$13::jsonb,enabled=$14,sort=$15,updated_at=now()
+         where id=$1 returning *`,
+        [id, cleanKey, cleanLabel, category, mode, pkg, altPackages, activity, url, camera, requiresFace, requiresVoice, JSON.stringify(steps), enabled, sort]
+      )).rows[0];
+      if (!updated) throw httpError('Preset not found', 404);
+      await audit(pool, { tenantId: null, actorId, action: 'video.preset.update', target: updated.id, detail: { key: cleanKey } });
+      return presetPublic(updated);
+    }
+    const created = (await pool.query(
+      `insert into video_app_presets(key,label,category,mode,package,alt_packages,activity,url,camera,requires_face,requires_voice,kyc_steps,enabled,sort,created_by)
+       values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
+       on conflict (key) do update set label=excluded.label,category=excluded.category,mode=excluded.mode,package=excluded.package,
+         alt_packages=excluded.alt_packages,activity=excluded.activity,url=excluded.url,camera=excluded.camera,
+         requires_face=excluded.requires_face,requires_voice=excluded.requires_voice,kyc_steps=excluded.kyc_steps,
+         enabled=excluded.enabled,sort=excluded.sort,updated_at=now()
+       returning *`,
+      [cleanKey, cleanLabel, category, mode, pkg, altPackages, activity, url, camera, requiresFace, requiresVoice, JSON.stringify(steps), enabled, sort, actorId]
+    )).rows[0];
+    await audit(pool, { tenantId: null, actorId, action: 'video.preset.create', target: created.id, detail: { key: cleanKey } });
+    return presetPublic(created);
+  }
+
+  async function adminDeleteVideoPreset(id) {
+    const row = (await pool.query('delete from video_app_presets where id=$1 returning key', [id])).rows[0];
+    if (!row) throw httpError('Preset not found', 404);
+    return { deleted: true, key: row.key };
   }
 
   async function setLockedDestination(user, value) {
@@ -927,14 +1003,22 @@ export function createRepository(pool, config) {
     )).rows[0];
   }
 
-  async function allocateVideoSession(user, { app = 'telegram', faceModelId = null, voiceModelId = null } = {}) {
-    if (!VIDEO_APPS.includes(app)) throw httpError('Unsupported app', 400);
+  async function allocateVideoSession(user, { app = 'telegram', preset = null, faceModelId = null, voiceModelId = null } = {}) {
     if (user.status && user.status !== 'active') throw httpError('Account suspended by operator', 403);
     if (!VIDEO_TIERS.includes(user.tenant_tier || 'customer')) throw httpError('Video calls not available on this tier', 403);
     return withTransaction(pool, async client => {
       const settings = await getSettings(client);
       if (settings.maintenance) throw httpError('Maintenance mode: new sessions are paused', 503);
       if (settings.gateway_state === 'offline') throw httpError('Service offline', 503);
+      const wantedKey = String(preset || app || 'telegram').trim().toLowerCase();
+      let appPreset = (await client.query('select * from video_app_presets where key=$1 and enabled', [wantedKey])).rows[0] || null;
+      if (!appPreset && !VIDEO_APPS.includes(wantedKey)) throw httpError('Unsupported app', 400);
+      const appKey = appPreset?.key || wantedKey;
+      const category = appPreset?.category || 'call';
+      const mode = appPreset?.mode || 'call';
+      const camera = appPreset?.camera || 'front';
+      const kycSteps = appPreset?.kyc_steps || [];
+      const appLabel = appPreset?.label || appKey;
       const active = (await client.query(
         `select id from video_sessions where tenant_id=$1 and state in ('allocating','booting','pairing','ready','ending') limit 1`,
         [user.tenant_id]
@@ -970,13 +1054,14 @@ export function createRepository(pool, config) {
       const maxSeconds = Math.max(60, Math.min(tierCap, affordable || tierCap));
       const token = randomBytes(24).toString('hex');
       const session = (await client.query(
-        `insert into video_sessions(tenant_id,user_id,app,state,stream_token,face_model_id,face_label,voice_model_id,voice_model_label,max_seconds,rate_milli_per_min)
-         values($1,$2,$3,'allocating',$4,$5,$6,$7,$8,$9,$10) returning *`,
-        [user.tenant_id, user.id, app, token, model?.id || null, model?.label || null, voice?.id || null, voice?.label || null, maxSeconds, rate]
+        `insert into video_sessions(tenant_id,user_id,app,app_label,preset_id,category,mode,camera,kyc_steps,state,stream_token,face_model_id,face_label,voice_model_id,voice_model_label,max_seconds,rate_milli_per_min)
+         values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'allocating',$10,$11,$12,$13,$14,$15,$16) returning *`,
+        [user.tenant_id, user.id, appKey, appLabel, appPreset?.id || null, category, mode, camera, JSON.stringify(kycSteps),
+          token, model?.id || null, model?.label || null, voice?.id || null, voice?.label || null, maxSeconds, rate]
       )).rows[0];
       await audit(client, {
         tenantId: user.tenant_id, actorId: user.id, action: 'video.session.start', target: session.id,
-        detail: { app, faceModel: model?.label || null }
+        detail: { app: appKey, mode, camera, faceModel: model?.label || null }
       });
       return session;
     });
@@ -1669,7 +1754,8 @@ export function createRepository(pool, config) {
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
     adminAudit, adminFinance, adminHealth, createRecording, finishRecording, listRecordings, getRecording, setRecordingSaved, deleteRecording, pruneUnsavedRecordings, pruneUnsavedForCall,
-    videoPublic, listFaceModels, createFaceModel, listVoiceModels, createVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
+    videoPublic, presetPublic, listVideoPresets, adminListVideoPresets, adminUpsertVideoPreset, adminDeleteVideoPreset,
+    listFaceModels, createFaceModel, listVoiceModels, createVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
     updateVideoSession, endVideoSession, settleVideoSessionById, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,

@@ -334,7 +334,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
     res.setHeader('Content-Security-Policy',
       `default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; ` +
-      `img-src 'self' data: blob: https://t.me https://*.telegram.org https://telegram.org; media-src 'self' blob: data: ${config.videoHostUrl || ''}; connect-src 'self' ${config.sipWssUrl || ''} ${config.videoHostUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
+      `img-src 'self' data: blob: https: ${config.videoHostUrl || ''}; media-src 'self' blob: data: https: ${config.videoHostUrl || ''}; connect-src 'self' ${config.sipWssUrl || ''} ${config.videoHostUrl || ''} wss:; frame-ancestors https://web.telegram.org https://*.telegram.org 'self'`);
 
     const requestOrigin = req.headers.origin;
     const originAllowed = !requestOrigin || config.allowedOrigins.includes(requestOrigin);
@@ -378,6 +378,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         coins: COIN_META,
         maxCallSeconds: config.maxCallSeconds,
         videoEnabled: Boolean(config.videoEnabled),
+        videoHostUrl: config.videoHostUrl || null,
         currency: 'NXT'
       });
     }
@@ -450,7 +451,20 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const voice = updated.voice_model_id
           ? (await repo.pool.query('select ref,engine from voice_models where id=$1', [updated.voice_model_id])).rows[0]
           : null;
-        return sendJson(res, 200, { session: { ...repo.videoPublic(updated), tenant_id: updated.tenant_id, voice_ref: voice?.ref || null, voice_engine: voice?.engine || null } });
+        let preset = null;
+        if (updated.preset_id) {
+          preset = (await repo.pool.query(
+            'select key,label,category,mode,package,alt_packages,activity,url,camera,kyc_steps from video_app_presets where id=$1',
+            [updated.preset_id]
+          )).rows[0] || null;
+        }
+        if (!preset) {
+          preset = (await repo.pool.query(
+            'select key,label,category,mode,package,alt_packages,activity,url,camera,kyc_steps from video_app_presets where key=$1',
+            [updated.app]
+          )).rows[0] || null;
+        }
+        return sendJson(res, 200, { session: { ...repo.videoPublic(updated), tenant_id: updated.tenant_id, voice_ref: voice?.ref || null, voice_engine: voice?.engine || null, preset: preset || null } });
       }
       if (path === '/api/video/agent/heartbeat' && method === 'POST') {
         const body = await readBody(req);
@@ -472,9 +486,13 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const nextState = ['booting', 'pairing', 'ready', 'ending'].includes(body.state) ? body.state : session.state;
         const updated = (await repo.pool.query(
           `update video_sessions set state=$2, paired_account=coalesce($3,paired_account), last_heartbeat_at=now(), updated_at=now()
-           where id=$1 returning *`,
+           where id=$1 and state not in ('ended','failed') returning *`,
           [session.id, nextState, body.pairedAccount || null]
         )).rows[0];
+        if (!updated) {
+          const current = (await repo.pool.query('select * from video_sessions where id=$1', [session.id])).rows[0];
+          return sendJson(res, 200, { session: repo.videoPublic(current) });
+        }
         return sendJson(res, 200, { session: repo.videoPublic(updated) });
       }
       throw httpError('Not found', 404);
@@ -634,6 +652,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
 
     if (path.startsWith('/api/video') && config.videoEnabled) {
+      if (path === '/api/video/presets' && method === 'GET') return sendJson(res, 200, await repo.listVideoPresets());
       if (path === '/api/video/models' && method === 'GET') {
         return sendJson(res, 200, await repo.listFaceModels(user));
       }
@@ -652,7 +671,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       }
       if (path === '/api/video/sessions' && method === 'POST') {
         const body = await readBody(req);
-        const session = await repo.allocateVideoSession(user, { app: body.app, faceModelId: body.faceModelId || null, voiceModelId: body.voiceModelId || null });
+        const session = await repo.allocateVideoSession(user, { app: body.app || 'telegram', preset: body.preset || null, faceModelId: body.faceModelId || null, voiceModelId: body.voiceModelId || null });
         return sendJson(res, 201, { ...repo.videoPublic(session), host_url: config.videoHostUrl || null });
       }
       const videoSession = path.match(/^\/api\/video\/sessions\/([\w-]+)$/);
@@ -740,6 +759,17 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         }));
       }
       if (path === '/api/admin/health' && method === 'GET') return sendJson(res, 200, await repo.adminHealth());
+      if (path === '/api/admin/video/presets' && method === 'GET') return sendJson(res, 200, await repo.adminListVideoPresets());
+      if (path === '/api/admin/video/presets' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 201, await repo.adminUpsertVideoPreset({ ...body, actorId: user.id }));
+      }
+      const adminPreset = path.match(/^\/api\/admin\/video\/presets\/([\w-]+)$/);
+      if (adminPreset && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, await repo.adminUpsertVideoPreset({ ...body, id: adminPreset[1], actorId: user.id }));
+      }
+      if (adminPreset && method === 'DELETE') return sendJson(res, 200, await repo.adminDeleteVideoPreset(adminPreset[1]));
       if (path === '/api/admin/video/sessions' && method === 'GET') return sendJson(res, 200, await repo.adminVideoSessions());
       if (path === '/api/admin/video/models' && method === 'GET') return sendJson(res, 200, await repo.adminVideoModels());
       if (path === '/api/admin/video/models' && method === 'POST') {
