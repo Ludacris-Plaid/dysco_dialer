@@ -1,5 +1,9 @@
 import http from 'node:http';
-import { existsSync, readFileSync, statSync, unlinkSync, createReadStream } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, createReadStream, writeFileSync } from 'node:fs';
+import { writeFile, unlink, mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -27,15 +31,20 @@ function sendText(res, status, body, type = 'text/plain; charset=utf-8') {
   res.end(body);
 }
 
-async function readBody(req, maxBytes = 65536) {
+async function readRawBody(req, maxBytes = 16 * 1024 * 1024) {
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) throw httpError('Body too large', 413);
+    if (size > maxBytes) throw httpError('File too large', 413);
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req, maxBytes = 65536) {
+  const buf = await readRawBody(req, maxBytes);
+  const raw = buf.toString('utf8');
   if (!raw) return {};
   const type = req.headers['content-type'] || '';
   if (type.includes('application/json')) {
@@ -74,6 +83,63 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     id: user.id, name: user.name, telegram_id: user.telegram_id, locked_caller_id: user.locked_caller_id || null, locked_destination: user.locked_destination || null,
     admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer'
   });
+  const uploadsDir = resolve(config.uploadsDir || resolve(process.cwd(), 'uploads'));
+  const execFileAsync = promisify(execFile);
+  const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+  const MAX_AUDIO_BYTES = 40 * 1024 * 1024;
+  const LIBRARY_LIMIT = 12;
+  function tenantMediaDir(tenantId, kind) {
+    const safeTenant = String(tenantId || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
+    const dir = join(uploadsDir, safeTenant, kind);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  function sniffImage(buf) {
+    if (!buf || buf.length < 12) return null;
+    if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return { mime: 'image/jpeg', ext: '.jpg' };
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return { mime: 'image/png', ext: '.png' };
+    if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return { mime: 'image/webp', ext: '.webp' };
+    return null;
+  }
+  async function readUpload(req, url, maxBytes) {
+    const ctype = String(req.headers['content-type'] || '').toLowerCase();
+    if (ctype.includes('application/json')) {
+      const body = await readBody(req, Math.ceil(maxBytes * 1.45) + 4096);
+      let b64 = String(body.dataBase64 || body.data || '');
+      let mime = String(body.mime || '').toLowerCase();
+      if (/^data:([^;]+);base64,/i.test(b64)) {
+        const m = b64.match(/^data:([^;]+);base64,(.*)$/is);
+        mime = (m?.[1] || mime).toLowerCase();
+        b64 = m?.[2] || '';
+      }
+      return { buf: Buffer.from(b64, 'base64'), mime, label: String(body.label || '').slice(0, 80), filename: String(body.filename || '').slice(0, 200) };
+    }
+    const buf = await readRawBody(req, maxBytes);
+    const mime = ctype.split(';')[0].trim();
+    const label = (url.searchParams.get('label') || url.searchParams.get('filename') || 'upload').slice(0, 80);
+    const filename = (url.searchParams.get('filename') || 'upload').slice(0, 200);
+    return { buf, mime, label, filename };
+  }
+  async function probeAudioDuration(path) {
+    try {
+      const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', path], { timeout: 20000 });
+      const sec = Number(String(stdout).trim());
+      return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : null;
+    } catch { return null; }
+  }
+  async function normalizeAudio(rawPath, outPath) {
+    await execFileAsync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', rawPath, '-vn', '-ac', '1', '-ar', '48000',
+      '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', '-c:a', 'pcm_s16le', outPath], { timeout: 180000 });
+    const durationMs = await probeAudioDuration(outPath);
+    let pitchHz = null;
+    try {
+      const script = fileURLToPath(new URL('../scripts/detect_pitch.py', import.meta.url));
+      const { stdout } = await execFileAsync('python3', [script, outPath], { timeout: 30000 });
+      const hz = Number(String(stdout).trim());
+      if (Number.isFinite(hz) && hz >= 50 && hz <= 500) pitchHz = hz;
+    } catch {}
+    return { durationMs, pitchHz };
+  }
   const photoCache = new Map();
   async function telegramPhoto(user) {
     const id = String(user.telegram_id || '');
@@ -269,8 +335,8 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     credited_at: order.credited_at, last_checked_at: order.last_checked_at, error: order.error
   });
 
-  async function authenticate(req) {
-    const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  async function authenticate(req, url = null) {
+    const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || (url?.searchParams?.get('token') || '');
     if (!raw) throw httpError('Unauthorized', 401);
     let session;
     try { session = verifySessionToken(raw, config.sessionSecret); } catch (error) { throw httpError(error.message || 'Unauthorized', 401); }
@@ -449,7 +515,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
            where id=$1 returning *`, [candidate.id, host, slot]
         )).rows[0];
         const voice = updated.voice_model_id
-          ? (await repo.pool.query('select ref,engine from voice_models where id=$1', [updated.voice_model_id])).rows[0]
+          ? (await repo.pool.query('select ref,engine,normalized_path,storage_path,duration_ms,meta from voice_models where id=$1', [updated.voice_model_id])).rows[0]
+          : null;
+        const face = updated.face_model_id
+          ? (await repo.pool.query('select id,label,ref,storage_path,mime,source_kind from video_face_models where id=$1', [updated.face_model_id])).rows[0]
           : null;
         let preset = null;
         if (updated.preset_id) {
@@ -464,7 +533,15 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
             [updated.app]
           )).rows[0] || null;
         }
-        return sendJson(res, 200, { session: { ...repo.videoPublic(updated), tenant_id: updated.tenant_id, voice_ref: voice?.ref || null, voice_engine: voice?.engine || null, preset: preset || null } });
+        return sendJson(res, 200, { session: {
+          ...repo.videoPublic(updated), tenant_id: updated.tenant_id,
+          voice_ref: voice?.normalized_path || voice?.ref || null,
+          voice_engine: voice?.engine || null,
+          voice_pitch_hz: Number(voice?.meta?.pitch_hz) || null,
+          face_asset: face?.storage_path ? { id: face.id, label: face.label, path: face.storage_path, mime: face.mime || 'image/jpeg' } : null,
+          face_ref: face && !face.storage_path ? (face.ref || null) : null,
+          preset: preset || null
+        } });
       }
       if (path === '/api/video/agent/heartbeat' && method === 'POST') {
         const body = await readBody(req);
@@ -498,7 +575,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       throw httpError('Not found', 404);
     }
 
-    const user = await authenticate(req);
+    const user = await authenticate(req, url);
     const admin = isAdmin(user);
 
     if (path === '/api/me' && method === 'GET') {
@@ -653,6 +730,87 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     if (path.startsWith('/api/video') && config.videoEnabled) {
       if (path === '/api/video/presets' && method === 'GET') return sendJson(res, 200, await repo.listVideoPresets());
+      if (path === '/api/video/models/upload' && method === 'POST') {
+        const up = await readUpload(req, url, MAX_IMAGE_BYTES);
+        const sniff = sniffImage(up.buf);
+        if (!sniff) throw httpError('Upload a JPEG, PNG or WebP image (max 8 MB)', 400);
+        const dir = tenantMediaDir(user.tenant_id, 'faces');
+        const fileId = uuid();
+        const filePath = join(dir, `${fileId}${sniff.ext}`);
+        writeFileSync(filePath, up.buf);
+        try {
+          const label = (up.label && up.label !== 'upload' ? up.label : up.filename || 'Face upload').replace(/\.[^.]+$/, '').slice(0, 80) || 'Face upload';
+          const model = await repo.createFaceUpload(user, {
+            label, filename: up.filename || `${fileId}${sniff.ext}`, mime: sniff.mime, bytes: up.buf.length,
+            storagePath: filePath, meta: { source: 'upload' }
+          });
+          return sendJson(res, 201, model);
+        } catch (error) { try { unlinkSync(filePath); } catch {} throw error; }
+      }
+      if (path === '/api/video/voices/upload' && method === 'POST') {
+        const up = await readUpload(req, url, MAX_AUDIO_BYTES);
+        if (!up.buf || up.buf.length < 64) throw httpError('Upload an audio sample (wav, mp3, m4a, ogg, webm; max 40 MB)', 400);
+        const tmpDir = await mkdtemp(join(tmpdir(), 'dysco-voice-'));
+        const dir = tenantMediaDir(user.tenant_id, 'voices');
+        const fileId = uuid();
+        const outPath = join(dir, `${fileId}.wav`);
+        try {
+          const rawExt = extname(up.filename || '').toLowerCase().replace(/[^.a-z0-9]/g, '') || '.bin';
+          const rawPath = join(tmpDir, `input${rawExt}`);
+          await writeFile(rawPath, up.buf);
+          const info = await normalizeAudio(rawPath, outPath).catch(error => {
+            logger.error?.('voice normalize failed', error.message);
+            throw httpError('Audio normalize failed; upload a valid audio sample', 400);
+          });
+          const size = existsSync(outPath) ? statSync(outPath).size : 0;
+          if (size < 200) throw httpError('Audio normalize produced an empty file', 400);
+          const label = (up.label && up.label !== 'upload' ? up.label : up.filename || 'Voice upload').replace(/\.[^.]+$/, '').slice(0, 80) || 'Voice upload';
+          const model = await repo.createVoiceUpload(user, {
+            label, filename: up.filename || `${fileId}.wav`, mime: 'audio/wav', bytes: size,
+            storagePath: outPath, normalizedPath: outPath, durationMs: info.durationMs, ref: outPath,
+            meta: { source_mime: up.mime || '', source_bytes: up.buf.length, pitch_hz: info.pitchHz || null }
+          });
+          return sendJson(res, 201, model);
+        } catch (error) {
+          try { unlinkSync(outPath); } catch {}
+          throw error;
+        } finally { rm(tmpDir, { recursive: true, force: true }).catch(() => {}); }
+      }
+      const videoModelFile = path.match(/^\/api\/video\/models\/([\w-]+)\/file$/);
+      if (videoModelFile && method === 'GET') {
+        const row = (await repo.pool.query(
+          'select storage_path,mime from video_face_models where id=$1 and (tenant_id is null or tenant_id=$2)',
+          [videoModelFile[1], user.tenant_id]
+        )).rows[0];
+        if (!row?.storage_path || !existsSync(row.storage_path)) throw httpError('Image not found', 404);
+        const stat = statSync(row.storage_path);
+        res.writeHead(200, { 'Content-Type': row.mime || 'image/jpeg', 'Content-Length': stat.size, 'Cache-Control': 'private, max-age=300' });
+        return createReadStream(row.storage_path).pipe(res);
+      }
+      const videoModelOne = path.match(/^\/api\/video\/models\/([\w-]+)$/);
+      if (videoModelOne && method === 'DELETE') {
+        const row = await repo.deleteFaceModel(user, videoModelOne[1]);
+        if (row.storage_path) { try { unlinkSync(row.storage_path); } catch {} }
+        return sendJson(res, 200, { deleted: true });
+      }
+      const voiceFile = path.match(/^\/api\/video\/voices\/([\w-]+)\/file$/);
+      if (voiceFile && method === 'GET') {
+        const row = (await repo.pool.query(
+          'select storage_path,normalized_path,mime from voice_models where id=$1 and (tenant_id is null or tenant_id=$2)',
+          [voiceFile[1], user.tenant_id]
+        )).rows[0];
+        const file = row?.normalized_path || row?.storage_path;
+        if (!file || !existsSync(file)) throw httpError('Voice sample not found', 404);
+        const stat = statSync(file);
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': stat.size, 'Cache-Control': 'private, max-age=300' });
+        return createReadStream(file).pipe(res);
+      }
+      const voiceOne = path.match(/^\/api\/video\/voices\/([\w-]+)$/);
+      if (voiceOne && method === 'DELETE') {
+        const row = await repo.deleteVoiceModel(user, voiceOne[1]);
+        for (const p of new Set([row.storage_path, row.normalized_path].filter(Boolean))) { try { unlinkSync(p); } catch {} }
+        return sendJson(res, 200, { deleted: true });
+      }
       if (path === '/api/video/models' && method === 'GET') {
         return sendJson(res, 200, await repo.listFaceModels(user));
       }

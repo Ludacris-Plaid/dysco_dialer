@@ -11,7 +11,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, copyFileSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acceptWebSocket } from './video-ws.mjs';
 
@@ -48,6 +48,7 @@ const REDROID_IMAGE = env.VIDEO_ANDROID_IMAGE || 'redroid/redroid:14.0.0-latest'
 const DEEPFACE_WS = env.DEEPFACE_WS_URL || '';
 const APK_DIR = env.VIDEO_APK_DIR || '/home/ubuntu/apks';
 const BROWSER_PKG = env.VIDEO_BROWSER_PACKAGE || 'com.android.chrome';
+const FACE_ENGINE_URL = (env.FACE_ENGINE_URL || '').replace(/\/$/, '');
 
 async function api(path, body) {
   const res = await fetch(`${API_BASE}/api/video/agent${path}`, {
@@ -324,7 +325,8 @@ function startVoiceConverter(rec) {
   const template = env.VOICE_CONVERT_CMD || '';
   if (!template) return null;
   const model = rec.voiceRef || '';
-  const parts = template.replaceAll('{model}', model).split(/\s+/).filter(Boolean);
+  const pitch = String(rec.voicePitchHz || 120);
+  const parts = template.replaceAll('{model}', model).replaceAll('{pitch}', pitch).split(/\s+/).filter(Boolean);
   if (!parts.length) return null;
   try {
     // Contract: converter reads raw PCM16 48 kHz mono on stdin and writes
@@ -365,6 +367,33 @@ function setupAudio(rec) {
   return audio;
 }
 
+// ---------- deepfake face relay ----------
+async function startFaceEngine(rec, session) {
+  if (!FACE_ENGINE_URL) return;
+  const asset = session.face_asset || null;
+  const filePath = asset?.path || (session.face_ref && existsSync(session.face_ref) ? session.face_ref : '');
+  if (!filePath || !existsSync(filePath)) return;
+  try {
+    const imageBase64 = readFileSync(filePath).toString('base64');
+    const cameraUrl = `${API_BASE}/vh/camera/${session.id}?token=${encodeURIComponent(session.stream_token)}`;
+    const res = await fetch(`${FACE_ENGINE_URL}/start`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.id, imageBase64, cameraUrl, mime: asset?.mime || 'image/jpeg' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { log('face engine start failed', session.id, data.error || res.status); return; }
+    rec.faceEngineActive = true;
+    log('face engine started', rec.slotId, session.id, asset?.label || '');
+  } catch (error) { log('face engine error', error.message); }
+}
+async function stopFaceEngine(rec) {
+  if (!FACE_ENGINE_URL || !rec?.faceEngineActive) return;
+  try {
+    await fetch(`${FACE_ENGINE_URL}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: rec.sessionId }) });
+  } catch {}
+  rec.faceEngineActive = false;
+}
+
 // ---------- slot lifecycle ----------
 async function installedPackages(rec) {
   try {
@@ -375,7 +404,7 @@ async function installedPackages(rec) {
 
 async function ensureApk(rec, pkg, presetKey = '') {
   const installed = rec._installed || (rec._installed = await installedPackages(rec));
-  if (installed.has(pkg)) return true;
+  if (installed.has(pkg) && pkg !== 'com.dysco.lens') return true;
   const candidates = [
     join(APK_DIR, `${pkg}.apk`),
     ...(presetKey ? [join(APK_DIR, `${presetKey}.apk`)] : [])
@@ -443,6 +472,7 @@ async function startSession(slotId, session) {
     slotId, sessionId: session.id, tenantId: session.tenant_id || null, streamToken: session.stream_token,
     app: session.app, preset: session.preset || null,
     faceLabel: session.face_label || null, voiceRef: session.voice_ref || null,
+    voicePitchHz: session.voice_pitch_hz || null,
     voiceLabel: session.voice_model_label || null, state: 'booting', pairedAccount: null,
     cameraFrames: 0
   };
@@ -450,6 +480,7 @@ async function startSession(slotId, session) {
   try {
     if (MODE === 'redroid') await bootRedroid(rec, session);
     else await bootAvd(rec, session);
+    await startFaceEngine(rec, session);
     const online = await waitForAdb(rec);
     if (!online) throw new Error('Android did not finish booting');
     try { await adb(rec, ['shell', 'wm', 'dismiss-keyguard']); } catch {}
@@ -460,7 +491,7 @@ async function startSession(slotId, session) {
     await applyPreset(rec, rec.preset).catch(error => log('preset error', error.message));
     rec.state = 'pairing';
     rec.audio = setupAudio(rec);
-    if (CAMERA_TEST && !rec.cameraTest) await startCameraTest(rec);
+    if (CAMERA_TEST && !rec.cameraTest && !rec.cameraProc) await startCameraTest(rec);
     startScreenStream(rec);
     if (rec.cameraProc) rec.cameraProc.stdin.on('error', () => {});
     rec.heartbeat = setInterval(() => {
@@ -486,6 +517,7 @@ async function releaseSlot(slotId, reason = 'ended') {
   slots.delete(slotId);
   rec.state = 'ending';
   clearInterval(rec.heartbeat);
+  await stopFaceEngine(rec).catch(() => {});
   try { rec.capture?.stop(); } catch {}
   for (const res of rec.clients || []) { try { res.end(); } catch {} }
   try { rec.cameraProc?.kill('SIGKILL'); } catch {}

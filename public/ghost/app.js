@@ -834,11 +834,39 @@ function studioFaceSelection() {
   return { face, ref, kind, label };
 }
 function studioPreviewMediaHtml() {
-  const { ref, kind, label } = studioFaceSelection();
+  const { face, ref, kind, label } = studioFaceSelection();
   const direct = /^(https?:\/\/|data:image\/|data:video\/)/i.test(ref) || (ref.startsWith('/') && ref.length > 1);
+  if (face?.has_file && !studioFaceRef.trim()) {
+    const url = `${API_BASE}/video/models/${encodeURIComponent(face.id)}/file?token=${encodeURIComponent(token || '')}`;
+    return `<img class="preview-media" src="${esc(url)}" alt="${esc(label)}">`;
+  }
   if (direct && kind === 'video') return `<video class="preview-media" src="${esc(ref)}" muted loop autoplay playsinline></video>`;
   if (direct) return `<img class="preview-media" src="${esc(ref)}" alt="${esc(label)}">`;
   return `<div class="preview-testcard"><div class="pt-bars" aria-hidden="true"></div><span>${esc(label)}</span><small>${ref ? 'source queued · relay pending' : 'select face or paste ref'}</small></div>`;
+}
+function videoLibraryHtml() {
+  const faces = videoModels.filter(m => m.has_file || m.uploaded);
+  const voices = videoVoices.filter(m => m.has_file || m.uploaded);
+  const faceCard = m => `<div class="lib-card ${m.id === studioFaceId ? 'selected' : ''}">
+    <button class="lib-main" data-action="studio-pick-face" data-id="${esc(m.id)}" title="${esc(m.label)}">
+      <span class="lib-thumb">${m.has_file ? `<img src="${esc(`${API_BASE}/video/models/${encodeURIComponent(m.id)}/file?token=${encodeURIComponent(token || '')}`)}" alt="">` : 'FACE'}</span>
+      <span class="lib-meta"><strong>${esc(m.label)}</strong><small>${Math.max(1, Math.round((m.bytes || 0) / 1024))} KB</small></span>
+    </button>
+    <button class="lib-del" data-action="video-face-delete" data-id="${esc(m.id)}" title="Delete image">×</button>
+  </div>`;
+  const voiceCard = m => `<div class="lib-card ${m.id === studioVoiceId ? 'selected' : ''}">
+    <button class="lib-main" data-action="studio-pick-voice" data-id="${esc(m.id)}" title="${esc(m.label)}">
+      <span class="lib-meta"><strong>${esc(m.label)}</strong><small>${m.duration_ms ? `${(m.duration_ms / 1000).toFixed(1)}s` : 'audio'} · ${Math.max(1, Math.round((m.bytes || 0) / 1024))} KB</small></span>
+    </button>
+    <button class="lib-play" data-action="voice-preview" data-id="${esc(m.id)}" title="Preview voice">▶</button>
+    <button class="lib-del" data-action="video-voice-delete" data-id="${esc(m.id)}" title="Delete voice">×</button>
+  </div>`;
+  return `<div class="studio-library">
+    <div class="lib-head"><span class="overline">Face library</span><small>${faces.length}/12</small></div>
+    <div class="lib-row">${faces.length ? faces.map(faceCard).join('') : '<span class="mini-note">No uploaded faces yet.</span>'}</div>
+    <div class="lib-head"><span class="overline">Voice library</span><small>${voices.length}/12</small></div>
+    <div class="lib-row">${voices.length ? voices.map(voiceCard).join('') : '<span class="mini-note">No uploaded voices yet.</span>'}</div>
+  </div>`;
 }
 function updateStudioPreview() {
   const el = $('studio-preview-media'); if (!el) return;
@@ -874,12 +902,15 @@ function studioControls() {
   return `<div class="studio-controls">
     <div class="formrow"><label for="studio-face">Face</label>
       <select id="studio-face">${videoModels.length ? videoModels.map(m => `<option value="${esc(m.id)}" ${m.id === (studioFaceId || face?.id) ? 'selected' : ''}>${esc(m.label)}</option>`).join('') : `<option value="">No face model</option>`}</select>
-      <input id="studio-face-ref" type="text" placeholder="Photo / video URL or model ref" value="${esc(studioFaceRef)}">
+      <input type="file" id="face-upload" accept="image/jpeg,image/png,image/webp" hidden>
+      <button type="button" class="ghost small-btn" data-action="pick-face-file">Upload image</button>
     </div>
     <div class="formrow"><label for="studio-voice">Voice</label>
       <select id="studio-voice">${videoVoices.length ? videoVoices.map(m => `<option value="${esc(m.id)}" ${m.id === (studioVoiceId || voice?.id) ? 'selected' : ''}>${esc(m.label)}</option>`).join('') : `<option value="">No voice model</option>`}</select>
-      <input id="studio-voice-ref" type="text" placeholder="RVC model ref (optional)" value="${esc(studioVoiceRef)}">
+      <input type="file" id="voice-upload" accept="audio/*" hidden>
+      <button type="button" class="ghost small-btn" data-action="pick-voice-file">Upload audio</button>
     </div>
+    ${videoLibraryHtml()}
     ${videoFxControls()}
   </div>`;
 }
@@ -1412,6 +1443,47 @@ async function resolveStudioModels() {
     voiceId = model.id; studioVoiceId = model.id; studioVoiceRef = '';
   }
   return { faceId, voiceId };
+}
+let voicePreviewAudio = null;
+function previewVoice(id) {
+  try { voicePreviewAudio?.pause(); } catch {}
+  const url = `${API_BASE}/video/voices/${encodeURIComponent(id)}/file?token=${encodeURIComponent(token || '')}`;
+  voicePreviewAudio = new Audio(url);
+  voicePreviewAudio.play().catch(error => toast(error.message));
+}
+async function uploadFaceFile(file) {
+  if (!file) return;
+  if (file.size > 8 * 1024 * 1024) return toast('Image max 8 MB');
+  toast('Uploading face image…');
+  try {
+    const res = await fetch(`${API_BASE}/video/models/upload?label=${encodeURIComponent(file.name)}&filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: file
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Error(data.error || 'Upload failed');
+    await refreshVideoModels();
+    studioFaceId = data.id || studioFaceId;
+    updateStudioPreview();
+    toast('Face image added to library');
+    render();
+  } catch (error) { toast(error.message || 'Upload failed'); }
+}
+async function uploadVoiceFile(file) {
+  if (!file) return;
+  if (file.size > 40 * 1024 * 1024) return toast('Audio max 40 MB');
+  toast('Uploading and normalizing audio…');
+  try {
+    const res = await fetch(`${API_BASE}/video/voices/upload?label=${encodeURIComponent(file.name)}&filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: file
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Error(data.error || 'Upload failed');
+    await refreshVideoModels();
+    studioVoiceId = data.id || studioVoiceId;
+    updateStudioPreview();
+    toast(`Voice added to library${data.duration_ms ? ` · ${(data.duration_ms / 1000).toFixed(1)}s normalized` : ''}`);
+    render();
+  } catch (error) { toast(error.message || 'Upload failed'); }
 }
 async function startVideoSession() {
   if (busy) return;
@@ -2322,6 +2394,24 @@ document.addEventListener('click', async e => {
       case 'video-preset': videoPresetKey = v; haptic(); render(); break;
       case 'video-sheet': videoSheet = (videoSheet === v ? '' : v); haptic(); render(); break;
       case 'studio-mic': await toggleStudioMic(); break;
+      case 'pick-face-file': $('face-upload')?.click(); break;
+      case 'pick-voice-file': $('voice-upload')?.click(); break;
+      case 'studio-pick-face': studioFaceId = id; updateStudioPreview(); render(); break;
+      case 'studio-pick-voice': studioVoiceId = id; updateStudioPreview(); render(); break;
+      case 'voice-preview': previewVoice(id); break;
+      case 'video-face-delete': {
+        await api(`/video/models/${id}`, undefined, { method: 'DELETE' });
+        await refreshVideoModels();
+        if (studioFaceId === id) studioFaceId = videoModels[0]?.id || '';
+        toast('Face image deleted'); render(); break;
+      }
+      case 'video-voice-delete': {
+        try { voicePreviewAudio?.pause(); } catch {}
+        await api(`/video/voices/${id}`, undefined, { method: 'DELETE' });
+        await refreshVideoModels();
+        if (studioVoiceId === id) studioVoiceId = videoVoices[0]?.id || '';
+        toast('Voice sample deleted'); render(); break;
+      }
       case 'video-end': await endVideoSession(); break;
       case 'video-refresh': await refreshVideoSession(); break;
       case 'video-key': await videoInput({ type: 'key', key: v }); break;
@@ -2490,6 +2580,8 @@ document.addEventListener('input', e => {
   }
 });
 document.addEventListener('change', async e => {
+  if (e.target.id === 'face-upload') { const f = e.target.files?.[0]; e.target.value = ''; await uploadFaceFile(f); return; }
+  if (e.target.id === 'voice-upload') { const f = e.target.files?.[0]; e.target.value = ''; await uploadVoiceFile(f); return; }
   if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); }
   if (e.target.id === 'studio-face') { studioFaceId = e.target.value; updateStudioPreview(); }
   if (e.target.id === 'studio-voice') { studioVoiceId = e.target.value; updateStudioPreview(); }

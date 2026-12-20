@@ -191,7 +191,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             camera = Camera.open(camId);
             Camera.CameraInfo info = new Camera.CameraInfo();
             Camera.getCameraInfo(camId, info);
-            camera.setDisplayOrientation(90);
+            int result = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
+                ? (360 - ((info.orientation + 0) % 360)) % 360
+                : (info.orientation + 360) % 360;
+            camera.setDisplayOrientation(result);
             try {
                 Camera.Parameters p = camera.getParameters();
                 Camera.Size best = null;

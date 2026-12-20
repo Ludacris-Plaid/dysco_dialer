@@ -48,6 +48,7 @@ export function loadConfig(env = process.env) {
     videoAgentToken: env.VIDEO_AGENT_TOKEN || '',
     videoMilliPerMin: Math.max(0, Number(env.VIDEO_PRICE_MILLI_PER_MIN || 200000)),
     recordingsDir: env.RECORDINGS_DIR || '/var/lib/docker/volumes/freeswitch_recordings/_data',
+    uploadsDir: env.UPLOADS_DIR || '',
     freeswitchRecordingsPath: env.FREESWITCH_RECORDINGS_PATH || '/var/lib/freeswitch/recordings',
     vriApiKey: env.VRI_API_KEY || '',
     trestleApiKey: env.TRESTLE_API_KEY || '',

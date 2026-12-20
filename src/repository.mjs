@@ -966,21 +966,38 @@ export function createRepository(pool, config) {
     return updated.locked_caller_id;
   }
 
+  function libraryModelPublic(row) {
+    if (!row) return null;
+    return {
+      id: row.id, label: row.label, source_kind: row.source_kind, engine: row.engine,
+      ref: row.storage_path || row.normalized_path ? '' : (row.ref || ''),
+      enabled: row.enabled, created_at: row.created_at,
+      has_file: Boolean(row.storage_path || row.normalized_path),
+      uploaded: Boolean(row.storage_path),
+      filename: row.filename || '', mime: row.mime || '', bytes: Number(row.bytes || 0),
+      duration_ms: row.duration_ms == null ? null : Number(row.duration_ms),
+      owner: row.tenant_id ? 'tenant' : 'platform'
+    };
+  }
+
   async function listFaceModels(user) {
     const rows = (await pool.query(
-      `select id,label,source_kind,ref,enabled,created_at from video_face_models
+      `select id,tenant_id,label,source_kind,ref,enabled,created_at,filename,mime,bytes,storage_path
+       from video_face_models
        where enabled and (tenant_id is null or tenant_id=$1) order by tenant_id nulls first, created_at desc limit 100`,
       [user.tenant_id]
     )).rows;
-    return rows;
+    return rows.map(libraryModelPublic);
   }
 
   async function listVoiceModels(user) {
-    return (await pool.query(
-      `select id,label,engine,ref,enabled,created_at from voice_models
+    const rows = (await pool.query(
+      `select id,tenant_id,label,engine,ref,enabled,created_at,filename,mime,bytes,storage_path,normalized_path,duration_ms
+       from voice_models
        where enabled and (tenant_id is null or tenant_id=$1) order by tenant_id nulls first, created_at desc limit 100`,
       [user.tenant_id]
     )).rows;
+    return rows.map(libraryModelPublic);
   }
 
   async function createVoiceModel(user, { label, engine = 'rvc', ref = '' }) {
@@ -1001,6 +1018,65 @@ export function createRepository(pool, config) {
       `insert into video_face_models(tenant_id,label,source_kind,ref,created_by) values($1,$2,$3,$4,$5) returning *`,
       [user.tenant_id, clean, sourceKind, String(ref || '').slice(0, 500), user.id]
     )).rows[0];
+  }
+
+  async function createFaceUpload(user, { label, filename = '', mime = '', bytes = 0, storagePath, meta = {} }) {
+    const clean = String(label || '').trim().slice(0, 80) || 'Face upload';
+    return withTransaction(pool, async client => {
+      const count = (await client.query(
+        'select count(*)::int n from video_face_models where tenant_id=$1 and storage_path is not null',
+        [user.tenant_id]
+      )).rows[0].n;
+      if (count >= 12) throw httpError('Face library full (max 12 images). Delete one first.', 409);
+      const row = (await client.query(
+        `insert into video_face_models(tenant_id,label,source_kind,ref,created_by,filename,mime,bytes,storage_path,meta)
+         values($1,$2,'image',$3,$4,$5,$6,$7,$8,$9::jsonb) returning *`,
+        [user.tenant_id, clean, storagePath, user.id, String(filename || '').slice(0, 200), String(mime || '').slice(0, 80), Math.max(0, Number(bytes) || 0), storagePath, JSON.stringify(meta || {})]
+      )).rows[0];
+      await audit(client, { tenantId: user.tenant_id, actorId: user.id, action: 'video.face.upload', target: row.id, detail: { label: clean, bytes: Number(bytes) || 0 } });
+      return libraryModelPublic(row);
+    });
+  }
+
+  async function deleteFaceModel(user, id) {
+    const row = (await pool.query(
+      'select * from video_face_models where id=$1 and tenant_id=$2',
+      [id, user.tenant_id]
+    )).rows[0];
+    if (!row) throw httpError('Face model not found', 404);
+    await pool.query('delete from video_face_models where id=$1', [id]);
+    await audit(pool, { tenantId: user.tenant_id, actorId: user.id, action: 'video.face.delete', target: id, detail: { label: row.label } });
+    return row;
+  }
+
+  async function createVoiceUpload(user, { label, filename = '', mime = '', bytes = 0, storagePath, normalizedPath, durationMs = null, ref = '', meta = {} }) {
+    const clean = String(label || '').trim().slice(0, 80) || 'Voice upload';
+    return withTransaction(pool, async client => {
+      const count = (await client.query(
+        'select count(*)::int n from voice_models where tenant_id=$1 and storage_path is not null',
+        [user.tenant_id]
+      )).rows[0].n;
+      if (count >= 12) throw httpError('Voice library full (max 12 voices). Delete one first.', 409);
+      const row = (await client.query(
+        `insert into voice_models(tenant_id,label,engine,ref,created_by,filename,mime,bytes,storage_path,normalized_path,duration_ms,meta)
+         values($1,$2,'rvc',$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) returning *`,
+        [user.tenant_id, clean, String(ref || normalizedPath || '').slice(0, 500), user.id, String(filename || '').slice(0, 200),
+          String(mime || '').slice(0, 80), Math.max(0, Number(bytes) || 0), storagePath, normalizedPath, durationMs == null ? null : Math.max(0, Math.round(durationMs)), JSON.stringify(meta || {})]
+      )).rows[0];
+      await audit(client, { tenantId: user.tenant_id, actorId: user.id, action: 'video.voice.upload', target: row.id, detail: { label: clean, duration_ms: durationMs } });
+      return libraryModelPublic(row);
+    });
+  }
+
+  async function deleteVoiceModel(user, id) {
+    const row = (await pool.query(
+      'select * from voice_models where id=$1 and tenant_id=$2',
+      [id, user.tenant_id]
+    )).rows[0];
+    if (!row) throw httpError('Voice model not found', 404);
+    await pool.query('delete from voice_models where id=$1', [id]);
+    await audit(pool, { tenantId: user.tenant_id, actorId: user.id, action: 'video.voice.delete', target: id, detail: { label: row.label } });
+    return row;
   }
 
   async function allocateVideoSession(user, { app = 'telegram', preset = null, faceModelId = null, voiceModelId = null } = {}) {
@@ -1755,7 +1831,7 @@ export function createRepository(pool, config) {
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
     adminAudit, adminFinance, adminHealth, createRecording, finishRecording, listRecordings, getRecording, setRecordingSaved, deleteRecording, pruneUnsavedRecordings, pruneUnsavedForCall,
     videoPublic, presetPublic, listVideoPresets, adminListVideoPresets, adminUpsertVideoPreset, adminDeleteVideoPreset,
-    listFaceModels, createFaceModel, listVoiceModels, createVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
+    listFaceModels, createFaceModel, createFaceUpload, deleteFaceModel, listVoiceModels, createVoiceModel, createVoiceUpload, deleteVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
     updateVideoSession, endVideoSession, settleVideoSessionById, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,
