@@ -457,6 +457,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const session = (await repo.pool.query('select * from video_sessions where id=$1', [body.sessionId])).rows[0];
         if (!session) return sendJson(res, 200, { ok: true, ignored: true });
         if (['ended', 'failed'].includes(session.state)) return sendJson(res, 200, { session: repo.videoPublic(session) });
+        if (body.state === 'ended' || body.state === 'failed') {
+          const ended = await repo.settleVideoSessionById(session.id, body.state, body.reason || 'agent released');
+          return sendJson(res, 200, { session: repo.videoPublic(ended) });
+        }
         // enforce max duration server-side; agent sees ended state and wipes the slot
         if (session.started_at && !['ending'].includes(session.state)) {
           const elapsed = (Date.now() - new Date(session.started_at).getTime()) / 1000;

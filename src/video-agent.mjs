@@ -59,7 +59,7 @@ function sh(cmd, args = [], opts = {}) {
     .then(r => r.stdout);
 }
 function bg(cmd, args = [], opts = {}) {
-  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: opts.env || process.env });
+  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: opts.env || process.env, detached: Boolean(opts.detached) });
   child.stderr.on('data', d => { if (opts.verbose) log(`[${cmd}]`, String(d).trim().slice(0, 240)); });
   return child;
 }
@@ -78,7 +78,7 @@ function slotTokenOk(rec, url) {
   return Boolean(rec) && url.searchParams.get('token') === rec.streamToken;
 }
 
-function adbFor(rec) { return ['-s', `127.0.0.1:${rec.adbPort}`]; }
+function adbFor(rec) { return ['-s', rec.adbSerial || `127.0.0.1:${rec.adbPort}`]; }
 async function adb(rec, args, opts = {}) {
   return sh('adb', [...adbFor(rec), ...args], opts);
 }
@@ -87,7 +87,12 @@ async function waitForAdb(rec, timeoutMs = 90000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     try {
-      const state = (await sh('adb', ['-s', `127.0.0.1:${rec.adbPort}`, 'get-state'], { timeout: 4000 })).trim();
+      let state = '';
+      try { state = (await sh('adb', ['-s', rec.adbSerial || `127.0.0.1:${rec.adbPort}`, 'get-state'], { timeout: 4000 })).trim(); } catch {}
+      if (state !== 'device' && rec.adbSerial) {
+        await sh('adb', ['connect', `127.0.0.1:${rec.adbPort}`], { timeout: 4000 }).catch(() => {});
+        state = (await sh('adb', ['-s', rec.adbSerial, 'get-state'], { timeout: 4000 }).catch(() => ({ stdout: '' }))).stdout?.trim?.() || '';
+      }
       if (state === 'device') {
         const boot = (await adb(rec, ['shell', 'getprop', 'sys.boot_completed'], { timeout: 4000 })).trim();
         if (boot === '1') return true;
@@ -134,8 +139,10 @@ async function bootAvd(rec, session) {
     if (AUDIO_OUT_DEV) audioEnv.QEMU_ALSA_DAC_DEV = AUDIO_OUT_DEV;
     if (AUDIO_IN_DEV) audioEnv.QEMU_ALSA_ADC_DEV = AUDIO_IN_DEV;
   }
-  rec.emulator = bg(env.EMULATOR_BIN || 'emulator', args, { env: audioEnv, verbose: true });
-  log('avd boot', rec.slotId, 'port', port, 'session', session.id);
+  rec.adbSerial = `emulator-${port}`;
+  try { await sh('adb', ['start-server'], { timeout: 10000 }); } catch {}
+  rec.emulator = bg(env.EMULATOR_BIN || 'emulator', args, { env: audioEnv, verbose: true, detached: true });
+  log('avd boot', rec.slotId, 'port', port, 'serial', rec.adbSerial, 'session', session.id);
 }
 
 async function bootRedroid(rec, session) {
@@ -179,14 +186,21 @@ async function feedCamera(rec, jpeg) {
 }
 
 // ---------- MJPEG screen streaming ----------
+// Primary: adb screenrecord h264 -> ffmpeg -> MJPEG (smooth real-time).
+// Fallback: adb screencap PNG loop -> ffmpeg -> MJPEG (works on any emulator).
 function startScreenStream(rec) {
   if (rec.capture) return;
   rec.clients = rec.clients || new Set();
   rec.lastFrame = rec.lastFrame || null;
+  rec.frames = rec.frames || 0;
+  rec.rawBytes = rec.rawBytes || 0;
   let frameBuf = Buffer.alloc(0);
   let running = true;
+  let active = { h264: null, ff: null };
   const broadcast = (jpeg) => {
     rec.lastFrame = jpeg;
+    rec.frames++;
+    if (rec.frames === 1 || rec.frames % 100 === 0) log('screen frames', rec.slotId, rec.frames, jpeg.length);
     for (const res of rec.clients) {
       if (res.writableEnded || res.destroyed) { rec.clients.delete(res); continue; }
       try {
@@ -198,38 +212,72 @@ function startScreenStream(rec) {
   const parseMjpeg = (chunk) => {
     frameBuf = Buffer.concat([frameBuf, chunk]);
     for (;;) {
-      const start = frameBuf.indexOf(Buffer.from([0xFF, 0xD8]));
-      if (start < 0) { if (frameBuf.length > 2 * 1024 * 1024) frameBuf = Buffer.alloc(0); return; }
-      const end = frameBuf.indexOf(Buffer.from([0xFF, 0xD9]), start + 2);
-      if (end < 0) { if (start > 0) frameBuf = frameBuf.subarray(start); return; }
-      const jpeg = frameBuf.subarray(start, end + 2);
-      broadcast(jpeg);
-      frameBuf = frameBuf.subarray(end + 2);
+      const s0 = frameBuf.indexOf(Buffer.from([0xFF, 0xD8]));
+      if (s0 < 0) { if (frameBuf.length > 2 * 1024 * 1024) frameBuf = Buffer.alloc(0); return; }
+      const e0 = frameBuf.indexOf(Buffer.from([0xFF, 0xD9]), s0 + 2);
+      if (e0 < 0) { if (s0 > 0) frameBuf = frameBuf.subarray(s0); return; }
+      broadcast(frameBuf.subarray(s0, e0 + 2));
+      frameBuf = frameBuf.subarray(e0 + 2);
     }
   };
-  const loop = async () => {
+  const killActive = () => {
+    try { active.h264?.kill('SIGKILL'); } catch {}
+    try { active.ff?.kill('SIGKILL'); } catch {}
+    active = { h264: null, ff: null };
+  };
+  const tryScreenrecord = () => new Promise(resolve => {
+    if (!running) return resolve(false);
+    const sizeArgs = STREAM_SCALE ? ['--size', STREAM_SCALE] : [];
+    const h264 = bg('adb', [...adbFor(rec), 'exec-out', 'screenrecord', '--output-format=h264', '--time-limit', '170', ...sizeArgs, '-']);
+    const ff = bg('ffmpeg', ['-loglevel', 'error', '-f', 'h264', '-i', 'pipe:0', '-vf', `scale=${STREAM_SCALE || '720'}:-2`, '-r', String(Math.floor(STREAM_FPS)), '-q:v', String(STREAM_QUALITY), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { verbose: true });
+    active = { h264, ff };
+    h264.stdout.pipe(ff.stdin);
+    h264.on('error', () => {}); h264.stderr.on('data', () => {});
+    ff.on('error', () => {});
+    ff.stdout.on('data', chunk => { rec.rawBytes += chunk.length; parseMjpeg(chunk); });
+    let done = false;
+    const finish = () => {
+      if (done) return; done = true;
+      clearTimeout(watchdog);
+      killActive();
+      resolve(rec.frames > 0);
+    };
+    // if the emulator refuses/queues screenrecord, fall back to screencap loop
+    const watchdog = setTimeout(() => { if (running && rec.frames === 0) finish(); }, 5000);
+    h264.on('exit', finish); ff.on('exit', finish);
+    setTimeout(() => { if (!done) { try { h264.kill('SIGKILL'); } catch {} } }, 172000);
+  });
+  const screencapLoop = async () => {
+    const width = Number(String(env.VIDEO_STREAM_WIDTH || 720));
+    const fps = Math.max(2, Math.min(12, Number(env.VIDEO_STREAM_FPS || 6)));
+    const ff = bg('ffmpeg', ['-loglevel', 'error', '-f', 'image2pipe', '-vcodec', 'png', '-i', 'pipe:0', '-vf', `fps=${fps},scale=${width}:-2`, '-q:v', String(STREAM_QUALITY), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { verbose: true });
+    active = { h264: null, ff };
+    ff.stdout.on('data', chunk => { rec.rawBytes += chunk.length; parseMjpeg(chunk); });
+    ff.on('error', () => {}); ff.stdin.on('error', () => {});
+    log('screencap fallback', rec.slotId);
     while (running && slots.get(rec.slotId) === rec) {
-      const dev = Math.floor(STREAM_FPS);
-      const h264 = bg('adb', [...adbFor(rec), 'exec-out', 'screenrecord', '--output-format=h264', '--time-limit', '170', '--size', `${STREAM_SCALE || '720x1600'}`, '-']);
-      const scale = STREAM_SCALE ? ['-vf', `scale=${STREAM_SCALE}:-2`] : [];
-      const ff = bg('ffmpeg', ['-loglevel', 'error', '-f', 'h264', '-i', 'pipe:0', ...scale, '-r', String(dev), '-q:v', String(STREAM_QUALITY), '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']);
-      h264.stdout.pipe(ff.stdin);
-      h264.on('error', () => {});
-      h264.stderr.on('data', () => {});
-      ff.stdout.on('data', parseMjpeg);
-      ff.on('error', () => {});
-      await new Promise(resolve => {
-        let done = false;
-        const finish = () => { if (done) return; done = true; try { h264.kill('SIGKILL'); } catch {} try { ff.kill('SIGKILL'); } catch {} resolve(); };
-        h264.on('exit', finish); ff.on('exit', finish);
-        setTimeout(finish, 180000);
-      });
-      if (!running || slots.get(rec.slotId) !== rec) break;
-      await new Promise(r => setTimeout(r, 120));
+      const t0 = Date.now();
+      try {
+        const r = await run('adb', [...adbFor(rec), 'exec-out', 'screencap', '-p'], { encoding: 'buffer', timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
+        if (r && Buffer.isBuffer(r.stdout) && r.stdout.length > 100) {
+          if (!ff.stdin.write(r.stdout)) await new Promise(resolve => ff.stdin.once('drain', resolve));
+        }
+      } catch {}
+      const spent = Date.now() - t0;
+      await new Promise(r => setTimeout(r, Math.max(0, 1000 / fps - spent)));
     }
+    try { ff.kill('SIGKILL'); } catch {}
   };
-  rec.capture = { stop() { running = false; } };
-  loop().catch(error => log('screen capture error', rec.slotId, error.message));
+  rec.capture = { stop() { running = false; killActive(); } };
+  (async () => {
+    log('screen capture start', rec.slotId, rec.adbSerial);
+    while (running && slots.get(rec.slotId) === rec) {
+      const worked = await tryScreenrecord();
+      if (!running || slots.get(rec.slotId) !== rec) break;
+      if (!worked) { await screencapLoop(); break; }
+      await new Promise(r => setTimeout(r, 150));
+    }
+  })().catch(error => log('screen capture error', rec.slotId, error.message));
 }
 
 // ---------- audio bridge ----------
@@ -324,7 +372,10 @@ async function releaseSlot(slotId, reason = 'ended') {
   for (const res of rec.clients || []) { try { res.end(); } catch {} }
   try { rec.cameraProc?.kill('SIGKILL'); } catch {}
   try { rec.cameraTest?.kill('SIGKILL'); } catch {}
+  try { await adb(rec, ['shell', 'pkill', '-f', 'screenrecord'], { timeout: 3000 }); } catch {}
+  try { await adb(rec, ['emu', 'kill'], { timeout: 5000 }); } catch {}
   try { rec.emulator?.kill('SIGKILL'); } catch {}
+  if (rec.emulator?.pid) { try { process.kill(-rec.emulator.pid, 'SIGKILL'); } catch {} }
   try { rec.audio?.recorder?.kill('SIGKILL'); } catch {}
   try { rec.voiceProc?.kill('SIGKILL'); } catch {}
   try { rec.audio?.player?.kill('SIGKILL'); } catch {}
@@ -332,7 +383,7 @@ async function releaseSlot(slotId, reason = 'ended') {
   try { await adb(rec, ['emu', 'kill'], { timeout: 5000 }); } catch {}
   // wipe profile on end unless persistence keeps it; explicit wipe endpoint handles removal
   if (!PERSIST_PROFILES && rec.profileDir) { try { rmSync(rec.profileDir, { recursive: true, force: true }); } catch {} }
-  await api('/heartbeat', { sessionId: rec.sessionId, state: 'ended', pairedAccount: rec.pairedAccount }).catch(() => {});
+  await api('/heartbeat', { sessionId: rec.sessionId, state: reason === 'boot failed' ? 'failed' : 'ended', pairedAccount: rec.pairedAccount, reason }).catch(() => {});
   log('released', slotId, rec.sessionId, reason);
 }
 
@@ -361,7 +412,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
     if (pathname === '/health') {
-      return json(res, 200, { ok: true, host: HOST_NAME, mode: MODE, slots: [...slots.entries()].map(([id, r]) => ({ id, sessionId: r.sessionId, state: r.state, cameraFrames: r.cameraFrames })) });
+      return json(res, 200, { ok: true, host: HOST_NAME, mode: MODE, slots: [...slots.entries()].map(([id, r]) => ({ id, sessionId: r.sessionId, state: r.state, cameraFrames: r.cameraFrames, frames: r.frames || 0, rawBytes: r.rawBytes || 0 })) });
     }
     if (pathname === '/slots' && req.headers.authorization === `Bearer ${AGENT_TOKEN}`) {
       return json(res, 200, [...slots.entries()].map(([id, r]) => ({ id, sessionId: r.sessionId, state: r.state })));
