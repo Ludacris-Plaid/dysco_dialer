@@ -13,6 +13,7 @@ import os
 import threading
 import time
 import traceback
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -33,6 +34,7 @@ app.prepare(ctx_id=-1, det_size=(640, 640))
 swapper = insightface.model_zoo.get_model(SWAPPER_PATH, providers=["CPUExecutionProvider"])
 
 workers = {}
+previews = {}
 lock = threading.Lock()
 
 
@@ -127,7 +129,37 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             with lock:
                 sessions = [{"sessionId": sid, "frames": w["frames"], "startedAt": w["startedAt"]} for sid, w in workers.items()]
-            return self._send(200, {"ok": True, "driver": [OUT_W, OUT_H], "fps": FPS, "active": sessions})
+                prev = [{"previewId": pid, "frames": p["frames"], "clients": p.get("clients", 0)} for pid, p in previews.items()]
+            return self._send(200, {"ok": True, "driver": [OUT_W, OUT_H], "fps": FPS, "active": sessions, "previews": prev})
+        if self.path.startswith("/preview/") and self.path.endswith("/stream"):
+            pid = self.path.split("/")[2]
+            with lock:
+                info = previews.get(pid)
+            if not info:
+                return self._send(404, {"error": "preview not found"})
+            info["clients"] = info.get("clients", 0) + 1
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store, no-cache")
+            self.end_headers()
+            last_seq = -1
+            try:
+                while True:
+                    with lock:
+                        p = previews.get(pid)
+                        jpg = p.get("latest") if p else None
+                        seq = p.get("seq") if p else None
+                    if not p or p["stop"].is_set():
+                        break
+                    if jpg and seq != last_seq:
+                        last_seq = seq
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                        self.wfile.flush()
+                    time.sleep(1.0 / FPS)
+            except Exception:
+                pass
+            info["clients"] = max(0, info.get("clients", 0) - 1)
+            return None
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -144,6 +176,29 @@ class Handler(BaseHTTPRequestHandler):
             if w:
                 w["stop"].set()
             return self._send(200, {"ok": True, "stopped": bool(w)})
+        if self.path == "/preview/stop":
+            pid = str(body.get("previewId") or "")
+            with lock:
+                p = previews.pop(pid, None)
+            if p:
+                p["stop"].set()
+            return self._send(200, {"ok": True, "stopped": bool(p)})
+        if self.path == "/preview":
+            image = str(body.get("imageBase64") or "")
+            if not image:
+                return self._send(400, {"error": "imageBase64 required"})
+            try:
+                base = make_swapped(image)
+            except Exception as e:
+                return self._send(400, {"error": str(e)})
+            pid = uuid.uuid4().hex
+            stop = threading.Event()
+            info = {"stop": stop, "frames": 0, "seq": 0, "latest": None, "clients": 0, "startedAt": time.time()}
+            with lock:
+                previews[pid] = info
+            th = threading.Thread(target=self._run_preview, args=(pid, stop, base, info), daemon=True)
+            th.start()
+            return self._send(200, {"ok": True, "previewId": pid, "size": [480, 640]})
         if self.path == "/start":
             sid = str(body.get("sessionId") or "")
             camera = str(body.get("cameraUrl") or "")
@@ -165,6 +220,39 @@ class Handler(BaseHTTPRequestHandler):
                 workers[sid] = info
             return self._send(200, {"ok": True, "sessionId": sid, "size": [OUT_W, OUT_H]})
         self._send(404, {"error": "not found"})
+
+    def _run_preview(self, pid, stop, base, info):
+        h, w = base.shape[:2]
+        cx = int((driver_face.bbox[0] + driver_face.bbox[2]) / 2)
+        cw = 360
+        x0 = max(0, min(w - cw, cx - cw // 2))
+        portrait = cv2.resize(base[0:h, x0:x0 + cw], (480, 640), interpolation=cv2.INTER_LINEAR)
+        ph, pw = portrait.shape[:2]
+        t0 = time.time()
+        count = 0
+        while not stop.is_set() and time.time() - t0 < 600:
+            t = time.time() - t0
+            scale = 1.0 + 0.012 * math.sin(t * 1.1)
+            angle = 1.2 * math.sin(t * 0.8)
+            dx = 4.0 * math.sin(t * 0.6)
+            dy = 3.0 * math.sin(t * 0.9)
+            m = cv2.getRotationMatrix2D((pw / 2, ph / 2), angle, scale)
+            m[0, 2] += dx
+            m[1, 2] += dy
+            frame = cv2.warpAffine(portrait, m, (pw, ph), borderMode=cv2.BORDER_REPLICATE)
+            ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if ok:
+                with lock:
+                    p = previews.get(pid)
+                    if not p:
+                        break
+                    p["latest"] = jpg.tobytes()
+                    p["seq"] = p.get("seq", 0) + 1
+                    p["frames"] = count = count + 1
+            time.sleep(1.0 / FPS)
+        with lock:
+            previews.pop(pid, None)
+
 
     def _run_worker(self, sid, stop, base, camera, info):
         # wrapper to keep frame counter visible on the worker dict
