@@ -241,7 +241,7 @@ async function persistentMediaStreamFactory() {
 }
 
 async function ensureRegistered() {
-  if (config.carrier === 'mock') return true;
+  if (!config.live) return true;
   if (media.ua && media.registered) return true;
   if (media.registerPromise) return media.registerPromise;
   media.registerPromise = (async () => {
@@ -394,7 +394,7 @@ function fxActive() {
 }
 async function ensureFx() {
   if (media.fx) return media.fx;
-  if (config.carrier === 'mock') throw Error('Voice FX needs live browser media');
+  if (!config.live) throw Error('Voice FX needs live browser media');
   if (media.fxLoading) return media.fxLoading;
   media.fxLoading = (async () => {
     if (!media.session) throw Error('Wait for the browser media session to connect');
@@ -741,7 +741,7 @@ function updateSide() {
   side.innerHTML = `
     <div class="panel">
       <div class="between"><h2>Network status</h2><span class="${st.key === 'online' ? 'green' : st.key === 'busy' ? 'amber' : 'red'} dot"></span></div>
-      <div class="between muted"><span>Carrier (${esc(config?.carrier || '—')})</span><span class="mono">${esc(st.key)}</span></div>
+      <div class="between muted"><span>Voice network</span><span class="mono">${esc(st.key)}</span></div>
       <div class="meter"><i style="width:${st.key === 'online' ? 84 : st.key === 'busy' ? 55 : 12}%"></i></div>
       <div class="between muted"><span>Free lines</span><span class="mono">${esc(lines)}</span></div>
       <small>Health checked ${lastHealthCheck ? dateText(lastHealthCheck) : '—'}</small>
@@ -763,6 +763,8 @@ function updateMotionButton() {
 }
 function render() {
   stopCnamCycle();
+  const navEl = $('nav'); const navLeft = navEl?.scrollLeft || 0;
+  const oldTabs = document.querySelector('.tabs'); const tabsLeft = oldTabs?.scrollLeft || 0;
   updateHeader(); updateNav();
   document.body.classList.toggle('dialer-page', tab === 'dialer' && !current && !postCall);
   document.body.classList.toggle('call-page', tab === 'dialer' && (Boolean(current) || Boolean(postCall)));
@@ -777,6 +779,17 @@ function render() {
   else if (tab === 'profile') main.innerHTML = profileView();
   else if (tab === 'admin') main.innerHTML = adminView();
   else main.innerHTML = '';
+  if (navEl) {
+    navEl.scrollLeft = navLeft;
+    const cur = navEl.querySelector('[aria-current="page"]');
+    if (cur) { const c = navEl.getBoundingClientRect(), r = cur.getBoundingClientRect(); if (r.left < c.left) navEl.scrollLeft -= c.left - r.left + 8; else if (r.right > c.right) navEl.scrollLeft += r.right - c.right + 8; }
+  }
+  const newTabs = document.querySelector('.tabs');
+  if (newTabs) {
+    newTabs.scrollLeft = tabsLeft;
+    const act = newTabs.querySelector('.active');
+    if (act) { const c = newTabs.getBoundingClientRect(), r = act.getBoundingClientRect(); if (r.left < c.left) newTabs.scrollLeft -= c.left - r.left + 8; else if (r.right > c.right) newTabs.scrollLeft += r.right - c.right + 8; }
+  }
   updateSide();
   if (tab === 'dialer' && current) ensureScope();
   else if (scope) { scope.destroy(); scope = null; }
@@ -979,7 +992,7 @@ function backspaceKey() {
 }
 function callScreen() {
   const c = current, active = c.state === 'connected';
-  const live = Boolean(media.session) && config.carrier !== 'mock';
+  const live = Boolean(media.session) && config.live;
   const callMinute = c.started_at ? c.rate_milli_per_min / 100000 : 0;
   return head('Live communications', 'Dysco Signal Intelligence · live media') + `
   <div class="active-call stack">
@@ -1010,11 +1023,11 @@ function callScreen() {
       </div>
       <div class="call-controls">
         ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
-        ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || config.carrier === 'mock') ? 'disabled' : ''}`)}
+        ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || !config.live) ? 'disabled' : ''}`)}
         ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!live) ? 'disabled' : ''}`)}
         ${btn(fxActive() ? 'Voice FX ●' : 'Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!live) ? 'disabled' : ''}`)}
         ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${(!live && !active) ? 'disabled' : ''}`)}
-        ${config.carrier === 'mock' ? '' : btn('Media info', 'media-info', '', 'disabled title="Shown in the Signal Intelligence panel"')}
+        ${!config.live ? '' : btn('Media info', 'media-info', '', 'disabled title="Shown in the Signal Intelligence panel"')}
       </div>
       ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
       <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
@@ -1086,7 +1099,7 @@ function updateCallView() {
   const next = $('next-charge');
   if (next) next.textContent = active ? `Next minute in ${Math.max(0, Math.ceil((callElapsed(current) + 1) / 60) * 60 - callElapsed(current))}s` : '';
   const end = $('end'); if (end) end.disabled = busy || current.state === 'ending' || current.state === 'review';
-  const mock = config?.carrier === 'mock';
+  const mock = !config?.live;
   const live = Boolean(media.session) && !mock;
   const ctl = (action, enabled, label, pressed) => {
     const b = document.querySelector(`.call-controls button[data-action="${action}"]`);
@@ -1581,7 +1594,7 @@ async function startCall() {
       }
     }
     startRingback();
-    if (config.carrier === 'freeswitch') await ensureRegistered();
+    if (config.live) await ensureRegistered();
     localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId));
     const pending = requestKey(caller, destination);
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
@@ -1698,7 +1711,7 @@ async function toggleSpeaker() {
   haptic(); render();
 }
 function toggleMute() {
-  if (config.carrier === 'mock') return;
+  if (!config.live) return;
   const sender = localSender();
   if (!sender?.track && !media.fx) return toast('Media is not ready yet');
   muted = !muted;
@@ -1708,7 +1721,7 @@ function toggleMute() {
   haptic(); render();
 }
 function toggleHold() {
-  if (current?.state !== 'connected' || config.carrier === 'mock') return;
+  if (current?.state !== 'connected' || !config.live) return;
   held = !held;
   const sender = localSender();
   if (sender?.track) sender.track.enabled = !muted && !held;
@@ -1722,7 +1735,7 @@ function toggleHold() {
   haptic(); render();
 }
 function sendDtmf(digit) {
-  if (current?.state !== 'connected' || config.carrier === 'mock') return toast('DTMF is available on live media');
+  if (current?.state !== 'connected' || !config.live) return toast('DTMF is available on live media');
   const sender = localSender();
   if (!sender?.dtmf) return toast('DTMF is not negotiated on this call');
   sender.dtmf.insertDTMF(digit, 140, 80);
@@ -1862,7 +1875,7 @@ function walletView() {
              return `<button data-action="coin" data-value="${esc(coin)}" class="${selectedCoin === coin ? 'selected' : ''}" ${usdtBlocked ? 'disabled title="USDT TRC-20 needs a $12+ pack"' : ''}>${esc(meta.symbol)}</button>`;
            }).join('')}</div>
            <button class="primary wide" data-action="buy" style="margin-top:12px" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? '<span class="spinner"></span> CREATING INVOICE…' : `CREATE CRYPTO PAYMENT · ${usd(packages.find(p => p.id === selectedPackage)?.usd_cents || 0)}`}</button>
-           <p class="mini-note">Powered by NOWPayments · BTC, LTC and USDT TRC-20. Credit appears after exact payment confirmation.</p>
+           <p class="mini-note">Crypto payments · BTC, LTC and USDT TRC-20. Credit appears after exact payment confirmation.</p>
          </div>
          <div class="panel">
            <h2>How credits work</h2>
@@ -2001,7 +2014,7 @@ function removeExpiredInvoices(ids) {
 /* ---------------- admin ---------------- */
 function adminView() {
   if (!adminData) return head('Admin command center', 'System operations') + `<div class="panel">${empty('Loading admin data…')}</div>`;
-  const sections = [['overview', 'Overview'], ['users', 'Users'], ['finance', 'Finance'], ['vouchers', 'Vouchers'], ['invoices', 'Invoices'], ['calls', 'Live calls'], ['lines', 'Carrier lines'], ['rates', 'Rates'], ['health', 'Health'], ['controls', 'Controls'], ['audit', 'Audit']];
+  const sections = [['overview', 'Overview'], ['users', 'Users'], ['finance', 'Finance'], ['vouchers', 'Vouchers'], ['invoices', 'Invoices'], ['calls', 'Live calls'], ['lines', 'Carrier lines'], ['health', 'Health'], ['controls', 'Controls'], ['audit', 'Audit']];
   return head('Admin command center', 'System operations · live server data')
     + `<div class="tabs" aria-label="Admin sections">${sections.map(([id, label]) => `<button class="${id === adminTab ? 'active' : ''}" data-admin="${id}">${label}</button>`).join('')}</div>`
     + adminContent();
@@ -2017,10 +2030,10 @@ function adminContent() {
       </div>
       <div class="grid">
         <div class="panel"><h2>System availability</h2>
-          <div class="listrow between"><span>Carrier (${esc(d.services?.carrier || '—')})</span>${chipFor(serviceStatus().key)}</div>
-          <div class="listrow between"><span>Payments (${esc(d.services?.payments || '—')})</span>${chipFor(health?.ok ? 'online' : 'offline')}</div>
-          <div class="listrow between"><span>Carrier lines</span><b class="mono">${d.devices.filter(x => x.enabled).length} enabled / ${d.devices.length}</b></div>
-          <div class="listrow between"><span>SIPUP API</span>${chipFor(d.services?.sipupConfigured ? 'online' : 'offline')}</div>
+          <div class="listrow between"><span>Voice network</span>${chipFor(serviceStatus().key)}</div>
+          <div class="listrow between"><span>Payment gateway</span>${chipFor(health?.ok ? 'online' : 'offline')}</div>
+          <div class="listrow between"><span>Carrier lines</span><b class="mono">${d.devices.filter(x => x.provider !== 'mock' && x.enabled).length} enabled / ${d.devices.filter(x => x.provider !== 'mock').length}</b></div>
+          <div class="listrow between"><span>Carrier API</span>${chipFor(d.services?.sipupConfigured ? 'online' : 'offline')}</div>
         </div>
         <div class="panel"><h2>Financial overview</h2>
           <div class="listrow between"><span>Paid orders</span><b class="mono">${d.orders.filter(o => o.credited_at).length} / ${d.orders.length}</b></div>
@@ -2101,14 +2114,16 @@ function adminContent() {
       </div>`;
   }
   if (adminTab === 'lines') {
+    const lines = d.devices.filter(x => x.provider !== 'mock');
+    const lineName = (device, i) => (device.description || `Line ${i + 1}`).replace(/sipup/ig, '').trim() || `Line ${i + 1}`;
     return `<div class="panel">
         <h2>Carrier lines</h2>
-        ${d.devices.map(device => `<div class="listrow between"><div><strong><span class="dot ${device.healthy && device.registered ? 'green' : 'amber'}" style="margin-right:8px"></span>${esc(device.gateway_name)}</strong><small>${esc(device.description || device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy · ${device.provisioned_caller_id ? `fallback ${esc(device.provisioned_caller_id)}` : 'per-call spoofing'}</small></div>${chipFor(device.enabled ? (device.registered ? 'active' : 'offline') : 'banned')}</div>`).join('')}
-        <div class="formrow" style="margin-top:10px"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync SIPUP CDR</button></div>
+        ${lines.map((device, i) => `<div class="listrow between"><div><strong><span class="dot ${device.healthy && device.registered ? 'green' : 'amber'}" style="margin-right:8px"></span>${esc(lineName(device, i))}</strong><small>${device.active_leases}/${device.max_concurrent} busy · ${device.provisioned_caller_id ? `fallback ${esc(device.provisioned_caller_id)}` : 'per-call spoofing'}</small></div>${chipFor(device.enabled ? (device.registered ? 'active' : 'offline') : 'banned')}</div>`).join('') || empty('No lines configured.')}
+        <div class="formrow" style="margin-top:10px"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync carrier CDR</button></div>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Line provisioning</h2>
         <form id="line-form" class="stack">
-          <select name="deviceId">${d.devices.map(device => `<option value="${esc(device.id)}">${esc(device.gateway_name)}</option>`).join('')}</select>
+          <select name="deviceId">${lines.map((device, i) => `<option value="${esc(device.id)}">${esc(lineName(device, i))}</option>`).join('')}</select>
           <div class="formrow"><input name="callerId" placeholder="Fallback +number" type="tel"><input name="maxConcurrent" placeholder="Max calls" type="number" min="1" max="100" value="1"></div>
           <input name="description" placeholder="Description">
           <button class="ghost">Update line</button>
@@ -2167,15 +2182,15 @@ function adminContent() {
         ${metric('Pending payments', h?.payments?.pending_orders ?? '—')}
         ${metric('Health checked', h?.checkedAt ? dateText(h.checkedAt) : '—', h ? `poll ${h.settings?.poll_seconds || 60}s` : '')}
       </div>
-      <div class="panel"><div class="between wrap"><h2>Service topology</h2><div class="row"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync SIPUP CDR</button><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div></div>
-        <div class="listrow between"><span>Carrier provider (${esc(h?.carrier?.provider || '—')})</span>${chipFor(h?.carrier?.configured ? 'online' : 'offline')}</div>
-        <div class="listrow between"><span>Payments provider (${esc(h?.payments?.provider || '—')})</span>${chipFor(h?.payments?.configured ? 'online' : 'offline')}</div>
+      <div class="panel"><div class="between wrap"><h2>Service topology</h2><div class="row"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync carrier CDR</button><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div></div>
+        <div class="listrow between"><span>Voice network</span>${chipFor(h?.carrier?.configured ? 'online' : 'offline')}</div>
+        <div class="listrow between"><span>Payment gateway</span>${chipFor(h?.payments?.configured ? 'online' : 'offline')}</div>
         <div class="listrow between"><span>Ledger database</span>${chipFor(h?.db?.ok ? 'online' : 'offline')}</div>
         <div class="listrow between"><span>Runtime state</span>${chipFor(h?.settings?.maintenance ? 'offline' : (h?.settings?.gateway_state || 'online'))}</div>
         <p class="mini-note">Health is computed server-side from database, gateway registration, and live channel counts. No simulated latencies.</p>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Gateway registrations</h2>
-        ${(() => { const part = pageSlice('adminDevices', d.devices); return part.items.map(device => `<div class="listrow between"><div><strong>${esc(device.gateway_name)}</strong><small>${esc(device.provider)} · ${esc(device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy</small></div>${chipFor(device.enabled && device.healthy && device.registered ? 'online' : 'offline')}</div>`).join('') + pager('adminDevices', part.total); })()}
+        ${(() => { const lines = d.devices.filter(x => x.provider !== 'mock'); const part = pageSlice('adminDevices', lines); return part.items.map((device, i) => `<div class="listrow between"><div><strong>${esc((device.description || `Line ${i + 1}`).replace(/sipup/ig, '').trim() || `Line ${i + 1}`)}</strong><small>${device.active_leases}/${device.max_concurrent} busy</small></div>${chipFor(device.enabled && device.healthy && device.registered ? 'online' : 'offline')}</div>`).join('') + pager('adminDevices', part.total); })()}
       </div>`;
   }
   if (adminTab === 'controls') {
@@ -2359,17 +2374,27 @@ function profileView() {
         </div>
         <div class="panel">
           <h2>Service</h2>
-          <div class="listrow between"><span class="muted">Carrier</span><b>${esc(config?.carrier === 'freeswitch' ? 'FreeSWITCH → SIPUP' : 'Local adapter')}</b></div>
-          <div class="listrow between"><span class="muted">Payments</span><b>${esc(config?.payments === 'nowpayments' ? 'NOWPayments' : 'Local adapter')}</b></div>
+          <div class="listrow between"><span class="muted">Voice network</span><b>Live</b></div>
+          <div class="listrow between"><span class="muted">Payments</span><b>Crypto</b></div>
           <div class="listrow between"><span class="muted">Coins</span><b>BTC · LTC · USDT</b></div>
           <p class="mini-note">Caller ID is free-form on every call. Saved contacts are for quick dialing.</p>
         </div>
       </div>
       <div class="panel" style="margin-top:14px">
         <div class="between"><h2>Call recordings</h2><span class="muted" style="font-size:11px">last 3 kept unless saved</span></div>
-        ${recordings.length ? recordings.map(r => `<div class="listrow rec-row"><div class="between" style="align-items:flex-start"><div><b class="mono">${esc(r.destination || 'call')}</b><small class="muted">${dateText(r.created_at)} · ${clock(r.seconds || r.call_seconds || 0)} · ${(Number(r.bytes || 0) / 1024).toFixed(0)} KB ${r.saved ? '· <span class="green">saved</span>' : ''}</small></div>
-          <div class="row"><button class="ghost small-btn" data-action="play-recording" data-id="${esc(r.id)}">Play</button><button class="ghost small-btn" data-action="export-recording" data-id="${esc(r.id)}">Export</button><button class="ghost small-btn" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? 'Unsave' : 'Save'}</button><button class="ghost small-btn" data-action="delete-recording" data-id="${esc(r.id)}">Delete</button></div></div>
-          <audio id="rec-audio-${esc(r.id)}" controls preload="none" src="/api/recordings/${esc(r.id)}/audio?token=${encodeURIComponent(token || '')}" style="display:none;width:100%;margin-top:6px"></audio></div>`).join('') : empty('No recordings yet.')}
+        ${recordings.length ? recordings.map(r => `<div class="listrow rec-row">
+          <div class="rec-head">
+            <div class="rec-title"><b class="mono">${esc(r.destination || 'call')}</b><small class="muted">${dateText(r.created_at)} · ${clock(r.seconds || r.call_seconds || 0)} · ${(Number(r.bytes || 0) / 1024).toFixed(0)} KB</small></div>
+            <span class="rec-chip ${r.saved ? 'saved' : ''}">${r.saved ? 'Saved' : 'Auto'}</span>
+          </div>
+          <div class="rec-actions">
+            <button class="rec-btn rec-play" data-action="play-recording" data-id="${esc(r.id)}">▶ Play</button>
+            <button class="rec-btn rec-export" data-action="export-recording" data-id="${esc(r.id)}">↓ Export</button>
+            <button class="rec-btn rec-save ${r.saved ? 'active' : ''}" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? '★ Saved' : '☆ Save'}</button>
+            <button class="rec-btn rec-del" data-action="delete-recording" data-id="${esc(r.id)}">✕ Delete</button>
+          </div>
+          <audio id="rec-audio-${esc(r.id)}" controls preload="none" src="/api/recordings/${esc(r.id)}/audio?token=${encodeURIComponent(token || '')}" style="display:none;width:100%;margin-top:8px"></audio>
+        </div>`).join('') : empty('No recordings yet.')}
         <p class="mini-note">Recordings start automatically when a call connects. Older unsaved recordings are removed automatically after the newest ${3}.</p>
       </div>
       <div class="panel" style="margin-top:14px">
@@ -2403,7 +2428,7 @@ function openProfile() {
 function openStatus() {
   const st = serviceStatus();
   info('Service status', `<p>${chipFor(st.key)}</p>
-    <p class="muted">Carrier: ${esc(config?.carrier || '—')} · Payments: ${esc(config?.payments || '—')}</p>
+    <p class="muted">Network: live · Payments: crypto</p>
     <p class="muted">${health?.ok ? 'API and database healthy.' : 'Health check unavailable or failing.'}</p>
     <p class="muted">Checked ${lastHealthCheck ? dateText(lastHealthCheck) : '—'}</p>`);
 }
@@ -2710,7 +2735,7 @@ async function boot() {
     ambient = new AmbientEngine($('ambient'));
     ambient.setEnabled(ambient.enabled);
     current = calls.find(c => !c.ended_at) || null;
-    if (current && config.carrier === 'freeswitch') {
+    if (current && config.live) {
       try { await ensureRegistered(); } catch (error) { toast(`SIP registration: ${error.message}`); }
     }
     render();

@@ -421,7 +421,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     if (path === '/health' && method === 'GET') {
       const dbOk = await repo.pool.query('select 1').then(() => true).catch(() => false);
-      return sendJson(res, 200, { ok: dbOk, carrier: config.callProvider, payments: config.paymentsProvider, billingProbe: bill(100000, 2) });
+      return sendJson(res, 200, { ok: dbOk, billingProbe: bill(100000, 2) });
     }
 
     if (path.startsWith('/hooks/') === false && path !== '/freeswitch/xml' && !path.startsWith('/api/')) {
@@ -439,8 +439,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       return sendJson(res, 200, {
         devAuth: config.devAuth,
         telegramBotUsername: config.telegramBotUsername,
-        carrier: config.callProvider,
-        payments: config.paymentsProvider,
+        live: config.callProvider === 'freeswitch',
         coins: COIN_META,
         maxCallSeconds: config.maxCallSeconds,
         videoEnabled: Boolean(config.videoEnabled),

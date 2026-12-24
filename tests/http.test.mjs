@@ -11,7 +11,7 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
     const client = await httpClient(ctx.base);
     const config = await client.request('/config');
     assert.equal(config.status, 200);
-    assert.equal(config.data.carrier, 'mock');
+    assert.equal(config.data.live, false);
     assert.deepEqual(Object.keys(config.data.coins).sort(), ['btc', 'ltc', 'usdttrc20']);
     const auth = await client.request('/auth', { body: {} });
     assert.equal(auth.status, 200);

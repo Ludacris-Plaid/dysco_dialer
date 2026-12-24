@@ -178,7 +178,7 @@ function navItems() {
 }
 
 function header() {
-  return `<header class="header"><div class="brand"><div class="logo">◉</div><div><strong>DYSCO DIALER</strong><div class="online">● CALLER ID CONTROL</div></div></div><span class="badge">${config?.carrier === 'freeswitch' ? 'LIVE SIP' : 'LOCAL CARRIER'}</span></header>`;
+  return `<header class="header"><div class="brand"><div class="logo">◉</div><div><strong>DYSCO DIALER</strong><div class="online">● CALLER ID CONTROL</div></div></div><span class="badge">${config?.live ? 'LIVE' : 'READY'}</span></header>`;
 }
 
 function nav() {
@@ -204,7 +204,7 @@ async function boot() {
     recentCallerIds = [...new Set(calls.map(c => c.caller_id).filter(Boolean))].slice(0, 8);
     current = calls.find(c => !c.ended_at) || null;
     if (current) {
-      if (config.carrier === 'freeswitch') {
+      if (config.live) {
         try { await ensureRegistered(); } catch (error) { toast(`SIP registration: ${error.message}`); }
       }
       renderCall(); startCallPolling();
@@ -254,7 +254,7 @@ function renderDialer() {
     </div>
     <div class="keypad" aria-label="Dial pad">${[['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'], ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'], ['*', ''], ['0', '+'], ['#', '']].map(([digit, letters]) => `<button class="key" data-digit="${digit}"><strong>${digit}</strong><span>${letters}</span></button>`).join('')}</div>
     <button id="start" class="primary" disabled>☎ &nbsp; START SPOOFED CALL</button>
-    <div class="small" style="text-align:center;margin-top:9px">${config.carrier === 'freeswitch' ? 'Browser media is encrypted over WebRTC and routed through SIPUP.' : 'Local carrier adapter active. Production uses FreeSWITCH + SIPUP.'}</div>
+    <div class="small" style="text-align:center;margin-top:9px">Encrypted browser media with secure voice routing.</div>
   `);
   $('#topup').onclick = () => go('wallet');
   const callerInput = $('#caller-id'), destInput = $('#destination'), startBtn = $('#start'), quoteBox = $('#quote');
@@ -330,7 +330,7 @@ async function startCall() {
     if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
     media.remoteAudioBlocked = false;
     startRingback();
-    if (config.carrier === 'freeswitch') await ensureRegistered();
+    if (config.live) await ensureRegistered();
     const pending = requestKey(caller, destination);
     const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
     sessionStorage.removeItem('dysco-call-request');
@@ -343,7 +343,7 @@ async function startCall() {
 }
 
 async function ensureRegistered() {
-  if (config.carrier === 'mock') return true;
+  if (!config.live) return true;
   if (media.ua && media.registered) return true;
   if (media.registerPromise) return media.registerPromise;
   media.registerPromise = (async () => {
@@ -541,7 +541,7 @@ function callMessage() {
   if (current.state === 'queued' || current.state === 'connecting') return 'Preparing the carrier leg';
   if (current.state === 'ringing') return 'Destination is ringing';
   if (current.state === 'connected') {
-    if (config.carrier === 'mock') return 'Connected through local carrier adapter';
+    if (!config.live) return 'Connected through local carrier adapter';
     return media.session ? 'Encrypted media active' : 'Waiting for browser media session';
   }
   if (current.state === 'ending') return 'Waiting for carrier confirmation';
@@ -559,15 +559,15 @@ function updateCallView() {
   const message = $('#call-message'); if (message) message.textContent = callMessage();
   const muteButton = $('#mute'); if (muteButton) {
     muteButton.classList.toggle('on', muted); muteButton.setAttribute('aria-pressed', String(muted));
-    muteButton.disabled = current.state !== 'connected' || config.carrier === 'mock';
+    muteButton.disabled = current.state !== 'connected' || !config.live;
   }
-  const keypadButton = $('#keypad'); if (keypadButton) keypadButton.disabled = current.state !== 'connected' || config.carrier === 'mock';
+  const keypadButton = $('#keypad'); if (keypadButton) keypadButton.disabled = current.state !== 'connected' || !config.live;
   const endButton = $('#end'); if (endButton) endButton.disabled = current.state === 'ending' || current.state === 'review' || busy;
   const info = $('#audio-info'); if (info && audioInfoOpen) {
     const sender = localSender();
-    info.innerHTML = `<div class="row"><span class="small">Carrier</span><strong>${esc(config.carrier === 'freeswitch' ? 'FreeSWITCH → SIPUP' : 'Local adapter')}</strong></div>
-      <div class="row"><span class="small">SIP registration</span><strong>${media.registered ? 'Registered' : config.carrier === 'mock' ? 'Not required' : 'Pending'}</strong></div>
-      <div class="row"><span class="small">Browser media session</span><strong>${media.session ? 'Active' : config.carrier === 'mock' ? 'Simulated' : 'Waiting'}</strong></div>
+    info.innerHTML = `<div class="row"><span class="small">Voice network</span><strong>Live</strong></div>
+      <div class="row"><span class="small">Media registration</span><strong>${media.registered ? 'Registered' : !config.live ? 'Not required' : 'Pending'}</strong></div>
+      <div class="row"><span class="small">Browser media session</span><strong>${media.session ? 'Active' : !config.live ? 'Simulated' : 'Waiting'}</strong></div>
       <div class="row"><span class="small">Microphone track</span><strong>${sender?.track ? (sender.track.enabled ? 'Live' : 'Muted') : 'Not attached'}</strong></div>
       <div class="row"><span class="small">Voice FX</span><strong>${media.fx ? `${fxSettings.semitones.toFixed(1)} st / ${fxSettings.gain.toFixed(2)}×` : `${fxSettings.semitones.toFixed(1)} st (not loaded)`}</strong></div>`;
   }
@@ -616,7 +616,7 @@ function startCallPolling() {
 }
 
 function toggleMute() {
-  if (current?.state !== 'connected' || config.carrier === 'mock') return;
+  if (current?.state !== 'connected' || !config.live) return;
   const sender = localSender();
   if (!sender?.track) return toast('Media is not ready yet');
   muted = !muted;
@@ -626,7 +626,7 @@ function toggleMute() {
 }
 
 function sendDtmf(digit) {
-  if (current?.state !== 'connected' || config.carrier === 'mock') return toast('DTMF is available on live media');
+  if (current?.state !== 'connected' || !config.live) return toast('DTMF is available on live media');
   const sender = localSender();
   if (!sender?.dtmf) return toast('DTMF is not negotiated on this call');
   sender.dtmf.insertDTMF(digit, 140, 80);
@@ -635,7 +635,7 @@ function sendDtmf(digit) {
 
 async function ensureFx() {
   if (media.fx) return media.fx;
-  if (config.carrier === 'mock') throw Error('Voice FX needs live browser media');
+  if (!config.live) throw Error('Voice FX needs live browser media');
   if (media.fxLoading) return media.fxLoading;
   media.fxLoading = (async () => {
     if (!media.session) throw Error('Wait for the browser media session to connect');
@@ -768,7 +768,7 @@ async function renderWallet() {
     <div class="subhead">Pay with crypto</div>
     <div class="coin-grid">${Object.entries(config.coins || {}).map(([coin, meta]) => `<button class="coin ${selectedCoin === coin ? 'selected' : ''}" data-coin="${coin}"><b>${esc(meta.symbol)}</b><small>${esc(meta.name)}</small><small>${esc(meta.network)}</small></button>`).join('')}</div>
     <div style="margin-top:12px"><button class="primary" id="buy" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? 'CREATING PAYMENT…' : 'CREATE CRYPTO PAYMENT'}</button></div>
-    <div class="small" style="margin-top:8px">Powered by NOWPayments · BTC, LTC and USDT TRC-20 only</div>
+    <div class="small" style="margin-top:8px">Crypto payments · BTC, LTC and USDT TRC-20 only</div>
     <div class="subhead">Orders</div>
     <div class="card">${orders.length ? orders.map(o => `<div class="row"><div><strong>${usd(o.usd_cents)} · ${esc(coinMeta(o.coin).symbol)}</strong><div class="small">${esc(o.status)} · ${dateText(o.created_at)} · ${fmt(o.milli_tokens)} NXT</div></div>${o.address && !o.credited_at ? `<button class="ghost small-btn" data-view-order="${esc(o.id)}">View</button>` : ''}</div>`).join('') : '<div class="empty">No orders yet.</div>'}</div>
     <div class="subhead">Ledger</div>
@@ -797,7 +797,7 @@ function paymentPanel(order) {
     <div class="label">Payment address</div><div class="address">${esc(order.address || 'Waiting for provider address')}</div>
     ${order.payment_uri ? `<div class="small" style="word-break:break-all">URI: ${esc(order.payment_uri)}</div>` : ''}
     <div class="small">Network: ${esc(order.network || meta.network)}${order.expires_at ? ` · Expires ${dateText(order.expires_at)}` : ''}</div>
-    <div class="notice" style="margin-top:10px">Send only ${esc(meta.symbol)} on ${esc(meta.network)}. Credit appears after NOWPayments confirms the exact payment.</div>
+    <div class="notice" style="margin-top:10px">Send only ${esc(meta.symbol)} on ${esc(meta.network)}. Credit appears after the network confirms the exact payment.</div>
     <div class="actions"><button class="ghost" id="copy-address">Copy address</button><button class="ghost" id="sync-order">I have sent it</button></div>
     <div class="small" id="order-message" style="margin-top:8px">${order.credited_at ? 'Payment credited.' : 'Status updates automatically.'}</div>
   </div>`;
@@ -869,7 +869,7 @@ function renderProfile() {
   screen(`<h1 class="heading">Profile</h1>
     <div class="card"><h2 style="margin:0 0 4px">${esc(me.user.name)}</h2><div class="small">${me.admin ? 'Platform owner' : 'Dysco caller'} · Telegram ${esc(me.user.telegram_id)}</div><div class="small" style="margin-top:8px">Workspace: ${esc(me.tenant.name)} · ${esc(me.tenant.role)}</div></div>
     <div class="card"><div class="label">Spoofing behavior</div><div class="small">Caller ID is free-form on every call. No ownership verification or approval queue limits what number you present. Saved caller IDs are recent suggestions only.</div></div>
-    <div class="card"><div class="label">Carrier &amp; payments</div><div class="row"><span class="small">Call carrier</span><strong>${esc(config.carrier === 'freeswitch' ? 'FreeSWITCH → SIPUP' : 'Local adapter')}</strong></div><div class="row"><span class="small">Payment provider</span><strong>${esc(config.payments === 'nowpayments' ? 'NOWPayments' : 'Local adapter')}</strong></div><div class="row"><span class="small">Coins</span><strong>BTC · LTC · USDT</strong></div></div>
+    <div class="card"><div class="label">Network &amp; payments</div><div class="row"><span class="small">Voice network</span><strong>Live</strong></div><div class="row"><span class="small">Payments</span><strong>Crypto</strong></div><div class="row"><span class="small">Coins</span><strong>BTC · LTC · USDT</strong></div></div>
     <button class="ghost" id="logout" style="width:100%">Sign out of this session</button>`);
   $('#logout').onclick = async () => { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); location.reload(); };
 }
@@ -886,7 +886,7 @@ async function renderAdmin() {
     </div>
     <div class="subhead">Carrier lines</div>
     <div class="card">${d.devices.map(device => `<div class="row"><div><strong><span class="dot ${device.healthy && device.registered ? 'ok' : 'warn'}"></span>${esc(device.gateway_name)}</strong><div class="small">${esc(device.description || device.provider_device_id)} · ${device.active_leases}/${device.max_concurrent} busy · ${device.provisioned_caller_id ? `fallback ${esc(device.provisioned_caller_id)}` : 'per-call spoofing'}</div></div><span class="badge">${device.enabled ? (device.registered ? 'REGISTERED' : 'OFFLINE') : 'DISABLED'}</span></div>`).join('')}
-      <div class="actions"><button class="ghost small-btn" id="health">Refresh carrier health</button><button class="ghost small-btn" id="cdr-sync">Sync SIPUP CDR</button></div>
+      <div class="actions"><button class="ghost small-btn" id="health">Refresh carrier health</button><button class="ghost small-btn" id="cdr-sync">Sync carrier CDR</button></div>
     </div>
     <div class="subhead">Line provisioning</div>
     <div class="card"><form id="line-form" class="form-grid"><select name="deviceId">${d.devices.map(device => `<option value="${device.id}">${esc(device.gateway_name)}</option>`).join('')}</select><div class="form-grid two"><input name="callerId" placeholder="Fallback +number" type="tel"><input name="maxConcurrent" placeholder="Max calls" type="number" min="1" max="100" value="1"></div><input name="description" placeholder="Description"><button class="ghost">Update line</button></form><div class="small">Provisioning is optional for spoofing. Per-call caller ID is sent in SIP headers; the device ID is only a fallback.</div></div>
