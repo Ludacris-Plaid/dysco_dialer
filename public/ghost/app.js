@@ -1108,6 +1108,7 @@ function updateCallView() {
 function ensureTimerLoop() {
   if (timerLoop) return;
   timerLoop = setInterval(async () => {
+    if (tab === 'wallet') updateInvoiceTimers();
     if (current && !current.ended_at) {
       updateCallView();
       if (current.state === 'connected' && tab === 'dialer') {
@@ -1817,13 +1818,27 @@ function packageBonusPct(p) {
   const base = Number(p.milli_tokens || 0) / Math.max(1, Number(p.usd_cents || 0) / 100);
   return Math.round((base / 100000 - 1) * 100);
 }
-const PACKAGE_BADGES = { pro: 'POPULAR', elite: 'GREAT DEAL', mega: 'BIG SAVER', titan: 'MAX VALUE' };
+const PACKAGE_BADGES = { pro: 'POPULAR', elite: 'GREAT DEAL', mega: 'BIG SAVER' };
+function openInvoices() {
+  const now = Date.now();
+  return orders.filter(o => !o.credited_at && o.provider_id && o.address && !['failed', 'expired'].includes(o.status) && (!o.expires_at || new Date(o.expires_at).getTime() > now));
+}
+function explorerUrl(order) {
+  const addr = order.address || '';
+  if (!addr) return '';
+  if (order.coin === 'btc') return `https://mempool.space/address/${encodeURIComponent(addr)}`;
+  if (order.coin === 'ltc') return `https://live.blockcypher.com/ltc/address/${encodeURIComponent(addr)}/`;
+  if (order.coin === 'usdttrc20') return `https://tronscan.org/#/address/${encodeURIComponent(addr)}`;
+  return '';
+}
 function walletView() {
   if (!walletData) return head('Wallet', 'Prepaid calling credits') + `<div class="panel">${empty('Loading wallet…')}</div>`;
   const available = me ? (me.wallet.unlimited ? Infinity : (me.wallet.balance_milli - me.wallet.reserved_milli)) : 0;
   const totalPurchased = orders.filter(o => o.credited_at).reduce((a, o) => a + Number(o.milli_tokens || 0), 0);
   const callSpend = calls.reduce((a, c) => a + Number(c.charge_milli || 0), 0);
   const pendingOrder = activeOrder && !activeOrder.credited_at ? activeOrder : null;
+  const bestValueId = packages.reduce((best, p) => !best || packageBonusPct(p) > packageBonusPct(best) ? p : best, null)?.id || null;
+  const invoices = openInvoices();
   return head('Wallet', 'Prepaid calling credits · 1 DTK = $1 USD')
     + `<div class="metrics">
          ${metric('Available balance', me?.wallet.unlimited ? '∞' : fmtDtk(available) + ' DTK', 'DTK')}
@@ -1836,8 +1851,9 @@ function walletView() {
            <h2>Buy calling credits</h2>
            <div class="packages">${packages.map(p => {
              const bonus = packageBonusPct(p);
-             const badge = PACKAGE_BADGES[p.id] || '';
-             return `<button class="pkg-card ${selectedPackage === p.id ? 'selected' : ''}" data-action="package" data-value="${esc(p.id)}">${badge ? `<span class="pkg-badge">${esc(badge)}</span>` : ''}${COIN_ICON}<b>${fmtDtk(p.milli_tokens)}</b><small class="pkg-name">${esc(p.name || p.id)}</small><small class="pkg-usd">${usd(p.usd_cents)}</small>${bonus > 0 ? `<span class="pkg-bonus">+${bonus}% BONUS</span>` : `<span class="pkg-bonus base">BASE</span>`}</button>`;
+             const isBest = bestValueId === p.id && bonus > 0;
+             const badge = isBest ? 'BEST DTK VALUE' : (PACKAGE_BADGES[p.id] || '');
+             return `<button class="pkg-card ${selectedPackage === p.id ? 'selected' : ''} ${isBest ? 'best-value' : ''}" data-action="package" data-value="${esc(p.id)}">${badge ? `<span class="pkg-badge ${isBest ? 'best' : ''}">${esc(badge)}</span>` : ''}${COIN_ICON}<b>${fmtDtk(p.milli_tokens)}</b><small class="pkg-name">${esc(p.name || p.id)}</small><small class="pkg-usd">${usd(p.usd_cents)}</small>${bonus > 0 ? `<span class="pkg-bonus">+${bonus}% BONUS</span>` : `<span class="pkg-bonus base">BASE</span>`}</button>`;
            }).join('')}</div>
            <p class="mini-note" style="margin-top:8px">Bigger packs include bonus credits. Bonus DTK is added at payment confirmation.</p>
            <div class="overline" style="margin-top:12px">Pay with crypto</div>
@@ -1845,7 +1861,7 @@ function walletView() {
              const usdtBlocked = coin === 'usdttrc20' && Number(packages.find(p => p.id === selectedPackage)?.usd_cents || 0) < 1200;
              return `<button data-action="coin" data-value="${esc(coin)}" class="${selectedCoin === coin ? 'selected' : ''}" ${usdtBlocked ? 'disabled title="USDT TRC-20 needs a $12+ pack"' : ''}>${esc(meta.symbol)}</button>`;
            }).join('')}</div>
-           <button class="primary wide" data-action="buy" style="margin-top:12px" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? 'CREATING PAYMENT…' : `CREATE CRYPTO PAYMENT · ${usd(packages.find(p => p.id === selectedPackage)?.usd_cents || 0)}`}</button>
+           <button class="primary wide" data-action="buy" style="margin-top:12px" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? '<span class="spinner"></span> CREATING INVOICE…' : `CREATE CRYPTO PAYMENT · ${usd(packages.find(p => p.id === selectedPackage)?.usd_cents || 0)}`}</button>
            <p class="mini-note">Powered by NOWPayments · BTC, LTC and USDT TRC-20. Credit appears after exact payment confirmation.</p>
          </div>
          <div class="panel">
@@ -1862,7 +1878,7 @@ function walletView() {
          <div class="formrow"><input id="voucher-code" placeholder="DYSCO-10-XXXXXXXX" autocapitalize="characters" aria-label="Voucher code"><button class="primary" data-action="redeem-voucher">Redeem</button></div>
          <p class="mini-note">One-time code credited to your DTK balance immediately.</p>
        </div>
-       ${pendingOrder ? paymentPanel(pendingOrder) : ''}
+       ${invoices.length ? `<div class="invoice-list">${invoices.map(o => paymentPanel(o)).join('')}</div>` : ''}
        <div class="panel" style="margin-top:14px">
          <h2>Order history</h2>
          ${pagedTable('orders', ['Order', 'Package', 'Amount', 'Coin', 'Status', 'Date'], orders.map(o => [esc(short(o.id)), esc(o.package_id), usd(o.usd_cents), esc(coinMeta(o.coin).symbol), orderStatusChip(o), dateText(o.created_at)]), 'No orders yet.')}
@@ -1880,20 +1896,32 @@ function walletView() {
 }
 function paymentPanel(order) {
   const meta = coinMeta(order.coin);
-  return `<div class="panel" style="margin-top:14px" id="payment-panel">
-    <div class="between"><div><div class="overline">Crypto payment</div><strong>${usd(order.usd_cents)} · ${esc(order.package_id)}</strong></div><span id="order-status">${orderStatusChip(order)}</span></div>
+  const id = esc(order.id);
+  const expiresMs = order.expires_at ? new Date(order.expires_at).getTime() : 0;
+  const startMs = order.created_at ? new Date(order.created_at).getTime() : Date.now();
+  const now = Date.now();
+  const left = expiresMs ? Math.max(0, Math.ceil((expiresMs - now) / 1000)) : null;
+  const pct = expiresMs && expiresMs > startMs ? Math.max(0, Math.min(100, 100 * (expiresMs - now) / (expiresMs - startMs))) : 0;
+  const link = explorerUrl(order);
+  return `<div class="panel invoice-panel" id="payment-panel-${id}" data-order-id="${id}" data-expires="${expiresMs || ''}" data-start="${startMs}">
+    <div class="between invoice-head">
+      <div><div class="overline">Invoice · ${esc(meta.symbol)} · ${esc(order.package_id)}</div><strong>${usd(order.usd_cents)} · ${fmtDtk(order.milli_tokens)} DTK</strong></div>
+      <span id="order-status-${id}" class="invoice-status">${orderStatusChip(order)}</span>
+    </div>
+    ${expiresMs ? `<div class="invoice-timer-row"><span class="small muted">${left > 0 ? 'Invoice expires in' : 'Expired'}</span><strong class="invoice-countdown" data-countdown>${left != null ? clock(left) : '—'}</strong></div><div class="invoice-progress"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
     <div class="small muted" style="margin-top:8px">Send exactly this amount on ${esc(order.network || meta.network)} (${esc(meta.symbol)}):</div>
-    <div class="payamount" id="pay-amount">${esc(order.pay_amount || '—')} ${esc(meta.symbol)}</div>
-    <div class="qr-wrap"><canvas id="order-qr" width="178" height="178" aria-label="Payment address QR code"></canvas></div>
+    <div class="payamount" id="pay-amount-${id}">${esc(order.pay_amount || '—')} ${esc(meta.symbol)}</div>
+    <div class="qr-wrap qr-live"><span class="qr-scan"></span><canvas id="order-qr-${id}" width="178" height="178" aria-label="Payment address QR code"></canvas></div>
     <div class="overline">Payment address</div><div class="address">${esc(order.address || 'Waiting for provider address')}</div>
+    ${link ? `<a class="chain-link" href="${esc(link)}" target="_blank" rel="noopener">View payment on blockchain ↗</a>` : ''}
     ${order.payment_uri ? `<div class="small muted" style="word-break:break-all;margin-top:6px">URI: ${esc(order.payment_uri)}</div>` : ''}
     <div class="small muted" style="margin-top:6px">Network: ${esc(order.network || meta.network)}${order.expires_at ? ` · Expires ${dateText(order.expires_at)}` : ''}</div>
-    <div class="actions" style="margin-top:10px"><button class="ghost" data-action="copy-address">Copy address</button><button class="ghost" data-action="sync-order" data-id="${esc(order.id)}">I have sent it</button></div>
-    <div class="small muted" id="order-message" style="margin-top:8px">${order.credited_at ? 'Payment credited.' : 'Status updates automatically.'}</div>
+    <div class="actions" style="margin-top:10px"><button class="ghost" data-action="copy-address" data-id="${id}">Copy address</button><button class="ghost" data-action="sync-order" data-id="${id}">I have sent it</button></div>
+    <div class="small muted invoice-msg" id="order-message-${id}">${order.credited_at ? 'Payment credited.' : '<span class="spinner"></span> Waiting for payment · checking automatically'}</div>
   </div>`;
 }
-async function renderQr(address) {
-  const canvas = $('order-qr'); if (!canvas || !address) return;
+async function renderQr(address, canvasId = 'order-qr') {
+  const canvas = $(canvasId); if (!canvas || !address) return;
   try {
     const { QRCode } = await import('/vendor.js');
     await QRCode.toCanvas(canvas, address, { width: 178, margin: 2, color: { dark: '#090b10', light: '#ffffff' } });
@@ -1903,33 +1931,71 @@ async function createOrder() {
   if (walletLoading || !selectedPackage) return;
   walletLoading = true; render();
   try {
+    toast('Creating invoice…');
     const order = await api('/orders', { packageId: selectedPackage, coin: selectedCoin });
     activeOrder = order; await refreshOrders(); await refreshWallet();
-    toast('Payment invoice created'); render(); startOrderPolling(order.id);
+    toast('Invoice created · send exact amount before countdown ends'); render(); startOrderPolling();
   } catch (error) { toast(error.message); }
   finally { walletLoading = false; render(); }
 }
+function setInvoiceMessage(orderId, html) {
+  const el = $(`order-message-${orderId}`); if (el) el.innerHTML = html;
+}
 async function syncOrder(orderId, manual = false) {
   try {
+    if (manual) setInvoiceMessage(orderId, '<span class="spinner"></span> Checking blockchain…');
     const order = await api(`/orders/${orderId}/sync`, {});
-    activeOrder = order;
-    await refreshOrders();
+    const prev = orders.find(o => o.id === orderId);
+    const changed = !prev || prev.status !== order.status || prev.credited_at !== order.credited_at || String(prev.actually_paid ?? '') !== String(order.actually_paid ?? '');
+    orders = orders.some(o => o.id === orderId) ? orders.map(o => o.id === orderId ? order : o) : [order, ...orders];
     if (order.credited_at) {
-      clearInterval(orderPoll); orderPoll = null; activeOrder = null;
-      await Promise.allSettled([refreshMe(), refreshWallet()]);
-      ambient?.setMode('wallet'); toast(`Payment credited: +${fmtDtk(order.milli_tokens)} DTK`);
+      if (activeOrder?.id === orderId) activeOrder = null;
+      await Promise.allSettled([refreshMe(), refreshWallet(), refreshOrders()]);
+      if (!openInvoices().length) { clearInterval(orderPoll); orderPoll = null; }
+      ambient?.setMode('wallet'); toast(`Payment confirmed · +${fmtDtk(order.milli_tokens)} DTK credited`);
       render(); return order;
     }
-    const statusEl = $('order-status'); if (statusEl) statusEl.innerHTML = orderStatusChip(order);
-    const msg = $('order-message'); if (msg) msg.textContent = `Provider status: ${order.status}${order.actually_paid ? ` · received ${order.actually_paid} ${coinMeta(order.coin).symbol}` : ''}`;
-    if (manual) toast(`Payment status: ${order.status}`);
-    render();
+    if (manual) {
+      setInvoiceMessage(orderId, `<span class="spinner"></span> Provider status: ${esc(order.status)}${order.actually_paid ? ` · received ${esc(order.actually_paid)} ${esc(coinMeta(order.coin).symbol)}` : ''}`);
+      toast(`Payment status: ${order.status}`);
+    }
+    if (changed || manual) render();
     return order;
   } catch (error) { if (manual) toast(error.message); throw error; }
 }
-function startOrderPolling(orderId) {
+function startOrderPolling() {
   clearInterval(orderPoll);
-  orderPoll = setInterval(() => { if (tab === 'wallet' && activeOrder && !activeOrder.credited_at) syncOrder(orderId).catch(() => {}); }, 4000);
+  orderPoll = setInterval(async () => {
+    if (tab !== 'wallet') return;
+    const pending = openInvoices();
+    if (!pending.length) { clearInterval(orderPoll); orderPoll = null; return; }
+    for (const o of pending) { try { await syncOrder(o.id); } catch {} }
+  }, 5000);
+}
+function updateInvoiceTimers() {
+  if (tab !== 'wallet') return;
+  const panels = document.querySelectorAll('.invoice-panel[data-expires]');
+  const now = Date.now();
+  const expired = [];
+  panels.forEach(panel => {
+    const exp = Number(panel.dataset.expires || 0); if (!exp) return;
+    const start = Number(panel.dataset.start || 0);
+    const left = Math.max(0, Math.ceil((exp - now) / 1000));
+    const cd = panel.querySelector('[data-countdown]'); if (cd) cd.textContent = clock(left);
+    const bar = panel.querySelector('.invoice-progress i');
+    if (bar) { const total = Math.max(1, exp - start); bar.style.width = `${Math.max(0, Math.min(100, 100 * (exp - now) / total)).toFixed(1)}%`; }
+    if (left <= 0) expired.push(panel.dataset.orderId);
+  });
+  if (expired.length) removeExpiredInvoices(expired);
+}
+function removeExpiredInvoices(ids) {
+  const set = new Set(ids);
+  orders = orders.filter(o => !set.has(o.id) || o.credited_at);
+  if (activeOrder && set.has(activeOrder.id) && !activeOrder.credited_at) activeOrder = null;
+  if (!openInvoices().length) { clearInterval(orderPoll); orderPoll = null; }
+  render();
+  toast('Invoice expired · removed from list');
+  refreshOrders().catch(() => {});
 }
 
 /* ---------------- admin ---------------- */
@@ -2201,13 +2267,15 @@ async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
 async function refreshPackages() { packages = await api('/packages'); }
 async function refreshActiveOrder() {
-  const pending = orders.find(o => o.provider_id && !o.credited_at && !['failed', 'expired'].includes(o.status));
-  if (!activeOrder || activeOrder.credited_at) activeOrder = pending || null;
+  const invoices = openInvoices();
+  const pending = invoices[0] || null;
+  if (!activeOrder || activeOrder.credited_at || !orders.some(o => o.id === activeOrder.id)) activeOrder = pending;
   if (activeOrder) activeOrder = orders.find(o => o.id === activeOrder.id) || activeOrder;
+  if (invoices.length) startOrderPolling();
 }
 async function loadWalletData() {
   await Promise.all([refreshWallet(), refreshPackages(), refreshOrders(), refreshCalls()]);
-  if (!selectedPackage || !packages.some(p => p.id === selectedPackage)) selectedPackage = packages[0]?.id || null;
+  if (!selectedPackage || !packages.some(p => p.id === selectedPackage)) selectedPackage = packages.find(p => p.id === 'pro')?.id || packages[0]?.id || null;
   if (!config?.coins?.[selectedCoin]) selectedCoin = config?.coins?.ltc ? 'ltc' : (Object.keys(config?.coins || {})[0] || 'ltc');
   const selectedPkgObj = packages.find(p => p.id === selectedPackage);
   if (selectedCoin === 'usdttrc20' && selectedPkgObj && Number(selectedPkgObj.usd_cents) < 1200) selectedCoin = 'ltc';
@@ -2236,7 +2304,7 @@ async function go(nextTab) {
   try {
     if (tab === 'dialer') { await refreshMe(); await refreshCalls(); }
     else if (tab === 'stats') { await refreshCalls(); render(); }
-    else if (tab === 'wallet') { await refreshMe(); await loadWalletData(); render(); if (activeOrder?.address) { renderQr(activeOrder.address); startOrderPolling(activeOrder.id); } }
+    else if (tab === 'wallet') { await refreshMe(); await loadWalletData(); render(); if (openInvoices().length) startOrderPolling(); }
     else if (tab === 'profile') { await refreshMe(); await refreshContacts(); await refreshRecordings(); render(); }
     else if (tab === 'admin') { await loadAdmin(); render(); }
   } catch (error) { toast(error.message); render(); }
@@ -2341,7 +2409,9 @@ function openStatus() {
 }
 
 function bindRendered() {
-  if (tab === 'wallet' && activeOrder && !activeOrder.credited_at && activeOrder.address) renderQr(activeOrder.address);
+  if (tab === 'wallet') {
+    for (const o of openInvoices()) if (o.address) renderQr(o.address, `order-qr-${o.id}`);
+  }
   if (tab === 'dialer' && !current) {
     updateActiveField();
     syncStartButton();
@@ -2456,7 +2526,7 @@ document.addEventListener('click', async e => {
       case 'coin': selectedCoin = v; render(); break;
       case 'buy': await createOrder(); break;
       case 'sync-order': await syncOrder(id, true); break;
-      case 'copy-address': try { await navigator.clipboard.writeText(activeOrder.address); toast('Address copied'); } catch { info('Payment address', `<input readonly value="${esc(activeOrder.address)}" aria-label="Payment address">`); } break;
+      case 'copy-address': { const order = orders.find(o => o.id === id) || activeOrder; const addr = order?.address || ''; try { await navigator.clipboard.writeText(addr); toast('Address copied'); } catch { info('Payment address', `<input readonly value="${esc(addr)}" aria-label="Payment address">`); } break; }
       case 'health-refresh': await api('/admin/carrier/health', {}); toast('Carrier health refreshed'); await refreshHealth(); await loadAdmin(); render(); break;
       case 'cdr-sync': { const result = await api('/admin/cdr/sync', { days: 1 }); toast(`CDR rows processed: ${result.imported}`); await loadAdmin(); render(); break; }
       case 'admin-refresh': await loadAdmin(); render(); break;

@@ -496,8 +496,15 @@ export function createRepository(pool, config) {
   }
 
   async function listOrders(user) {
+    await pool.query(
+      `update orders set archived_at=now()
+       where tenant_id=$1 and user_id=$2 and credited_at is null and archived_at is null
+         and ((expires_at is not null and expires_at <= now()) or status in ('expired','failed'))`,
+      [user.tenant_id, user.id]
+    );
     return (await pool.query(
-      'select * from orders where tenant_id=$1 and user_id=$2 order by created_at desc limit 50',
+      `select * from orders where tenant_id=$1 and user_id=$2 and (archived_at is null or credited_at is not null)
+       order by created_at desc limit 50`,
       [user.tenant_id, user.id]
     )).rows;
   }
