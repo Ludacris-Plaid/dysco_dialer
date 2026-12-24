@@ -517,6 +517,17 @@ export function createRepository(pool, config) {
     return order;
   }
 
+  async function cancelOrder(user, id) {
+    const order = await getOrder(user, id);
+    if (order.credited_at) throw httpError('Paid invoice cannot be cancelled', 409);
+    const updated = (await pool.query(
+      `update orders set archived_at=coalesce(archived_at,now()), updated_at=now() where id=$1 returning *`,
+      [id]
+    )).rows[0];
+    await audit(pool, { tenantId: user.tenant_id, actorId: user.id, action: 'order.cancel', target: id, detail: { coin: order.coin, package: order.package_id } });
+    return updated;
+  }
+
   async function getOrderById(id) {
     const order = (await pool.query('select * from orders where id=$1', [id])).rows[0];
     if (!order) throw httpError('Order not found', 404);
@@ -1843,7 +1854,7 @@ export function createRepository(pool, config) {
     videoPublic, presetPublic, listVideoPresets, adminListVideoPresets, adminUpsertVideoPreset, adminDeleteVideoPreset,
     listFaceModels, createFaceModel, createFaceUpload, deleteFaceModel, listVoiceModels, createVoiceModel, createVoiceUpload, deleteVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
     updateVideoSession, endVideoSession, settleVideoSessionById, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
-    createOrder, attachOrderProvider, failOrder, listOrders, getOrder, getOrderById, updateOrderStatus,
+    createOrder, attachOrderProvider, failOrder, listOrders, getOrder, cancelOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,
     setDeviceHealth, listDevices, adminOverview, adminSetRate, updateDevice, provisionDevice,
     importCdrRow, claimJob, nextQueuedCall, queuedMockCall, markJobDone, retryJob, recordCallEvent,

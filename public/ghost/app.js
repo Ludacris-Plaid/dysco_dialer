@@ -1933,7 +1933,7 @@ function paymentPanel(order) {
     ${link ? `<a class="chain-link" href="${esc(link)}" target="_blank" rel="noopener">View payment on blockchain ↗</a>` : ''}
     ${order.payment_uri ? `<div class="small muted" style="word-break:break-all;margin-top:6px">URI: ${esc(order.payment_uri)}</div>` : ''}
     <div class="small muted" style="margin-top:6px">Network: ${esc(order.network || meta.network)}${order.expires_at ? ` · Expires ${dateText(order.expires_at)}` : ''}</div>
-    <div class="actions" style="margin-top:10px"><button class="ghost" data-action="copy-address" data-id="${id}">Copy address</button><button class="ghost" data-action="sync-order" data-id="${id}">I have sent it</button></div>
+    <div class="actions" style="margin-top:10px"><button class="ghost" data-action="copy-address" data-id="${id}">Copy address</button><button class="ghost" data-action="sync-order" data-id="${id}">I have sent it</button><button class="ghost invoice-cancel" data-action="cancel-order" data-id="${id}">Cancel invoice</button></div>
     <div class="small muted invoice-msg" id="order-message-${id}">${order.credited_at ? 'Payment credited.' : '<span class="spinner"></span> Waiting for payment · checking automatically'}</div>
   </div>`;
 }
@@ -2556,6 +2556,20 @@ document.addEventListener('click', async e => {
       case 'buy': await createOrder(); break;
       case 'sync-order': await syncOrder(id, true); break;
       case 'copy-address': { const order = orders.find(o => o.id === id) || activeOrder; const addr = order?.address || ''; try { await navigator.clipboard.writeText(addr); toast('Address copied'); } catch { info('Payment address', `<input readonly value="${esc(addr)}" aria-label="Payment address">`); } break; }
+      case 'cancel-order': {
+        const order = orders.find(o => o.id === id);
+        if (!order) break;
+        info('Cancel invoice', `<p>Remove this ${esc(order.coin.toUpperCase())} invoice from your list? You can create a new one right away. If funds were already sent, the network payment is still detected and credited.</p><button class="danger wide" data-action="confirm">Cancel invoice</button>`);
+        modalAction = async () => {
+          await api(`/orders/${id}`, undefined, { method: 'DELETE' });
+          orders = orders.filter(o => o.id !== id);
+          if (activeOrder?.id === id) activeOrder = null;
+          if (!openInvoices().length) { clearInterval(orderPoll); orderPoll = null; }
+          toast('Invoice cancelled · removed from list');
+          render();
+        };
+        break;
+      }
       case 'health-refresh': await api('/admin/carrier/health', {}); toast('Carrier health refreshed'); await refreshHealth(); await loadAdmin(); render(); break;
       case 'cdr-sync': { const result = await api('/admin/cdr/sync', { days: 1 }); toast(`CDR rows processed: ${result.imported}`); await loadAdmin(); render(); break; }
       case 'admin-refresh': await loadAdmin(); render(); break;

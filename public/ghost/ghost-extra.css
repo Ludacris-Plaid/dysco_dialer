@@ -493,3 +493,7 @@ body.video-live .vf-root{z-index:100}
 .coin-row .coin-btn[data-value="trx"] .coin-glyph{color:#ff8a93;border-color:#7a2e3b;background:rgba(255,90,110,.12)}
 .coin-row .coin-btn.selected{border-color:var(--violet);background:#34254b;color:#fff;box-shadow:0 0 14px rgba(185,138,255,.2)}
 @media(max-width:420px){.coin-row .coin-btn{flex-direction:column;gap:2px;min-height:48px;font-size:9px}.coin-row .coin-btn .coin-glyph{width:18px;height:18px;font-size:10px}}
+
+.invoice-panel .actions{flex-wrap:wrap}
+.invoice-panel .invoice-cancel{border-color:#5b2a3a;background:#26131b;color:#ff9cb4}
+.invoice-panel .invoice-cancel:hover:not(:disabled){border-color:#e66e91;box-shadow:0 0 12px rgba(230,110,145,.2)}

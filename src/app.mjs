@@ -685,6 +685,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
     const orderGet = path.match(/^\/api\/orders\/([\w-]+)$/);
     if (orderGet && method === 'GET') return sendJson(res, 200, publicOrder(await repo.getOrder(user, orderGet[1])));
+    if (orderGet && method === 'DELETE') return sendJson(res, 200, publicOrder(await repo.cancelOrder(user, orderGet[1])));
 
     if (path === '/api/recordings' && method === 'GET') {
       return sendJson(res, 200, await repo.listRecordings(user));
