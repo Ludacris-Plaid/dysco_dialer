@@ -1044,7 +1044,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const status = Number.isInteger(error.status) ? error.status : error.code === '23505' ? 409 : 400;
       if (status >= 500) logger.error?.('request error', error.message);
       if (!res.headersSent) {
-        const message = status >= 500 ? 'Service temporarily unavailable' : error.code === '23505' ? 'Request already exists' : error.message;
+        const message = status >= 500 ? 'Service temporarily unavailable' : error.code === '23505' ? 'Request already exists' : error.code === '23514' ? 'Invalid request' : error.message;
         sendJson(res, status, { error: message || 'Request failed' });
       } else if (!res.writableEnded) res.end();
     }
