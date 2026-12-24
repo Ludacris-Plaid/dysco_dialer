@@ -31,7 +31,7 @@ let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
 let calls = [], current = null, summary = null, postCall = null, postCallTimer = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
 let recentCallerIds = [], dialerDestination = '', dialerCallerId = '';
-let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'btc', activeOrder = null, orderPoll = null, walletLoading = false;
+let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'ltc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
 let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = null, adminHealth = null;
 let adminUsersQuery = { q: '', status: '', tier: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
@@ -1813,6 +1813,11 @@ function orderStatusChip(o) {
   if (o.credited_at) return chipFor('paid');
   return chipFor(o.status || 'creating');
 }
+function packageBonusPct(p) {
+  const base = Number(p.milli_tokens || 0) / Math.max(1, Number(p.usd_cents || 0) / 100);
+  return Math.round((base / 100000 - 1) * 100);
+}
+const PACKAGE_BADGES = { pro: 'POPULAR', elite: 'GREAT DEAL', mega: 'BIG SAVER', titan: 'MAX VALUE' };
 function walletView() {
   if (!walletData) return head('Wallet', 'Prepaid calling credits') + `<div class="panel">${empty('Loading wallet…')}</div>`;
   const available = me ? (me.wallet.unlimited ? Infinity : (me.wallet.balance_milli - me.wallet.reserved_milli)) : 0;
@@ -1829,9 +1834,17 @@ function walletView() {
        <div class="grid">
          <div class="panel">
            <h2>Buy calling credits</h2>
-           <div class="packages">${packages.map(p => `<button data-action="package" data-value="${esc(p.id)}" class="${selectedPackage === p.id ? 'selected' : ''}">${COIN_ICON}<b>${fmtDtk(p.milli_tokens)}</b><small style="display:block">DTK · ${usd(p.usd_cents)}</small><small style="display:block">${esc(p.name || p.id)}</small></button>`).join('')}</div>
+           <div class="packages">${packages.map(p => {
+             const bonus = packageBonusPct(p);
+             const badge = PACKAGE_BADGES[p.id] || '';
+             return `<button class="pkg-card ${selectedPackage === p.id ? 'selected' : ''}" data-action="package" data-value="${esc(p.id)}">${badge ? `<span class="pkg-badge">${esc(badge)}</span>` : ''}${COIN_ICON}<b>${fmtDtk(p.milli_tokens)}</b><small class="pkg-name">${esc(p.name || p.id)}</small><small class="pkg-usd">${usd(p.usd_cents)}</small>${bonus > 0 ? `<span class="pkg-bonus">+${bonus}% BONUS</span>` : `<span class="pkg-bonus base">BASE</span>`}</button>`;
+           }).join('')}</div>
+           <p class="mini-note" style="margin-top:8px">Bigger packs include bonus credits. Bonus DTK is added at payment confirmation.</p>
            <div class="overline" style="margin-top:12px">Pay with crypto</div>
-           <div class="formrow" style="margin-top:6px">${Object.entries(config?.coins || {}).map(([coin, meta]) => `<button data-action="coin" data-value="${esc(coin)}" class="${selectedCoin === coin ? 'selected' : ''}">${esc(meta.symbol)}</button>`).join('')}</div>
+           <div class="formrow" style="margin-top:6px">${Object.entries(config?.coins || {}).map(([coin, meta]) => {
+             const usdtBlocked = coin === 'usdttrc20' && Number(packages.find(p => p.id === selectedPackage)?.usd_cents || 0) < 1200;
+             return `<button data-action="coin" data-value="${esc(coin)}" class="${selectedCoin === coin ? 'selected' : ''}" ${usdtBlocked ? 'disabled title="USDT TRC-20 needs a $12+ pack"' : ''}>${esc(meta.symbol)}</button>`;
+           }).join('')}</div>
            <button class="primary wide" data-action="buy" style="margin-top:12px" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? 'CREATING PAYMENT…' : `CREATE CRYPTO PAYMENT · ${usd(packages.find(p => p.id === selectedPackage)?.usd_cents || 0)}`}</button>
            <p class="mini-note">Powered by NOWPayments · BTC, LTC and USDT TRC-20. Credit appears after exact payment confirmation.</p>
          </div>
@@ -2195,7 +2208,9 @@ async function refreshActiveOrder() {
 async function loadWalletData() {
   await Promise.all([refreshWallet(), refreshPackages(), refreshOrders(), refreshCalls()]);
   if (!selectedPackage || !packages.some(p => p.id === selectedPackage)) selectedPackage = packages[0]?.id || null;
-  if (!config?.coins?.[selectedCoin]) selectedCoin = Object.keys(config?.coins || {})[0] || 'btc';
+  if (!config?.coins?.[selectedCoin]) selectedCoin = config?.coins?.ltc ? 'ltc' : (Object.keys(config?.coins || {})[0] || 'ltc');
+  const selectedPkgObj = packages.find(p => p.id === selectedPackage);
+  if (selectedCoin === 'usdttrc20' && selectedPkgObj && Number(selectedPkgObj.usd_cents) < 1200) selectedCoin = 'ltc';
   await refreshActiveOrder();
 }
 async function loadAdmin() {
@@ -2437,7 +2452,7 @@ document.addEventListener('click', async e => {
       case 'close-modal': $('modal').close(); modalAction = null; break;
       case 'confirm': { const fn = modalAction; modalAction = null; $('modal').close(); if (fn) await fn(); render(); break; }
       case 'post-call-done': { clearTimeout(postCallTimer); postCallTimer = null; postCall = null; render(); break; }
-      case 'package': selectedPackage = v; render(); break;
+      case 'package': selectedPackage = v; { const p = packages.find(x => x.id === v); if (selectedCoin === 'usdttrc20' && p && Number(p.usd_cents) < 1200) selectedCoin = 'ltc'; } render(); break;
       case 'coin': selectedCoin = v; render(); break;
       case 'buy': await createOrder(); break;
       case 'sync-order': await syncOrder(id, true); break;

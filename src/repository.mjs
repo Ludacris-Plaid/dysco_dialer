@@ -454,6 +454,9 @@ export function createRepository(pool, config) {
     return withTransaction(pool, async client => {
       const pkg = (await client.query('select * from packages where id=$1 and enabled', [packageId])).rows[0];
       if (!pkg) throw httpError('Unknown package', 400);
+      if (coin === 'usdttrc20' && Number(pkg.usd_cents) < 1200) {
+        throw httpError('USDT TRC-20 requires a $12+ pack; use LTC or BTC for smaller packs', 400);
+      }
       const order = (await client.query(
         `insert into orders(tenant_id,user_id,package_id,usd_cents,milli_tokens,coin,status,provider)
          values($1,$2,$3,$4,$5,$6,'creating',$7) returning *`,

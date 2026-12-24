@@ -26,7 +26,7 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
     assert.equal(quote.data.rate_milli_per_min, 100000);
     assert.equal(quote.data.unlimited, true);
     const packages = await client.request('/packages');
-    assert.equal(packages.data.length, 4);
+    assert.equal(packages.data.length, 6);
     const order = await client.request('/orders', { body: { packageId: 'starter', coin: 'btc' } });
     assert.equal(order.status, 201);
     assert.equal(order.data.status, 'waiting');
@@ -189,7 +189,7 @@ test('payment sync rejects wrong asset and underpayment, credits once, and verif
     assert.ok(paidAgain.data.credited_at);
     assert.equal((await client.request('/wallet')).data.balance_milli, 1000000500000);
 
-    order = (await client.request('/orders', { body: { packageId: 'plus', coin: 'usdttrc20' } })).data;
+    order = (await client.request('/orders', { body: { packageId: 'pro', coin: 'usdttrc20' } })).data;
     const body = { payment_id: order.provider_id, payment_status: 'finished', order_id: order.id };
     const forged = await fetch(`${ctx.base}/hooks/nowpayments`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-nowpayments-sig': 'bad' }, body: JSON.stringify(body)
@@ -202,6 +202,6 @@ test('payment sync rejects wrong asset and underpayment, credits once, and verif
     assert.equal(hook.status, 200);
     const hookJson = await hook.json();
     assert.equal(hookJson.status, 'finished');
-    assert.equal((await client.request('/wallet')).data.balance_milli, 1000001550000);
+    assert.equal((await client.request('/wallet')).data.balance_milli, 1000003250000);
   } finally { await ctx.close(); }
 });
