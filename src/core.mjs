@@ -2,11 +2,14 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 
 export const uuid = () => randomUUID();
 export const nowIso = () => new Date().toISOString();
-export const COINS = ['btc', 'ltc', 'usdttrc20'];
+export const COINS = ['btc', 'ltc', 'usdttrc20', 'eth', 'sol', 'trx'];
 export const COIN_META = {
   btc: { name: 'Bitcoin', network: 'Bitcoin', symbol: 'BTC' },
   ltc: { name: 'Litecoin', network: 'Litecoin', symbol: 'LTC' },
-  usdttrc20: { name: 'Tether USD', network: 'TRON TRC-20', symbol: 'USDT' }
+  usdttrc20: { name: 'Tether USD', network: 'TRON TRC-20', symbol: 'USDT' },
+  eth: { name: 'Ethereum', network: 'Ethereum', symbol: 'ETH' },
+  sol: { name: 'Solana', network: 'Solana', symbol: 'SOL' },
+  trx: { name: 'TRON', network: 'TRON', symbol: 'TRX' }
 };
 
 export const safeEqual = (a, b) => {

@@ -480,3 +480,16 @@ body.video-live .vf-root{z-index:100}
 .rec-del{border-color:#5b2a3a;background:#26131b;color:#ff9cb4}
 .rec-del:hover:not(:disabled){border-color:#e66e91;box-shadow:0 0 12px rgba(230,110,145,.2)}
 @media(max-width:360px){.rec-actions{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Crypto coin selector: six across with symbol badges */
+.formrow.coin-row,.coin-row{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px}
+.coin-row .coin-btn{display:flex;align-items:center;justify-content:center;gap:4px;min-height:42px;padding:4px 2px;font:10px var(--mono);letter-spacing:.3px;border-radius:8px;background:#141622;border:1px solid #343247;color:#dcd5ee}
+.coin-row .coin-btn .coin-glyph{width:19px;height:19px;border-radius:50%;display:inline-grid;place-items:center;font:700 11px var(--mono);color:#eadfff;background:rgba(185,138,255,.12);border:1px solid rgba(185,138,255,.3);flex:0 0 auto}
+.coin-row .coin-btn[data-value="btc"] .coin-glyph{color:#ffc45e;border-color:#7a5a2a;background:rgba(255,184,77,.12)}
+.coin-row .coin-btn[data-value="ltc"] .coin-glyph{color:#c8d0e0;border-color:#5a6578;background:rgba(160,180,210,.12)}
+.coin-row .coin-btn[data-value="usdttrc20"] .coin-glyph{color:#67dfd9;border-color:#2d6e6b;background:rgba(103,223,217,.12)}
+.coin-row .coin-btn[data-value="eth"] .coin-glyph{color:#c7b3ff;border-color:#5d4b93;background:rgba(185,138,255,.14)}
+.coin-row .coin-btn[data-value="sol"] .coin-glyph{color:#8ef7d5;border-color:#356b5a;background:rgba(103,223,217,.12)}
+.coin-row .coin-btn[data-value="trx"] .coin-glyph{color:#ff8a93;border-color:#7a2e3b;background:rgba(255,90,110,.12)}
+.coin-row .coin-btn.selected{border-color:var(--violet);background:#34254b;color:#fff;box-shadow:0 0 14px rgba(185,138,255,.2)}
+@media(max-width:420px){.coin-row .coin-btn{flex-direction:column;gap:2px;min-height:48px;font-size:9px}.coin-row .coin-btn .coin-glyph{width:18px;height:18px;font-size:10px}}

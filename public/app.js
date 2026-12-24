@@ -746,6 +746,8 @@ async function renderHistory() {
   });
 }
 
+const COIN_GLYPHS = { btc: '₿', ltc: 'Ł', usdttrc20: '₮', eth: 'Ξ', sol: '◎', trx: 'T' };
+function coinGlyph(coin) { return COIN_GLYPHS[coin] || String(coin || '').slice(0, 1).toUpperCase(); }
 function coinMeta(coin) { return config.coins?.[coin] || { name: coin.toUpperCase(), network: coin, symbol: coin.toUpperCase() }; }
 
 async function renderWallet() {
@@ -766,7 +768,7 @@ async function renderWallet() {
     <div class="subhead">Choose credit package</div>
     <div class="package-grid">${packages.map(p => `<button class="choice ${selectedPackage === p.id ? 'selected' : ''}" data-package="${esc(p.id)}"><small>${esc(p.name || p.id)}</small><strong>${usd(p.usd_cents)}</strong><small>${fmt(p.milli_tokens)} NXT</small></button>`).join('')}</div>
     <div class="subhead">Pay with crypto</div>
-    <div class="coin-grid">${Object.entries(config.coins || {}).map(([coin, meta]) => `<button class="coin ${selectedCoin === coin ? 'selected' : ''}" data-coin="${coin}"><b>${esc(meta.symbol)}</b><small>${esc(meta.name)}</small><small>${esc(meta.network)}</small></button>`).join('')}</div>
+    <div class="coin-grid">${Object.entries(config.coins || {}).map(([coin, meta]) => `<button class="coin ${selectedCoin === coin ? 'selected' : ''}" data-coin="${coin}"><b>${esc(coinGlyph(coin))} ${esc(meta.symbol)}</b><small>${esc(meta.name)}</small><small>${esc(meta.network)}</small></button>`).join('')}</div>
     <div style="margin-top:12px"><button class="primary" id="buy" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? 'CREATING PAYMENT…' : 'CREATE CRYPTO PAYMENT'}</button></div>
     <div class="small" style="margin-top:8px">Crypto payments · BTC, LTC and USDT TRC-20 only</div>
     <div class="subhead">Orders</div>
@@ -869,7 +871,7 @@ function renderProfile() {
   screen(`<h1 class="heading">Profile</h1>
     <div class="card"><h2 style="margin:0 0 4px">${esc(me.user.name)}</h2><div class="small">${me.admin ? 'Platform owner' : 'Dysco caller'} · Telegram ${esc(me.user.telegram_id)}</div><div class="small" style="margin-top:8px">Workspace: ${esc(me.tenant.name)} · ${esc(me.tenant.role)}</div></div>
     <div class="card"><div class="label">Spoofing behavior</div><div class="small">Caller ID is free-form on every call. No ownership verification or approval queue limits what number you present. Saved caller IDs are recent suggestions only.</div></div>
-    <div class="card"><div class="label">Network &amp; payments</div><div class="row"><span class="small">Voice network</span><strong>Live</strong></div><div class="row"><span class="small">Payments</span><strong>Crypto</strong></div><div class="row"><span class="small">Coins</span><strong>BTC · LTC · USDT</strong></div></div>
+    <div class="card"><div class="label">Network &amp; payments</div><div class="row"><span class="small">Voice network</span><strong>Live</strong></div><div class="row"><span class="small">Payments</span><strong>Crypto</strong></div><div class="row"><span class="small">Coins</span><strong>BTC · LTC · USDT · ETH · SOL · TRX</strong></div></div>
     <button class="ghost" id="logout" style="width:100%">Sign out of this session</button>`);
   $('#logout').onclick = async () => { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); location.reload(); };
 }

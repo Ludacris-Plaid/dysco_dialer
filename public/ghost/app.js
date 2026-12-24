@@ -485,6 +485,8 @@ function tierLabel(t) { return t === 'vip' ? 'VIP' : t === 'tester' ? 'Tester' :
 function tierChip(t) { return `<span class="chip ${t === 'vip' ? 'violet' : t === 'tester' ? 'cyan' : 'green'}">${tierLabel(t)}</span>`; }
 function activeBalance() { return me ? (me.wallet.unlimited ? Infinity : (me.wallet.balance_milli - me.wallet.reserved_milli)) : 0; }
 function availableDtkText() { if (!me) return '—'; return me.wallet.unlimited ? '∞' : fmtDtk(me.wallet.balance_milli - me.wallet.reserved_milli); }
+const COIN_GLYPHS = { btc: '₿', ltc: 'Ł', usdttrc20: '₮', eth: 'Ξ', sol: '◎', trx: 'T' };
+function coinGlyph(coin) { return COIN_GLYPHS[coin] || String(coin || '').slice(0, 1).toUpperCase(); }
 function coinMeta(coin) { return config?.coins?.[coin] || { name: coin.toUpperCase(), network: coin, symbol: coin.toUpperCase() }; }
 const COIN_ICON = `<img src="/ghost/assets/dtk-coin.svg" alt="DTK">`;
 
@@ -1841,7 +1843,9 @@ function explorerUrl(order) {
   if (!addr) return '';
   if (order.coin === 'btc') return `https://mempool.space/address/${encodeURIComponent(addr)}`;
   if (order.coin === 'ltc') return `https://live.blockcypher.com/ltc/address/${encodeURIComponent(addr)}/`;
-  if (order.coin === 'usdttrc20') return `https://tronscan.org/#/address/${encodeURIComponent(addr)}`;
+  if (order.coin === 'usdttrc20' || order.coin === 'trx') return `https://tronscan.org/#/address/${encodeURIComponent(addr)}`;
+  if (order.coin === 'eth') return `https://etherscan.io/address/${encodeURIComponent(addr)}`;
+  if (order.coin === 'sol') return `https://solscan.io/account/${encodeURIComponent(addr)}`;
   return '';
 }
 function walletView() {
@@ -1870,9 +1874,9 @@ function walletView() {
            }).join('')}</div>
            <p class="mini-note" style="margin-top:8px">Bigger packs include bonus credits. Bonus DTK is added at payment confirmation.</p>
            <div class="overline" style="margin-top:12px">Pay with crypto</div>
-           <div class="formrow" style="margin-top:6px">${Object.entries(config?.coins || {}).map(([coin, meta]) => {
+           <div class="formrow coin-row" style="margin-top:6px">${Object.entries(config?.coins || {}).map(([coin, meta]) => {
              const usdtBlocked = coin === 'usdttrc20' && Number(packages.find(p => p.id === selectedPackage)?.usd_cents || 0) < 1200;
-             return `<button data-action="coin" data-value="${esc(coin)}" class="${selectedCoin === coin ? 'selected' : ''}" ${usdtBlocked ? 'disabled title="USDT TRC-20 needs a $12+ pack"' : ''}>${esc(meta.symbol)}</button>`;
+             return `<button data-action="coin" data-value="${esc(coin)}" class="coin-btn ${selectedCoin === coin ? 'selected' : ''}" ${usdtBlocked ? 'disabled title="USDT TRC-20 needs a $12+ pack"' : ''}><span class="coin-glyph">${esc(coinGlyph(coin))}</span><span>${esc(meta.symbol)}</span></button>`;
            }).join('')}</div>
            <button class="primary wide" data-action="buy" style="margin-top:12px" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? '<span class="spinner"></span> CREATING INVOICE…' : `CREATE CRYPTO PAYMENT · ${usd(packages.find(p => p.id === selectedPackage)?.usd_cents || 0)}`}</button>
            <p class="mini-note">Crypto payments · BTC, LTC and USDT TRC-20. Credit appears after exact payment confirmation.</p>
@@ -1918,7 +1922,7 @@ function paymentPanel(order) {
   const link = explorerUrl(order);
   return `<div class="panel invoice-panel" id="payment-panel-${id}" data-order-id="${id}" data-expires="${expiresMs || ''}" data-start="${startMs}">
     <div class="between invoice-head">
-      <div><div class="overline">Invoice · ${esc(meta.symbol)} · ${esc(order.package_id)}</div><strong>${usd(order.usd_cents)} · ${fmtDtk(order.milli_tokens)} DTK</strong></div>
+      <div><div class="overline">Invoice · ${coinGlyph(order.coin)} ${esc(meta.symbol)} · ${esc(order.package_id)}</div><strong>${usd(order.usd_cents)} · ${fmtDtk(order.milli_tokens)} DTK</strong></div>
       <span id="order-status-${id}" class="invoice-status">${orderStatusChip(order)}</span>
     </div>
     ${expiresMs ? `<div class="invoice-timer-row"><span class="small muted">${left > 0 ? 'Invoice expires in' : 'Expired'}</span><strong class="invoice-countdown" data-countdown>${left != null ? clock(left) : '—'}</strong></div><div class="invoice-progress"><i style="width:${pct.toFixed(1)}%"></i></div>` : ''}
@@ -2376,7 +2380,7 @@ function profileView() {
           <h2>Service</h2>
           <div class="listrow between"><span class="muted">Voice network</span><b>Live</b></div>
           <div class="listrow between"><span class="muted">Payments</span><b>Crypto</b></div>
-          <div class="listrow between"><span class="muted">Coins</span><b>BTC · LTC · USDT</b></div>
+          <div class="listrow between"><span class="muted">Coins</span><b>BTC · LTC · USDT · ETH · SOL · TRX</b></div>
           <p class="mini-note">Caller ID is free-form on every call. Saved contacts are for quick dialing.</p>
         </div>
       </div>
