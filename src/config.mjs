@@ -48,6 +48,14 @@ export function loadConfig(env = process.env) {
     videoAgentToken: env.VIDEO_AGENT_TOKEN || '',
     videoMilliPerMin: Math.max(0, Number(env.VIDEO_PRICE_MILLI_PER_MIN || 200000)),
     faceEngineUrl: (env.FACE_ENGINE_URL || '').replace(/\/$/, ''),
+    vast: {
+      apiKey: env.VAST_API_KEY || '',
+      instanceId: env.VAST_INSTANCE_ID || '',
+      tfaKey: env.VAST_TFA_KEY || '',
+      statePath: env.VAST_STATE_PATH || '',
+      userLimitMinutes: Math.max(1, Number(env.VAST_USER_LIMIT_MINUTES || 15)),
+      autoStopMinutes: Math.max(1, Number(env.VAST_AUTO_STOP_MINUTES || 10))
+    },
     recordingsDir: env.RECORDINGS_DIR || '/var/lib/docker/volumes/freeswitch_recordings/_data',
     uploadsDir: env.UPLOADS_DIR || '',
     freeswitchRecordingsPath: env.FREESWITCH_RECORDINGS_PATH || '/var/lib/freeswitch/recordings',

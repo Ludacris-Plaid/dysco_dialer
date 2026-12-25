@@ -48,6 +48,16 @@ let videoSheet = '';
 let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
 let studioMic = null;
 let previewFaceId = '', previewVoiceId = '', previewStreamId = null, previewStarting = false, previewError = '', previewUserStopped = false;
+let gpuStatus = null, adminVast = null;
+function gpuBadgeHtml(state) {
+  const map = { off: 'OFF', warming: 'WARMING', online: 'ON', auth: 'OFF', error: 'ERROR' };
+  return `<span class="gpu-badge" data-state="${esc(state || 'off')}"><i></i>GPU ${map[state] || 'OFF'}</span>`;
+}
+async function refreshGpuStatus() {
+  if (!token) return;
+  try { gpuStatus = await api('/video/gpu-status'); } catch { gpuStatus = null; }
+  updateHeader();
+}
 const VIDEO_FX_KEY = 'dysco-video-fx';
 try { const saved = JSON.parse(localStorage.getItem(VIDEO_FX_KEY) || 'null'); if (saved && typeof saved === 'object') fxSettings = { ...fxSettings, ...saved }; } catch {}
 let videoAudio = null;
@@ -728,6 +738,15 @@ function updateHeader() {
   }
   const dot = $('active-call-dot'); if (dot) dot.hidden = !(current && !current.ended_at);
   const motion = $('motion'); if (motion && ambient) motion.textContent = ambient.enabled ? 'Pause motion' : 'Resume motion';
+  const right = document.querySelector('.top-right');
+  if (right) {
+    let badge = $('gpu-badge');
+    if (!badge) { badge = document.createElement('span'); badge.id = 'gpu-badge'; right.insertBefore(badge, right.firstChild); }
+    const st = gpuStatus?.state || 'off';
+    badge.outerHTML = gpuBadgeHtml(st).replace('class="gpu-badge"', 'id="gpu-badge" class="gpu-badge"');
+    const el = $('gpu-badge');
+    if (el) el.title = gpuStatus?.lastError || (gpuStatus?.enabled ? `GPU ${st} · auto-stop ${gpuStatus.autoStopMinutes || 10} min idle` : 'GPU off');
+  }
 }
 function updateNav() {
   const nav = $('nav'); if (!nav) return;
@@ -1507,14 +1526,18 @@ async function uploadVoiceFile(file) {
     render();
   } catch (error) { toast(error.message || 'Upload failed'); }
 }
+const APP_SYMBOLS = { telegram: '✈', whatsapp: '✆', meet: 'M', zoom: 'Z', teams: 'T', discord: 'D', signal: 'S', instagram: '◎', browser: '◍', 'telegram-web': '✈', kyc: 'ID', lens: 'L', revolut: 'R', wise: 'W', binance: 'B', coinbase: 'C', paypal: 'P', chime: 'CH', cashapp: '$', robinhood: 'RH', cryptocom: 'CD', kraken: 'K', bybit: 'BY', okx: 'OKX' };
+function appSymbol(p) { return APP_SYMBOLS[p.key] || String(p.label || p.key || '?').slice(0, 2).toUpperCase(); }
 function previewView() {
   const faces = videoModels.filter(m => m.has_file);
   const voices = videoVoices.filter(m => m.has_file);
   const face = faces.find(m => m.id === previewFaceId) || faces[0] || null;
   const voice = voices.find(m => m.id === previewVoiceId) || voices[0] || null;
   const liveUrl = previewStreamId ? `${API_BASE}/video/preview/${encodeURIComponent(previewStreamId)}/stream?token=${encodeURIComponent(token || '')}` : '';
+  const g = gpuStatus || {};
   return head('Preview', 'Deepfake camera + audio preview')
     + `<div class="experimental-banner">EXPERIMENTAL · Deepfake video and voice are experimental. Use at your own risk.</div>
+      <div class="row wrap" style="margin-bottom:10px">${gpuBadgeHtml(g.state || 'off')}<span class="small muted">${g.state === 'online' || g.state === 'warming' ? `GPU trial remaining today: ${Math.round((g.userRemainingSeconds || 0) / 60)} min · auto-stop ${g.autoStopMinutes || 10} min idle` : 'GPU off · local CPU preview active'}</span></div>
       <div class="grid">
         <div class="panel preview-lab">
           <div class="between"><h2>Camera preview</h2>${previewStreamId ? '<span class="chip cyan">LIVE FEED</span>' : previewStarting ? '<span class="chip amber"><span class="spinner"></span> STARTING</span>' : '<span class="chip">IDLE</span>'}</div>
@@ -1545,8 +1568,8 @@ function previewView() {
         </div>
       </div>
       <div class="panel" style="margin-top:14px">
-        <h2>Apps receiving this feed</h2>
-        <div class="preset-scroll">${videoPresets.map(p => `<span class="preset-pill">${esc(p.label)}</span>`).join('')}</div>
+        <div class="between"><h2>Apps receiving this feed</h2><span class="muted" style="font-size:11px">${videoPresets.length} apps</span></div>
+        <div class="app-feed-grid">${videoPresets.map(p => `<span class="app-chip" title="${esc(p.label)}"><span class="app-sym">${esc(appSymbol(p))}</span><span>${esc(p.label)}</span></span>`).join('')}</div>
         <p class="mini-note">The same deepfake camera and voice feed is used in every app above when launched from Video mode.</p>
       </div>`;
 }
@@ -2085,7 +2108,7 @@ function removeExpiredInvoices(ids) {
 /* ---------------- admin ---------------- */
 function adminView() {
   if (!adminData) return head('Admin command center', 'System operations') + `<div class="panel">${empty('Loading admin data…')}</div>`;
-  const sections = [['overview', 'Overview'], ['users', 'Users'], ['finance', 'Finance'], ['vouchers', 'Vouchers'], ['invoices', 'Invoices'], ['calls', 'Live calls'], ['lines', 'Carrier lines'], ['health', 'Health'], ['controls', 'Controls'], ['audit', 'Audit']];
+  const sections = [['overview', 'Overview'], ['users', 'Users'], ['finance', 'Finance'], ['vouchers', 'Vouchers'], ['invoices', 'Invoices'], ['calls', 'Live calls'], ['lines', 'Carrier lines'], ['gpu', 'GPU'], ['health', 'Health'], ['controls', 'Controls'], ['audit', 'Audit']];
   return head('Admin command center', 'System operations · live server data')
     + `<div class="tabs" aria-label="Admin sections">${sections.map(([id, label]) => `<button class="${id === adminTab ? 'active' : ''}" data-admin="${id}">${label}</button>`).join('')}</div>`
     + adminContent();
@@ -2201,6 +2224,22 @@ function adminContent() {
         </form>
         <p class="mini-note">Provisioning is optional for spoofing. Per-call caller ID is presented per call; fallback device ID is only a default.</p>
       </div>`;
+  }
+  if (adminTab === 'gpu') {
+    const v = adminVast || { state: 'off', autoStopMinutes: 10, userLimitMinutes: 15 };
+    return `<div class="panel">
+      <div class="between"><h2>GPU / Vast.ai</h2>${gpuBadgeHtml(v.state)}</div>
+      <div class="listrow between"><span>Status</span><b>${esc(v.state || 'off')}${v.enabled ? ' · enabled' : ''}</b></div>
+      <div class="listrow between"><span>Instance</span><span class="mono">${esc(v.instanceId || 'not configured')}</span></div>
+      <div class="listrow between"><span>Auto-stop when idle</span><b>${v.autoStopMinutes || 10} min</b></div>
+      <div class="listrow between"><span>Per-user daily experimental limit</span><b>${v.userLimitMinutes || 15} min</b></div>
+      <div class="listrow between"><span>2FA session</span><b>${v.hasAuth && v.state !== 'auth' ? 'ready' : 'needs login'}</b></div>
+      ${v.lastError ? `<div class="small muted" style="margin-top:6px">${esc(v.lastError)}</div>` : ''}
+      <div class="formrow" style="margin-top:10px"><button class="primary" data-action="vast-on">Turn GPU on</button><button class="danger" data-action="vast-off">Turn GPU off</button><button class="ghost" data-action="vast-warmup">Warm up</button><button class="ghost" data-action="vast-refresh">Refresh</button></div>
+      <p class="mini-note">GPU is experimental. Turn it off when not testing. Auto-stop stops the Vast instance after idle; per-user limit is counted while GPU is on.</p>
+      <div class="formrow" style="margin-top:10px"><input id="vast-code" placeholder="Vast 2FA email code" inputmode="numeric" maxlength="8"><button class="ghost" data-action="vast-send-code">Send code</button><button class="ghost" data-action="vast-verify">Verify code</button></div>
+      <div class="formrow" style="margin-top:10px"><label>Auto-stop min<input id="vast-auto-stop" type="number" min="1" max="240" value="${v.autoStopMinutes || 10}"></label><label>User daily min<input id="vast-user-limit" type="number" min="1" max="240" value="${v.userLimitMinutes || 15}"></label><button class="ghost" data-action="vast-save">Save limits</button></div>
+    </div>`;
   }
   if (adminTab === 'rates') {
     const ratesPart = pageSlice('adminRates', d.rates);
@@ -2368,15 +2407,16 @@ async function loadWalletData() {
   await refreshActiveOrder();
 }
 async function loadAdmin() {
-  const [overview, users, vouchers, finance, audit, healthData] = await Promise.all([
+  const [overview, users, vouchers, finance, audit, healthData, vastData] = await Promise.all([
     api('/admin'),
     api(`/admin/users?limit=200&q=${encodeURIComponent(adminUsersQuery.q)}&status=${encodeURIComponent(adminUsersQuery.status)}&tier=${encodeURIComponent(adminUsersQuery.tier || '')}`),
     api('/admin/vouchers'),
     api('/admin/finance'),
     api('/admin/audit?limit=100'),
-    api('/admin/health')
+    api('/admin/health'),
+    api('/admin/vast').catch(() => null)
   ]);
-  adminData = overview; adminUsers = users; adminVouchers = vouchers; adminFinance = finance; adminAudit = audit; adminHealth = healthData;
+  adminData = overview; adminUsers = users; adminVouchers = vouchers; adminFinance = finance; adminAudit = audit; adminHealth = healthData; adminVast = vastData;
   lastAdminHealthFetch = Date.now();
 }
 
@@ -2592,6 +2632,27 @@ document.addEventListener('click', async e => {
       case 'studio-mic': await toggleStudioMic(); break;
       case 'preview-start': previewUserStopped = false; previewError = ''; await startPreviewVideo(); break;
       case 'preview-stop': previewUserStopped = true; stopPreviewVideo(); render(); break;
+      case 'vast-on': case 'vast-off': case 'vast-warmup': case 'vast-refresh': {
+        const map = { 'vast-on': 'on', 'vast-off': 'off', 'vast-warmup': 'warmup', 'vast-refresh': 'refresh' };
+        adminVast = await api('/admin/vast/action', { action: map[a] });
+        gpuStatus = adminVast; updateHeader(); toast(`GPU ${adminVast.state || 'updated'}`); render(); break;
+      }
+      case 'vast-send-code': {
+        const r = await api('/admin/vast/action', { action: 'send-code' });
+        toast(r.ok ? 'Vast 2FA code sent to your email' : (r.error || 'Could not send code')); break;
+      }
+      case 'vast-verify': {
+        const code = ($('vast-code')?.value || '').trim();
+        if (!code) { toast('Enter the Vast 2FA code'); break; }
+        const r = await api('/admin/vast/action', { action: 'verify', code });
+        if (r.ok) { toast('Vast 2FA verified'); adminVast = r.status || await api('/admin/vast'); gpuStatus = adminVast; updateHeader(); render(); }
+        else toast(r.error || 'Invalid code');
+        break;
+      }
+      case 'vast-save': {
+        adminVast = await api('/admin/vast/action', { action: 'config', autoStopMinutes: Number($('vast-auto-stop')?.value || 10), userLimitMinutes: Number($('vast-user-limit')?.value || 15) });
+        gpuStatus = adminVast; updateHeader(); toast('GPU limits saved'); render(); break;
+      }
       case 'preview-face-upload': $('face-upload')?.click(); break;
       case 'pick-face-file': $('face-upload')?.click(); break;
       case 'pick-voice-file': $('voice-upload')?.click(); break;
@@ -2836,6 +2897,8 @@ async function boot() {
     }
     await refreshHealth();
     await Promise.all([refreshMe(), refreshCalls(), refreshContacts()]);
+    await refreshGpuStatus();
+    setInterval(() => { refreshGpuStatus().catch(() => {}); }, 15000);
     await resumeVideoSession();
     ambient = new AmbientEngine($('ambient'));
     ambient.setEnabled(ambient.enabled);

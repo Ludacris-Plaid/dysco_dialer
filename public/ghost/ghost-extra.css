@@ -506,3 +506,18 @@ body.video-live .vf-root{z-index:100}
 .preview-placeholder{padding:20px;text-align:center;color:var(--muted);font:11px var(--mono);line-height:1.6}
 .preset-pill{flex:0 0 auto;padding:6px 10px;border:1px solid #3d3552;border-radius:20px;background:rgba(20,18,34,.85);color:#d9cff0;font:10px var(--mono);letter-spacing:.4px;white-space:nowrap}
 @media(max-width:500px){.preview-stage{min-height:240px;max-height:50dvh}.preview-lab .formrow{align-items:stretch}.preview-lab select{flex:1;min-width:120px}}
+
+/* GPU status badge + preview app grid */
+.gpu-badge{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;border:1px solid #3a364a;border-radius:5px;font:9px var(--mono);letter-spacing:.5px;color:var(--muted);background:rgba(12,14,22,.72);white-space:nowrap;vertical-align:middle}
+.gpu-badge i{width:7px;height:7px;border-radius:50%;background:#6b7082;display:inline-block}
+.gpu-badge[data-state="online"]{color:#67dfd9;border-color:#2d6e6b}.gpu-badge[data-state="online"] i{background:#67dfd9;box-shadow:0 0 7px #67dfd9}
+.gpu-badge[data-state="warming"]{color:#ffd58a;border-color:#7a5a2a}.gpu-badge[data-state="warming"] i{background:#ffd58a;box-shadow:0 0 7px #ffd58a;animation:pulse 1s infinite}
+.gpu-badge[data-state="auth"]{color:#d9c9ff;border-color:#5a4a82}.gpu-badge[data-state="auth"] i{background:#b98aff}
+.gpu-badge[data-state="error"]{color:#ff9cb4;border-color:#5b2a3a}.gpu-badge[data-state="error"] i{background:#ff9cb4}
+.app-feed-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:7px;width:100%;max-width:100%;margin-top:8px}
+.app-chip{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;padding:5px 8px;border:1px solid #3d3552;border-radius:8px;background:rgba(20,18,34,.85);color:#d9cff0;font:10px var(--mono);letter-spacing:.3px}
+.app-sym{width:22px;height:22px;flex:0 0 auto;display:grid;place-items:center;border-radius:6px;background:rgba(185,138,255,.14);border:1px solid rgba(185,138,255,.3);font:700 8px var(--mono);color:#eadfff}
+.app-chip>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preview-lab,.preview-lab .formrow{min-width:0;max-width:100%}
+@media(max-width:500px){.app-feed-grid{grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:6px}.top-right .gpu-badge{padding:3px 5px;font-size:8px}}
+@media(max-width:380px){.gpu-badge{font-size:0;padding:4px 5px}.gpu-badge i{width:8px;height:8px}}

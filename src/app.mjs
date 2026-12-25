@@ -12,6 +12,7 @@ import {
   verifyIpn, verifySessionToken, sessionToken, uuid, bill
 } from './core.mjs';
 import { publicCall, httpError } from './repository.mjs';
+import { createVastManager } from './vast.mjs';
 
 const publicDir = resolve(fileURLToPath(new URL('../public', import.meta.url)));
 const MIME = {
@@ -83,6 +84,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
   const publicUser = user => ({
     id: user.id, name: user.name, telegram_id: user.telegram_id, locked_caller_id: user.locked_caller_id || null, locked_destination: user.locked_destination || null,
     admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer'
+  });
+  const vast = createVastManager({
+    apiKey: config.vast?.apiKey || '', instanceId: config.vast?.instanceId || '', tfaKey: config.vast?.tfaKey || '',
+    statePath: config.vast?.statePath || '', userLimitMinutes: config.vast?.userLimitMinutes || 15, autoStopMinutes: config.vast?.autoStopMinutes || 10
   });
   const uploadsDir = resolve(config.uploadsDir || resolve(process.cwd(), 'uploads'));
   const execFileAsync = promisify(execFile);
@@ -598,6 +603,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       res.writeHead(200, { 'Content-Type': photo.type, 'Content-Length': photo.body.length, 'Cache-Control': 'private, max-age=3600' });
       return res.end(photo.body);
     }
+    if (path === '/api/video/gpu-status' && method === 'GET') return sendJson(res, 200, vast.publicStatus(user.id));
     if (path === '/api/cnam' && method === 'GET') {
       const raw = digitsOfCnam(url.searchParams.get('number') || '');
       let q10 = null;
@@ -734,6 +740,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (path === '/api/video/preview' && method === 'POST') {
         const body = await readBody(req);
         if (!config.faceEngineUrl) throw httpError('Face engine is not configured', 503);
+        if (vast.isOn() && vast.remainingSeconds(user.id) < 10) throw httpError(`Daily GPU trial limit reached (${vast.publicStatus(user.id).userLimitMinutes} min). Try again tomorrow.`, 429);
         const row = (await repo.pool.query(
           'select id,label,storage_path,mime from video_face_models where id=$1 and enabled and (tenant_id is null or tenant_id=$2)',
           [String(body.faceModelId || ''), user.tenant_id]
@@ -750,7 +757,8 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         } catch { throw httpError('Face engine offline', 503); }
         const data = await engineRes.json().catch(() => ({}));
         if (!engineRes.ok || !data.previewId) throw httpError(data.error || 'Face preview failed', 502);
-        return sendJson(res, 200, { previewId: data.previewId, size: data.size || [480, 640] });
+        if (vast.isOn()) { vast.touch(); vast.addUsage(user.id, 20); }
+        return sendJson(res, 200, { previewId: data.previewId, size: data.size || [480, 640], gpu: vast.publicStatus(user.id) });
       }
       const previewStream = path.match(/^\/api\/video\/preview\/([\w]+)\/stream$/);
       if (previewStream && method === 'GET') {
@@ -877,7 +885,9 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       }
       if (path === '/api/video/sessions' && method === 'POST') {
         const body = await readBody(req);
+        if (vast.isOn() && vast.remainingSeconds(user.id) < 60) throw httpError(`Daily GPU trial limit reached (${vast.publicStatus(user.id).userLimitMinutes} min). Try again tomorrow.`, 429);
         const session = await repo.allocateVideoSession(user, { app: body.app || 'telegram', preset: body.preset || null, faceModelId: body.faceModelId || null, voiceModelId: body.voiceModelId || null });
+        if (vast.isOn()) { vast.touch(); vast.addUsage(user.id, 60); }
         return sendJson(res, 201, { ...repo.videoPublic(session), host_url: config.videoHostUrl || null });
       }
       const videoSession = path.match(/^\/api\/video\/sessions\/([\w-]+)$/);
@@ -991,6 +1001,18 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
           actorId: user.id, label: body.label, engine: body.engine, ref: body.ref, tenantId: body.tenantId || null
         }));
       }
+      if (path === '/api/admin/vast' && method === 'GET') return sendJson(res, 200, await vast.status());
+      if (path === '/api/admin/vast/action' && method === 'POST') {
+        const body = await readBody(req);
+        const action = String(body.action || '');
+        if (action === 'on' || action === 'warmup') return sendJson(res, 200, await vast.start());
+        if (action === 'off') return sendJson(res, 200, await vast.stop());
+        if (action === 'refresh') return sendJson(res, 200, await vast.status());
+        if (action === 'send-code') return sendJson(res, 200, await vast.sendEmailCode());
+        if (action === 'verify') return sendJson(res, 200, await vast.verifyCode({ code: body.code, methodType: body.methodType || 'email' }));
+        if (action === 'config') return sendJson(res, 200, vast.setConfig({ autoStopMinutes: body.autoStopMinutes, userLimitMinutes: body.userLimitMinutes }));
+        throw httpError('Unknown vast action', 400);
+      }
       if (path === '/api/admin/settings' && method === 'GET') return sendJson(res, 200, await repo.getSettings());
       if (path === '/api/admin/settings' && method === 'POST') {
         const body = await readBody(req);
@@ -1099,5 +1121,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
   });
 
+  const vastIdleTimer = setInterval(() => { vast.checkIdle().catch(() => {}); }, 30000);
+  vastIdleTimer.unref?.();
   return { server, syncOrderById, syncCdr, isAdmin, publicUser, publicOrder };
 }
