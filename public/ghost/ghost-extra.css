@@ -521,3 +521,13 @@ body.video-live .vf-root{z-index:100}
 .preview-lab,.preview-lab .formrow{min-width:0;max-width:100%}
 @media(max-width:500px){.app-feed-grid{grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:6px}.top-right .gpu-badge{padding:3px 5px;font-size:8px}}
 @media(max-width:380px){.gpu-badge{font-size:0;padding:4px 5px}.gpu-badge i{width:8px;height:8px}}
+
+/* Preview inside Video Studio + single-row footer nav */
+.preview-apps{margin-top:6px;font:9px var(--mono);color:var(--muted);width:100%}
+.preview-apps summary{cursor:pointer;color:#b9a8d6;font:9px var(--mono);letter-spacing:.6px;text-transform:uppercase;outline:none}
+.preview-apps .app-feed-grid{margin-top:6px;max-height:190px;overflow:auto;padding-right:2px}
+footer{flex-wrap:nowrap}
+footer #nav{display:flex;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;max-width:100%}
+footer #nav::-webkit-scrollbar{display:none}
+footer nav button{flex:0 0 auto}
+@media(max-width:800px){footer .footer-tools{display:none}footer{justify-content:center}footer #nav{justify-content:space-around;width:100%}}

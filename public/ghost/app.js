@@ -750,7 +750,7 @@ function updateHeader() {
 }
 function updateNav() {
   const nav = $('nav'); if (!nav) return;
-  const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet'], ['preview', 'record', 'Preview'], ['profile', 'settings', 'Profile']];
+  const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet'], ['profile', 'settings', 'Profile']];
   if (me?.admin) entries.push(['admin', 'settings', 'Admin']);
   nav.innerHTML = entries.map(([id, glyph, label]) => `<button data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${icon(glyph)}${label}</button>`).join('');
 }
@@ -794,6 +794,7 @@ function render() {
   document.body.classList.toggle('video-studio', studioActive);
   document.body.classList.toggle('video-live', tab === 'dialer' && Boolean(videoSession) && !current);
   if (!studioActive && tab !== 'preview' && studioMic) stopStudioMic();
+  if (!studioActive && tab !== 'preview' && previewStreamId) stopPreviewVideo();
   const main = $('main'); if (!main) return;
   if (tab === 'dialer') main.innerHTML = current ? callScreen() : videoSession ? videoScreen() : postCall ? postCallScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
@@ -918,9 +919,10 @@ function studioPreviewPane() {
   const sel = studioFaceSelection();
   const voice = videoVoices.find(m => m.id === studioVoiceId) || videoVoices[0] || null;
   const vlabel = studioVoiceRef.trim() || voice?.label || 'no voice';
+  const liveUrl = previewStreamId ? `${API_BASE}/video/preview/${encodeURIComponent(previewStreamId)}/stream?token=${encodeURIComponent(token || '')}` : '';
   return `<div class="studio-preview">
-    <div class="preview-head between"><span class="overline">Camera preview</span><span class="row" style="gap:5px"><span class="chip cyan">${side}</span><span class="chip ${studioMic ? 'green' : ''}">${studioMic ? 'MIC TEST' : 'MIC OFF'}</span></span></div>
-    <div class="preview-frame" id="studio-preview-media">${studioPreviewMediaHtml()}</div>
+    <div class="preview-head between"><span class="overline">Camera preview</span><span class="row" style="gap:5px"><span class="chip cyan">${side}</span><span class="chip ${previewStreamId ? 'green' : ''}">${previewStreamId ? 'LIVE DEEPFAKE' : previewStarting ? 'STARTING' : 'IDLE'}</span></span></div>
+    <div class="preview-frame" id="studio-preview-media">${liveUrl ? `<img class="preview-media" src="${esc(liveUrl)}" alt="Live deepfake preview" draggable="false">` : studioPreviewMediaHtml()}</div>
     <div class="preview-meta">
       <div><small>Face</small><strong id="studio-preview-name">${esc(sel.label)}</strong></div>
       <div><small>Voice</small><strong id="studio-preview-voice">${esc(vlabel)}</strong></div>
@@ -929,7 +931,12 @@ function studioPreviewPane() {
       <div class="studio-mic-meter"><i id="studio-mic-bar"></i></div>
       <span id="studio-mic-status" class="small muted">mic off</span>
       <button class="ghost small-btn" data-action="studio-mic">${studioMic ? 'Stop mic test' : 'Test mic'}</button>
+      <button class="ghost small-btn" data-action="voice-preview" data-id="${esc(voice?.id || '')}" ${!voice ? 'disabled' : ''}>▶ Voice</button>
     </div>
+    <details class="preview-apps">
+      <summary>Apps receiving this feed · ${videoPresets.length}</summary>
+      <div class="app-feed-grid">${videoPresets.map(p => `<span class="app-chip" title="${esc(p.label)}"><span class="app-sym">${esc(appSymbol(p))}</span><span>${esc(p.label)}</span></span>`).join('')}</div>
+    </details>
   </div>`;
 }
 function studioControls() {
@@ -2385,8 +2392,8 @@ async function refreshVideoModels() {
   videoVoices = await api('/video/voices').catch(() => []);
   videoPresets = await api('/video/presets').catch(() => []);
   if (videoPresets.length && !videoPresets.some(p => p.key === videoPresetKey)) videoPresetKey = (videoPresets.find(p => p.category === 'call') || videoPresets[0]).key;
-  if (!studioFaceId || !videoModels.some(m => m.id === studioFaceId)) studioFaceId = videoModels[0]?.id || '';
-  if (!studioVoiceId || !videoVoices.some(m => m.id === studioVoiceId)) studioVoiceId = videoVoices[0]?.id || '';
+  if (!studioFaceId || !videoModels.some(m => m.id === studioFaceId)) studioFaceId = (videoModels.find(m => m.has_file) || videoModels[0])?.id || '';
+  if (!studioVoiceId || !videoVoices.some(m => m.id === studioVoiceId)) studioVoiceId = (videoVoices.find(m => m.has_file) || videoVoices[0])?.id || '';
 }
 async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
@@ -2560,6 +2567,14 @@ function bindRendered() {
     if (!previewStreamId && !previewStarting && !previewError && !previewUserStopped && face) startPreviewVideo();
     return;
   }
+  if (tab === 'dialer' && videoMode && !current && !videoSession && !postCall) {
+    const faces = videoModels.filter(m => m.has_file);
+    const face = faces.find(m => m.id === studioFaceId) || faces.find(m => m.id === previewFaceId) || faces[0] || null;
+    if (face) {
+      if (previewFaceId !== face.id) { if (previewStreamId) stopPreviewVideo(); previewFaceId = face.id; previewUserStopped = false; previewError = ''; }
+      if (!previewStreamId && !previewStarting && !previewError && !previewUserStopped) startPreviewVideo();
+    }
+  }
   if (tab === 'wallet') {
     for (const o of openInvoices()) if (o.address) renderQr(o.address, `order-qr-${o.id}`);
   }
@@ -2656,7 +2671,7 @@ document.addEventListener('click', async e => {
       case 'preview-face-upload': $('face-upload')?.click(); break;
       case 'pick-face-file': $('face-upload')?.click(); break;
       case 'pick-voice-file': $('voice-upload')?.click(); break;
-      case 'studio-pick-face': studioFaceId = id; updateStudioPreview(); render(); break;
+      case 'studio-pick-face': studioFaceId = id; previewFaceId = id; previewUserStopped = false; previewError = ''; if (previewStreamId) stopPreviewVideo(); updateStudioPreview(); render(); break;
       case 'studio-pick-voice': studioVoiceId = id; updateStudioPreview(); render(); break;
       case 'voice-preview': previewVoice(id); break;
       case 'video-face-delete': {
@@ -2859,7 +2874,7 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'preview-face') { previewFaceId = e.target.value; previewUserStopped = false; previewError = ''; if (previewStreamId) stopPreviewVideo(); render(); return; }
   if (e.target.id === 'preview-voice') { previewVoiceId = e.target.value; render(); return; }
   if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); }
-  if (e.target.id === 'studio-face') { studioFaceId = e.target.value; updateStudioPreview(); }
+  if (e.target.id === 'studio-face') { studioFaceId = e.target.value; previewFaceId = studioFaceId; previewUserStopped = false; previewError = ''; if (previewStreamId) stopPreviewVideo(); updateStudioPreview(); render(); }
   if (e.target.id === 'studio-voice') { studioVoiceId = e.target.value; updateStudioPreview(); }
   if (e.target.id === 'video-model' && videoSession?.id) {
     try {
