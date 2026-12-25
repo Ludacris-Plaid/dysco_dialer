@@ -163,6 +163,7 @@ function setupTelegram() {
   if (!tg) return;
   try {
     tg.ready(); tg.expand(); tg.setHeaderColor?.('#080d18'); tg.setBackgroundColor?.('#080d18');
+    try { tg.lockOrientation?.(); } catch {}
     tg.onEvent?.('backButtonClicked', async () => {
       if (current && !current.ended_at) {
         if (await confirmDialog('End the active call?')) await endCall();

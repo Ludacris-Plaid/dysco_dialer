@@ -123,3 +123,7 @@ input[type=range]{padding:0;accent-color:var(--mint);background:transparent;bord
 #toast.show{opacity:1;transform:translate(-50%,0)}
 @media(max-width:360px){.keypad{gap:7px}.key{min-height:49px}.amount{font-size:25px}.controls button{font-size:10px}.package-grid{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* Mobile zoom / rotation hardening */
+html,body{touch-action:manipulation;overscroll-behavior:none;-webkit-text-size-adjust:100%;overflow-x:hidden}
+button,input,select,textarea{touch-action:manipulation}

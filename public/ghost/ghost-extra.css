@@ -531,3 +531,7 @@ footer #nav{display:flex;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;m
 footer #nav::-webkit-scrollbar{display:none}
 footer nav button{flex:0 0 auto}
 @media(max-width:800px){footer .footer-tools{display:none}footer{justify-content:center}footer #nav{justify-content:space-around;width:100%}}
+
+/* Mobile zoom / rotation hardening */
+html,body{touch-action:manipulation;overscroll-behavior:none;-webkit-text-size-adjust:100%;overflow-x:hidden}
+button,input,select,textarea,.key,.dial-input{touch-action:manipulation}

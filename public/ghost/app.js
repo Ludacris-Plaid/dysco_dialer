@@ -519,6 +519,7 @@ function setupTelegram() {
   if (!tg) return;
   try {
     tg.ready(); tg.expand(); tg.setHeaderColor?.('#090b10'); tg.setBackgroundColor?.('#090b10');
+    try { tg.lockOrientation?.(); } catch {}
     tg.onEvent?.('backButtonClicked', async () => {
       if (tab !== 'dialer') { go('dialer'); return; }
       if (current && !current.ended_at) {
