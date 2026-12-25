@@ -421,23 +421,23 @@ body.video-live .vf-root{z-index:100}
 @media (max-width:520px), (max-height:720px){
   body.call-page .top,body.call-page footer{display:none!important}
   body.call-page .shell{height:100dvh;min-height:100dvh;display:block}
-  body.call-page main{height:100dvh;padding:8px 10px max(10px,env(safe-area-inset-bottom));overflow-y:auto;-webkit-overflow-scrolling:touch;justify-content:flex-start}
-  body.call-page .active-call{padding:4px 0;gap:7px;justify-content:flex-start;min-height:0}
-  body.call-page .active-call>.panel{padding:8px 10px}
-  body.call-page .active-call h1{font-size:18px;margin:2px 0}
-  body.call-page .active-call .overline{font-size:8px}
-  body.call-page .call-meta{gap:2px;margin:2px 0}
-  body.call-page .timer{font-size:27px;letter-spacing:1.5px}
-  body.call-page .scope.iris-scope{height:clamp(66px,11dvh,104px);margin:2px 0}
-  body.call-page .scope-metrics{gap:4px;margin:2px 0 4px}
-  body.call-page .scope-metrics .metric{padding:4px 4px}
-  body.call-page .scope-metrics .metric strong{font-size:11px}
-  body.call-page .scope-metrics .metric small{font-size:7px}
-  body.call-page .call-controls{gap:5px;margin:4px 0}
-  body.call-page .call-controls button{min-height:34px;font-size:10px;padding:4px 5px}
-  body.call-page .active-call .danger.wide{height:48px;min-height:48px;font-size:12px;letter-spacing:.8px;margin-top:4px;position:sticky;bottom:0;z-index:8;box-shadow:0 -6px 22px #000a,0 0 20px #9d5dff26}
-  body.call-page .call-overlays{bottom:10px;max-height:46dvh}
-  body.call-page .active-call .keypad .key{height:36px;font-size:16px}
+  body.call-page main{height:100dvh;padding:10px 11px max(12px,env(safe-area-inset-bottom));overflow-y:auto;-webkit-overflow-scrolling:touch;justify-content:flex-start}
+  body.call-page .active-call{padding:8px 0;gap:10px;justify-content:flex-start;min-height:0}
+  body.call-page .active-call>.panel{padding:11px 12px}
+  body.call-page .active-call h1{font-size:20px;margin:4px 0}
+  body.call-page .active-call .overline{font-size:9px}
+  body.call-page .call-meta{gap:4px;margin:4px 0}
+  body.call-page .timer{font-size:32px;letter-spacing:2px}
+  body.call-page .scope.iris-scope{height:clamp(84px,13.5dvh,128px);margin:4px 0}
+  body.call-page .scope-metrics{gap:5px;margin:4px 0 6px}
+  body.call-page .scope-metrics .metric{padding:5px 5px}
+  body.call-page .scope-metrics .metric strong{font-size:12.5px}
+  body.call-page .scope-metrics .metric small{font-size:8px}
+  body.call-page .call-controls{gap:6px;margin:6px 0}
+  body.call-page .call-controls button{min-height:40px;font-size:11px;padding:5px 6px}
+  body.call-page .active-call .danger.wide{height:52px;min-height:52px;font-size:13px;letter-spacing:.8px;margin-top:6px;position:sticky;bottom:0;z-index:8;box-shadow:0 -6px 22px #000a,0 0 20px #9d5dff26}
+  body.call-page .call-overlays{bottom:12px;max-height:48dvh}
+  body.call-page .active-call .keypad .key{height:42px;font-size:18px}
 }
 
 /* Invoice cards, countdown, QR animation, link, spinner */
