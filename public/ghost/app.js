@@ -47,6 +47,7 @@ let videoPresets = [], videoPresetKey = 'telegram';
 let videoSheet = '';
 let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
 let studioMic = null;
+let previewFaceId = '', previewVoiceId = '', previewStreamId = null, previewStarting = false, previewError = '', previewUserStopped = false;
 const VIDEO_FX_KEY = 'dysco-video-fx';
 try { const saved = JSON.parse(localStorage.getItem(VIDEO_FX_KEY) || 'null'); if (saved && typeof saved === 'object') fxSettings = { ...fxSettings, ...saved }; } catch {}
 let videoAudio = null;
@@ -730,7 +731,7 @@ function updateHeader() {
 }
 function updateNav() {
   const nav = $('nav'); if (!nav) return;
-  const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet'], ['profile', 'settings', 'Profile']];
+  const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet'], ['preview', 'record', 'Preview'], ['profile', 'settings', 'Profile']];
   if (me?.admin) entries.push(['admin', 'settings', 'Admin']);
   nav.innerHTML = entries.map(([id, glyph, label]) => `<button data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${icon(glyph)}${label}</button>`).join('');
 }
@@ -773,11 +774,12 @@ function render() {
   const studioActive = tab === 'dialer' && videoMode && !current && !videoSession && !postCall;
   document.body.classList.toggle('video-studio', studioActive);
   document.body.classList.toggle('video-live', tab === 'dialer' && Boolean(videoSession) && !current);
-  if (!studioActive && studioMic) stopStudioMic();
+  if (!studioActive && tab !== 'preview' && studioMic) stopStudioMic();
   const main = $('main'); if (!main) return;
   if (tab === 'dialer') main.innerHTML = current ? callScreen() : videoSession ? videoScreen() : postCall ? postCallScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
   else if (tab === 'wallet') main.innerHTML = walletView();
+  else if (tab === 'preview') main.innerHTML = previewView();
   else if (tab === 'profile') main.innerHTML = profileView();
   else if (tab === 'admin') main.innerHTML = adminView();
   else main.innerHTML = '';
@@ -933,7 +935,7 @@ function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
       <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      ${videoMode ? `${studioPreviewPane()}${presetPanel()}${studioControls()}` : `<div class="field-stack" data-field-wrap="caller">
+      ${videoMode ? `<div class="experimental-banner">EXPERIMENTAL · Deepfake video and voice. Use at your own risk.</div>${studioPreviewPane()}${presetPanel()}${studioControls()}` : `<div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
           <div class="input-wrap">
@@ -1281,6 +1283,7 @@ function videoScreen() {
         ${v.voice_model_label ? `<span class="vf-meta">VOICE ${esc(v.voice_model_label)}</span>` : ''}
         ${rate > 0 ? `<span class="vf-meta">${rate} DTK/MIN</span>` : ''}
       </div>
+      <div class="vf-exp">EXPERIMENTAL · USE AT YOUR OWN RISK</div>
       ${state !== 'ready' && state !== 'failed' ? `<div class="vf-boot"><p>${esc(bootMsg || (v.mode === 'kyc' ? 'Complete verification on the Android screen.' : 'Start the call from the app on the Android screen.'))}</p>${state === 'pairing' ? `<button class="primary" data-action="video-ready">Linked, continue</button>` : ''}</div>` : ''}
     </div>
     <div class="vf-dock-wrap">
@@ -1479,6 +1482,9 @@ async function uploadFaceFile(file) {
     if (!res.ok) throw Error(data.error || 'Upload failed');
     await refreshVideoModels();
     studioFaceId = data.id || studioFaceId;
+    previewFaceId = data.id || previewFaceId;
+    previewUserStopped = false; previewError = '';
+    if (previewStreamId) stopPreviewVideo();
     updateStudioPreview();
     toast('Face image added to library');
     render();
@@ -1501,6 +1507,67 @@ async function uploadVoiceFile(file) {
     render();
   } catch (error) { toast(error.message || 'Upload failed'); }
 }
+function previewView() {
+  const faces = videoModels.filter(m => m.has_file);
+  const voices = videoVoices.filter(m => m.has_file);
+  const face = faces.find(m => m.id === previewFaceId) || faces[0] || null;
+  const voice = voices.find(m => m.id === previewVoiceId) || voices[0] || null;
+  const liveUrl = previewStreamId ? `${API_BASE}/video/preview/${encodeURIComponent(previewStreamId)}/stream?token=${encodeURIComponent(token || '')}` : '';
+  return head('Preview', 'Deepfake camera + audio preview')
+    + `<div class="experimental-banner">EXPERIMENTAL · Deepfake video and voice are experimental. Use at your own risk.</div>
+      <div class="grid">
+        <div class="panel preview-lab">
+          <div class="between"><h2>Camera preview</h2>${previewStreamId ? '<span class="chip cyan">LIVE FEED</span>' : previewStarting ? '<span class="chip amber"><span class="spinner"></span> STARTING</span>' : '<span class="chip">IDLE</span>'}</div>
+          <div class="preview-stage">
+            ${previewStreamId ? `<img id="preview-live" src="${esc(liveUrl)}" alt="Deepfake camera preview" draggable="false">` : previewError ? `<div class="preview-placeholder">${esc(previewError)}</div>` : `<div class="preview-placeholder">Select an uploaded face image to preview the camera output.</div>`}
+          </div>
+          <div class="formrow" style="margin-top:8px">
+            <label for="preview-face">Face</label>
+            <select id="preview-face">${faces.length ? faces.map(m => `<option value="${esc(m.id)}" ${m.id === face?.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('') : '<option value="">No uploaded faces</option>'}</select>
+            <button class="ghost small-btn" data-action="preview-face-upload">Upload image</button>
+            <input type="file" id="face-upload" accept="image/jpeg,image/png,image/webp" hidden>
+            ${previewStreamId ? '<button class="ghost small-btn" data-action="preview-stop">Stop preview</button>' : `<button class="ghost small-btn" data-action="preview-start" ${!face ? 'disabled' : ''}>Start preview</button>`}
+          </div>
+          <div class="small muted" style="margin-top:6px">This is the exact camera feed injected into Android apps: Lens, Telegram, WhatsApp, Meet and every preset below.</div>
+        </div>
+        <div class="panel">
+          <h2>Audio preview</h2>
+          <div class="small muted">Target voice profile used by the voice converter.</div>
+          <div class="formrow" style="margin-top:8px">
+            <label for="preview-voice">Voice</label>
+            <select id="preview-voice">${voices.length ? voices.map(m => `<option value="${esc(m.id)}" ${m.id === voice?.id ? 'selected' : ''}>${esc(m.label)}${m.duration_ms ? ` · ${(m.duration_ms / 1000).toFixed(1)}s` : ''}</option>`).join('') : '<option value="">No uploaded voices</option>'}</select>
+            <button class="ghost small-btn" data-action="voice-preview" data-id="${esc(voice?.id || '')}" ${!voice ? 'disabled' : ''}>▶ Play voice sample</button>
+          </div>
+          <div class="formrow" style="margin-top:10px"><button class="ghost small-btn" data-action="studio-mic">${studioMic ? 'Stop mic test' : 'Test mic'}</button><span id="studio-mic-status" class="small muted">mic off</span></div>
+          <div class="studio-mic-meter" style="margin-top:6px"><i id="studio-mic-bar"></i></div>
+          <div class="small muted" style="margin-top:8px">Live mic is processed through Voice FX + uploaded voice profile when a session starts.</div>
+          ${videoFxControls()}
+        </div>
+      </div>
+      <div class="panel" style="margin-top:14px">
+        <h2>Apps receiving this feed</h2>
+        <div class="preset-scroll">${videoPresets.map(p => `<span class="preset-pill">${esc(p.label)}</span>`).join('')}</div>
+        <p class="mini-note">The same deepfake camera and voice feed is used in every app above when launched from Video mode.</p>
+      </div>`;
+}
+async function startPreviewVideo() {
+  if (previewStarting || previewStreamId) return;
+  const faces = videoModels.filter(m => m.has_file);
+  const face = faces.find(m => m.id === previewFaceId) || faces[0] || null;
+  if (!face) { previewError = 'Upload a face image in Video Studio first'; render(); return; }
+  previewFaceId = face.id;
+  previewStarting = true; previewError = ''; render();
+  try {
+    const res = await api('/video/preview', { faceModelId: face.id });
+    previewStreamId = res.previewId;
+  } catch (error) { previewError = error.message || 'Preview unavailable'; }
+  finally { previewStarting = false; render(); }
+}
+function stopPreviewVideo() {
+  const id = previewStreamId; previewStreamId = null;
+  if (id) api(`/video/preview/${id}/stop`, {}).catch(() => {});
+}
+
 async function startVideoSession() {
   if (busy) return;
   if (!config?.videoEnabled) return toast('Video calls are not enabled on this server');
@@ -2315,7 +2382,8 @@ async function loadAdmin() {
 
 async function go(nextTab) {
   if (nextTab !== 'dialer') { clearTimeout(postCallTimer); postCall = null; postCallTimer = null; if (videoAudio) stopVideoAudio(); }
-  if (nextTab === 'dialer') await refreshVideoModels();
+  if (nextTab !== 'preview') { if (previewStreamId) stopPreviewVideo(); previewUserStopped = false; }
+  if (nextTab === 'dialer' || nextTab === 'preview') await refreshVideoModels();
   if (current && !current.ended_at) {
     tab = nextTab; render(); return;
   }
@@ -2324,6 +2392,13 @@ async function go(nextTab) {
     if (tab === 'dialer') { await refreshMe(); await refreshCalls(); }
     else if (tab === 'stats') { await refreshCalls(); render(); }
     else if (tab === 'wallet') { await refreshMe(); await loadWalletData(); render(); if (openInvoices().length) startOrderPolling(); }
+    else if (tab === 'preview') {
+      const faces = videoModels.filter(m => m.has_file);
+      const voices = videoVoices.filter(m => m.has_file);
+      if (!previewFaceId || !faces.some(m => m.id === previewFaceId)) previewFaceId = faces[0]?.id || '';
+      if (!previewVoiceId || !voices.some(m => m.id === previewVoiceId)) previewVoiceId = voices[0]?.id || '';
+      previewError = ''; previewUserStopped = false; render();
+    }
     else if (tab === 'profile') { await refreshMe(); await refreshContacts(); await refreshRecordings(); render(); }
     else if (tab === 'admin') { await loadAdmin(); render(); }
   } catch (error) { toast(error.message); render(); }
@@ -2438,6 +2513,13 @@ function openStatus() {
 }
 
 function bindRendered() {
+  if (tab === 'preview') {
+    const faces = videoModels.filter(m => m.has_file);
+    const face = faces.find(m => m.id === previewFaceId) || faces[0] || null;
+    if (face && face.id !== previewFaceId) previewFaceId = face.id;
+    if (!previewStreamId && !previewStarting && !previewError && !previewUserStopped && face) startPreviewVideo();
+    return;
+  }
   if (tab === 'wallet') {
     for (const o of openInvoices()) if (o.address) renderQr(o.address, `order-qr-${o.id}`);
   }
@@ -2508,6 +2590,9 @@ document.addEventListener('click', async e => {
       case 'video-preset': videoPresetKey = v; haptic(); render(); break;
       case 'video-sheet': videoSheet = (videoSheet === v ? '' : v); haptic(); render(); break;
       case 'studio-mic': await toggleStudioMic(); break;
+      case 'preview-start': previewUserStopped = false; previewError = ''; await startPreviewVideo(); break;
+      case 'preview-stop': previewUserStopped = true; stopPreviewVideo(); render(); break;
+      case 'preview-face-upload': $('face-upload')?.click(); break;
       case 'pick-face-file': $('face-upload')?.click(); break;
       case 'pick-voice-file': $('voice-upload')?.click(); break;
       case 'studio-pick-face': studioFaceId = id; updateStudioPreview(); render(); break;
@@ -2710,6 +2795,8 @@ document.addEventListener('input', e => {
 document.addEventListener('change', async e => {
   if (e.target.id === 'face-upload') { const f = e.target.files?.[0]; e.target.value = ''; await uploadFaceFile(f); return; }
   if (e.target.id === 'voice-upload') { const f = e.target.files?.[0]; e.target.value = ''; await uploadVoiceFile(f); return; }
+  if (e.target.id === 'preview-face') { previewFaceId = e.target.value; previewUserStopped = false; previewError = ''; if (previewStreamId) stopPreviewVideo(); render(); return; }
+  if (e.target.id === 'preview-voice') { previewVoiceId = e.target.value; render(); return; }
   if (e.target.id === 'range') { range = e.target.value; pageState.stats = 1; render(); }
   if (e.target.id === 'studio-face') { studioFaceId = e.target.value; updateStudioPreview(); }
   if (e.target.id === 'studio-voice') { studioVoiceId = e.target.value; updateStudioPreview(); }

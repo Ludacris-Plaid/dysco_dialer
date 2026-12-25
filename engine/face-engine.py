@@ -138,6 +138,7 @@ class Handler(BaseHTTPRequestHandler):
             if not info:
                 return self._send(404, {"error": "preview not found"})
             info["clients"] = info.get("clients", 0) + 1
+            info["lastClientAt"] = time.time()
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store, no-cache")
@@ -159,6 +160,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             info["clients"] = max(0, info.get("clients", 0) - 1)
+            info["lastClientAt"] = time.time()
             return None
         self._send(404, {"error": "not found"})
 
@@ -231,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.time()
         count = 0
         while not stop.is_set() and time.time() - t0 < 600:
+            if time.time() - info.get("lastClientAt", info["startedAt"]) > 20:
+                break
             t = time.time() - t0
             scale = 1.0 + 0.012 * math.sin(t * 1.1)
             angle = 1.2 * math.sin(t * 0.8)

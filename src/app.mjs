@@ -2,6 +2,7 @@ import http from 'node:http';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, createReadStream, writeFileSync } from 'node:fs';
 import { writeFile, unlink, mkdtemp, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
@@ -730,6 +731,53 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     if (path.startsWith('/api/video') && config.videoEnabled) {
       if (path === '/api/video/presets' && method === 'GET') return sendJson(res, 200, await repo.listVideoPresets());
+      if (path === '/api/video/preview' && method === 'POST') {
+        const body = await readBody(req);
+        if (!config.faceEngineUrl) throw httpError('Face engine is not configured', 503);
+        const row = (await repo.pool.query(
+          'select id,label,storage_path,mime from video_face_models where id=$1 and enabled and (tenant_id is null or tenant_id=$2)',
+          [String(body.faceModelId || ''), user.tenant_id]
+        )).rows[0];
+        if (!row) throw httpError('Face model not found', 404);
+        if (!row.storage_path || !existsSync(row.storage_path)) throw httpError('Face image file not available; upload an image in Video Studio first', 400);
+        const imageBase64 = readFileSync(row.storage_path).toString('base64');
+        let engineRes;
+        try {
+          engineRes = await fetch(`${config.faceEngineUrl}/preview`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageBase64, mime: row.mime || 'image/jpeg' })
+          });
+        } catch { throw httpError('Face engine offline', 503); }
+        const data = await engineRes.json().catch(() => ({}));
+        if (!engineRes.ok || !data.previewId) throw httpError(data.error || 'Face preview failed', 502);
+        return sendJson(res, 200, { previewId: data.previewId, size: data.size || [480, 640] });
+      }
+      const previewStream = path.match(/^\/api\/video\/preview\/([\w]+)\/stream$/);
+      if (previewStream && method === 'GET') {
+        if (!config.faceEngineUrl) throw httpError('Face engine is not configured', 503);
+        const ac = new AbortController();
+        req.on('close', () => ac.abort());
+        let upstream;
+        try { upstream = await fetch(`${config.faceEngineUrl}/preview/${previewStream[1]}/stream`, { signal: ac.signal }); }
+        catch { throw httpError('Face engine offline', 503); }
+        if (!upstream.ok || !upstream.body) throw httpError('Preview not found', 404);
+        res.writeHead(200, {
+          'Content-Type': upstream.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=frame',
+          'Cache-Control': 'no-store, no-cache', 'Connection': 'keep-alive'
+        });
+        Readable.fromWeb(upstream.body).on('error', () => { try { res.end(); } catch {} }).pipe(res);
+        return;
+      }
+      const previewStop = path.match(/^\/api\/video\/preview\/([\w]+)\/stop$/);
+      if (previewStop && method === 'POST') {
+        if (config.faceEngineUrl) {
+          await fetch(`${config.faceEngineUrl}/preview/stop`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ previewId: previewStop[1] })
+          }).catch(() => {});
+        }
+        return sendJson(res, 200, { ok: true });
+      }
       if (path === '/api/video/models/upload' && method === 'POST') {
         const up = await readUpload(req, url, MAX_IMAGE_BYTES);
         const sniff = sniffImage(up.buf);
