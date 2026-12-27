@@ -90,7 +90,7 @@ Pin the exact route and header precedence with a controlled call to an authorize
 
 ## Call recovery
 
-- Ringing and origination timeouts are bounded by `call_timeout=30`.
+- Ringing and origination timeouts are bounded by `call_timeout=65` and `originate_timeout=65` to cover slow SIPUP Canada early-media and answer delays.
 - Remote answer schedules `sched_api` hard hangup at `max_seconds`.
 - Worker recovers stale jobs, queued calls, missed hangups, and connected calls past cap.
 - A-leg hangup after remote answer kills the B-leg and waits for its hangup event.
