@@ -253,10 +253,15 @@ async function persistentMediaStreamFactory() {
 
 async function ensureRegistered() {
   if (!config.live) return true;
-  if (media.ua && media.registered) return true;
+  if (media.ua && media.registered && media.ua.transport?.state === 'Connected') return true;
   if (media.registerPromise) return media.registerPromise;
   media.registerPromise = (async () => {
     const sip = await import('/vendor.js');
+    if (media.ua) {
+      try { await media.registerer?.unregister(); } catch {}
+      try { await media.ua.stop(); } catch {}
+      media.ua = null; media.registerer = null; media.registered = false;
+    }
     const credentials = await api('/voice/credentials', {});
     const uri = sip.UserAgent.makeURI(`sip:${credentials.username}@${credentials.domain}`);
     if (!uri) throw Error('Invalid SIP identity');
@@ -270,8 +275,11 @@ async function ensureRegistered() {
       sessionDescriptionHandlerFactoryOptions: { peerConnectionConfiguration: { iceServers: credentials.ice_servers || [] } },
       delegate: { onInvite: invite => receiveInvite(invite, sip) }
     });
+    let transportListener = null;
     try {
       await ua.start();
+      transportListener = state => { if (media.ua === ua && state !== 'Connected') media.registered = false; };
+      ua.transport?.stateChange?.addListener(transportListener);
       const registerer = new sip.Registerer(ua);
       registerer.stateChange.addListener(state => {
         if (state === sip.RegistererState.Registered) media.registered = true;
@@ -291,6 +299,7 @@ async function ensureRegistered() {
       media.ua = ua; media.registerer = registerer; media.registered = true;
       return true;
     } catch (error) {
+      if (transportListener) ua.transport?.stateChange?.removeListener(transportListener);
       media.registered = false;
       try { await ua.stop(); } catch {}
       throw error;

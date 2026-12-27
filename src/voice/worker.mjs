@@ -157,7 +157,7 @@ export class CallWorker {
     }
     const stale = (await this.repo.pool.query(
       `select * from calls where ended_at is null and state not in ('ended','review') and (
-         (state in ('queued','connecting','ringing') and coalesce(started_at,updated_at) < now()-interval '60 seconds') or
+         (state in ('queued','connecting','ringing') and coalesce(started_at,updated_at) < now()-interval '120 seconds') or
          (state='connected' and started_at + make_interval(secs=>max_seconds+15) < now()) or
          (state='ending' and updated_at < now()-interval '12 seconds')
        ) limit 30`

@@ -106,6 +106,8 @@ test('FreeSWITCH originate sets requested caller ID on outbound SIP headers', ()
   assert.match(command, /sip_h_P-Asserted-Identity=<sip:\+442071838750@/);
   assert.match(command, /sip_h_Remote-Party-ID=<sip:\+442071838750@/);
   assert.match(command, /export_vars='dysco_call_id,origination_caller_id_number,/);
+  assert.match(command, /call_timeout=65/);
+  assert.match(command, /originate_timeout=65/);
   assert.match(command, /user\/u1234567890abcdef1234@dysco\.local &bridge\(sofia\/gateway\/sipup_01\/12125550148\)$/);
 });
 
