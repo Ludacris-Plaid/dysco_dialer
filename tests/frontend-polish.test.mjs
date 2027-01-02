@@ -8,7 +8,7 @@ test('NANP prefix and dashes are shown progressively but not sent to the API', (
   let draft=DEFAULT_DESTINATION;
   assert.equal(formatDestination(draft),'+1');
   for(const digit of '2025550148') draft=appendDestinationDigit(draft,digit);
-  assert.equal(formatDestination(draft),'+1 202-555-0148');
+  assert.equal(formatDestination(draft),'+1 202 555 0148');
   assert.equal(destinationDraft(formatDestination(draft)),'+12025550148');
   assert.equal(validDestinationNumber(draft),true);
   assert.equal(validDestinationNumber('+1202555'),false);
@@ -27,14 +27,14 @@ test('delete +1 then enter an international number without implicit US rewriting
   assert.equal(validDestinationNumber('+4412345678901234'),false);
 });
 test('backspace removes digits without keeping stale display dashes', () => {
-  assert.equal(formatDestination(deleteDestinationDigit('+1202555')),'+1 202-55');
+  assert.equal(formatDestination(deleteDestinationDigit('+1202555')),'+1 202 55');
   assert.equal(formatDestination(deleteDestinationDigit('+1202')),'+1 20');
   assert.equal(formatDestination(deleteDestinationDigit('+1')),'+');
   assert.equal(appendDestinationDigit('+441234567890123','4'),'+441234567890123');
 });
 test('native Classic input preserves formatting and handles backspacing over a separator', () => {
   const typed=editDestination('+1 2025',7,'+1202','insertText');
-  assert.deepEqual(typed,{draft:'+12025',display:'+1 202-5',caret:8});
+  assert.deepEqual(typed,{draft:'+12025',display:'+1 202 5',caret:8});
   const deleted=editDestination('+1 202555',6,'+1202555','deleteContentBackward');
   assert.equal(deleted.draft,'+120555');
   const replaced=editDestination('+442079460958',13,'+1','insertFromPaste');

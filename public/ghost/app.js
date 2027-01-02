@@ -3,7 +3,7 @@ import { monitorUplink, reconnectMic, watchPackets, prepareVoice, setupClock, de
 import '/ghost/audio.js?v=20270102d';
 import { affordableTalkSeconds, callBudget, readCallNetwork, networkQuality } from '/call-insights.js';
 import { DIALING_REGIONS, dialingRegion, selectDialingPrefix } from '/dialing-regions.js';
-import { DEFAULT_DESTINATION, destinationDraft, formatDestination, appendDestinationDigit, deleteDestinationDigit, isDestinationEmpty, validDestinationNumber } from '/phone-number.js';
+import { DEFAULT_DESTINATION, destinationDraft, formatDestination, appendDestinationDigit, deleteDestinationDigit, isDestinationEmpty, validDestinationNumber } from '/phone-number.js?v=20270102y';
 import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102q';
 import { toPcm48k, pcmToFloat, playbackStart } from '/cloud-audio.js';
 import { bill as voiceBill } from '/voice-billing.js';

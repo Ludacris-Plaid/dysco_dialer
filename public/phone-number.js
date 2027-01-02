@@ -11,7 +11,7 @@ export function formatDestination(value) {
   const draft = destinationDraft(value);
   if (!draft.startsWith('+1') || draft.length <= 2) return draft;
   const digits = draft.slice(2);
-  return '+1 ' + [digits.slice(0, 3), digits.slice(3, 6), digits.slice(6, 10), digits.slice(10)].filter(Boolean).join('-');
+  return '+1 ' + [digits.slice(0, 3), digits.slice(3, 6), digits.slice(6, 10), digits.slice(10)].filter(Boolean).join(' ');
 }
 export function appendDestinationDigit(value, digit) {
   const draft = destinationDraft(value);
