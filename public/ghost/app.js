@@ -915,7 +915,7 @@ function updateHeader() {
 function updateNav() {
   const nav = $('nav'); if (!nav) return;
   const entries = [['dialer', 'call', 'Dialer'], ['stats', 'recents', 'Call stats'], ['wallet', 'contacts', 'Wallet'], ['profile', 'settings', 'Profile']];
-  if (me?.admin) entries.push(['admin', 'settings', 'Admin']);
+  if (me?.admin) entries.push(['admin', 'signal', 'Admin']);
   nav.innerHTML = entries.map(([id, glyph, label]) => `<button data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${icon(glyph)}${label}</button>`).join('');
 }
 function updateSide() {
@@ -1122,6 +1122,21 @@ function activeScriptVersion() {
   const id = scriptJob?.selected_version_id || scriptVersions.find(v => v.selected)?.id;
   return scriptVersions.find(v => v.id === id) || scriptVersions.find(v => v.selected) || null;
 }
+const SCRIPT_QUIPS = [
+  'Generating three versions…','Sharpening the words…','Adding a little menace…','Testing the pauses…',
+  'Keeping the lies consistent…','Polishing the close…','Warming up the silver tongue…','Compiling plausible deniability…',
+  'Checking the fine print for loopholes…','Bribing the cursor with attention…','Running the script through spellcheck…',
+  'Consulting the ghost in the machine…','Routing the call through the panic department…','Applying gentle psychological WD-40…',
+  'Measuring the target’s patience in pixels…','Putting the “social” in social engineering…','Hiding the wires behind a confident smile…',
+  'Practising the concerned-but-professional voice…','Loading the tiny violin…','Tuning the pressure valve…','Making the fine print look friendly…',
+  'Double-checking that nothing sounds like a robot…','Giving the scam a fresh coat of trust…','Rebranding suspicion as customer care…',
+  'Warming the hold music…','Tightening the verbal handcuffs…','Asking the oracle for three angles…','Doing crimes against punctuation…'
+];
+const SCRIPT_LATE_QUIPS = [
+  'Almost ready to ruin someone’s afternoon…','Final touches in the shadows…','Almost there — keep the phone close…',
+  'The model is making suspiciously long eye contact…','Last coat of charm going on now…','Wrapping the script in a very trustworthy trench coat…',
+  'Nearly cooked — do not open the oven…','Final pass: hiding the sharp edges…','One last polish before the performance…'
+];
 function scriptStudioView() {
   const ready = scriptJob?.status === 'ready' && scriptVersions.length >= 3;
   const busy = scriptBusy || ['queued', 'generating'].includes(scriptJob?.status);
@@ -1137,7 +1152,7 @@ function scriptStudioView() {
         ${scriptAttachments.length ? `<div class="script-attach-list">${scriptAttachments.map((a, i) => `<span class="script-attach-chip"><b>${esc(a.name)}</b><small>${a.text.length} chars</small><button type="button" data-action="remove-script-attachment" data-index="${i}" aria-label="Remove ${esc(a.name)}">✕</button></span>`).join('')}</div>` : ''}
       </label>
       <button class="primary wide script-generate" data-action="generate-script" ${busy ? 'disabled' : ''}>${busy ? 'Writing 3 versions…' : 'Generate 3 versions · 2.5 DTK'}</button>
-      ${busy ? (() => { const started = Date.parse(scriptJob?.created_at || '') || Date.now(); const late = Date.now() - started > 40000; const lines = late ? ['Almost ready to ruin someone’s afternoon…','Final touches in the shadows…','Almost there — keep the phone close…'] : ['Generating three versions…','Sharpening the words…','Adding a little menace…','Testing the pauses…','Keeping the lies consistent…','Polishing the close…']; return `<p class="script-progress"><span class="spinner"></span>${esc(lines[Math.floor(Date.now()/2400)%lines.length])}</p>`; })() : ''}
+      ${busy ? (() => { const started = Date.parse(scriptJob?.created_at || '') || Date.now(); const late = Date.now() - started > 40000; const lines = late ? SCRIPT_LATE_QUIPS : SCRIPT_QUIPS; return `<p class="script-progress"><span class="spinner"></span>${esc(lines[Math.floor(Date.now()/2400)%lines.length])}</p>`; })() : ''}
       ${scriptJob?.status === 'failed' ? `<p class="script-error">${esc(scriptJob.error || 'Generation failed; 2.5 DTK refunded.')}</p>` : ''}
     </div>` : `<div class="script-ready-head"><b>Choose a version</b><span class="script-head-actions"><button class="subtle" data-action="open-script-library">Library</button><button class="subtle" data-action="compare-scripts">Compare</button><button class="subtle" data-action="new-script">New script</button></span></div>
       <div class="script-versions">${scriptVersions.map(v => `<button class="script-version ${selected?.id === v.id ? 'selected' : ''}" data-action="select-script" data-id="${esc(v.id)}"><span class="script-vnum">V${v.variant}</span><b>${esc(v.title || 'Version ' + v.variant)}</b><small>${esc((v.body || '').replace(/\s+/g, ' ').slice(0, 110))}…</small></button>`).join('')}</div>
@@ -1292,14 +1307,19 @@ async function openScriptReader() {
   const el = document.createElement('div');
   el.className = 'script-reader-overlay'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Script Reader');
   el.innerHTML = `<div class="reader-top"><div class="reader-title"><span class="overline">Script Reader</span><b>${esc(v.title || 'Version ' + v.variant)}</b></div><button class="reader-close" data-reader="close" aria-label="Close reader">✕</button></div>
-    <div class="reader-tools"><button data-reader="font-down">A−</button><button data-reader="font-up">A+</button><button data-reader="pause">Pause</button><label class="reader-speed">Speed <input type="range" min="8" max="160" step="4" value="36" data-reader="speed"></label><span class="reader-progress" data-reader="progress">0%</span></div>
+    <div class="reader-tools"><button data-reader="font-down">A−</button><button data-reader="font-up">A+</button><span class="reader-font-size" data-reader="font-size">24px</span><button data-reader="pause">Pause</button><label class="reader-speed">Speed <input type="range" min="8" max="160" step="4" value="36" data-reader="speed"></label><span class="reader-progress" data-reader="progress">0%</span></div>
     ${sections.length > 1 ? `<div class="reader-sections">${sections.map((sec, i) => `<button data-reader="jump" data-index="${i}">${esc(sec.title)}</button>`).join('')}</div>` : ''}
     <div class="reader-text" tabindex="0"><div class="reader-body">${sections.map((sec, i) => `<section class="reader-section" data-sec="${i}">${sections.length > 1 && sec.title ? `<h4>${esc(sec.title)}</h4>` : ''}<pre>${formatScriptText(sec.text)}</pre></section>`).join('')}</div></div>
     <div class="reader-foot"><span>Space pauses / resumes</span><div class="reader-call-controls"><button data-reader="mute">${muted ? 'Unmute' : 'Mute'}</button><button data-reader="hold">${held ? 'Resume' : 'Hold'}</button><button class="primary" data-reader="pause">Start / Pause</button><button class="danger" data-reader="end">END</button></div></div>`;
   document.body.appendChild(el);
   const content = el.querySelector('.reader-text');
   const st = { el, content, raf: 0, paused: false, speed: 36, font: 24, last: performance.now(), keyHandler: null };
-  const setFont = n => { st.font = Math.max(16, Math.min(44, n)); content.querySelectorAll('pre').forEach(p => { p.style.fontSize = st.font + 'px'; }); };
+  const setFont = n => {
+    st.font = Math.max(16, Math.min(44, n));
+    el.style.setProperty('--reader-font', st.font + 'px');
+    content.querySelectorAll('pre').forEach(p => p.style.setProperty('font-size', st.font + 'px', 'important'));
+    const fs = el.querySelector('[data-reader="font-size"]'); if (fs) fs.textContent = st.font + 'px';
+  };
   const setPaused = p => { st.paused = p; const b = el.querySelector('.reader-foot [data-reader="pause"]'); if (b) b.textContent = p ? 'Resume' : 'Pause'; const t = el.querySelector('.reader-tools [data-reader="pause"]'); if (t) t.textContent = p ? '▶ Resume' : 'Ⅱ Pause'; };
   setFont(24);
   el.addEventListener('click', e => {
@@ -3583,7 +3603,8 @@ async function boot() {
       const vv = window.visualViewport;
       const shrunk = vv ? (window.innerHeight - vv.height > 140) : false;
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
-      document.body.classList.toggle('keyboard-open', Boolean(shrunk && typing));
+      const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
+      document.body.classList.toggle('keyboard-open', Boolean(typing && (shrunk || coarse)));
     };
     window.visualViewport?.addEventListener('resize', updateKeyboardState, { passive: true });
     window.visualViewport?.addEventListener('scroll', updateKeyboardState, { passive: true });

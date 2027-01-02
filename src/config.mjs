@@ -104,7 +104,7 @@ export function loadConfig(env = process.env) {
       llmUrl: env.SCRIPT_LLM_URL || 'http://127.0.0.1:8080/v1/chat/completions',
       model: env.SCRIPT_LLM_MODEL || 'phi3-uncensored',
       apiKey: env.SCRIPT_LLM_API_KEY || '',
-      timeoutMs: Math.max(30000, Number(env.SCRIPT_LLM_TIMEOUT_MS || 300000)),
+      timeoutMs: Math.max(30000, Number(env.SCRIPT_LLM_TIMEOUT_MS || 900000)),
       priceMilli: 250000
     },
     supabase: {
