@@ -660,6 +660,18 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (path === '/api/calls' && method === 'GET') {
       return sendJson(res, 200, await repo.listCalls(user));
     }
+    if (path === '/api/calls' && method === 'DELETE') {
+      const cleared = await repo.clearCallHistory(user);
+      for (const name of cleared.files || []) {
+        try {
+          const dir = resolve(config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data');
+          const safe = String(name).replace(/[^A-Za-z0-9._-]/g, '');
+          const file = resolve(dir, safe);
+          if (file.startsWith(dir + sep) && existsSync(file)) unlinkSync(file);
+        } catch {}
+      }
+      return sendJson(res, 200, { ok: true, deleted: cleared.deleted });
+    }
     if (path === '/api/calls' && method === 'POST') {
       if (provider.eventsReady && !provider.eventsReady()) throw httpError('Voice service reconnecting. Try again shortly.', 503);
       const body = await readBody(req);

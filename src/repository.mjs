@@ -195,6 +195,27 @@ export function createRepository(pool, config) {
     };
   }
 
+  async function clearCallHistory(user) {
+    return withTransaction(pool, async client => {
+      const files = (await client.query(
+        `select r.filename from recordings r join calls c on c.id=r.call_id
+         where c.user_id=$1 and c.tenant_id=$2 and c.ended_at is not null`,
+        [user.id, user.tenant_id]
+      )).rows.map(r => r.filename);
+      await client.query(
+        `update cdr_imports set call_id=null where call_id in
+         (select id from calls where user_id=$1 and tenant_id=$2 and ended_at is not null)`,
+        [user.id, user.tenant_id]
+      );
+      const deleted = (await client.query(
+        `delete from calls where user_id=$1 and tenant_id=$2 and ended_at is not null`,
+        [user.id, user.tenant_id]
+      )).rowCount;
+      await audit(client, { tenantId: user.tenant_id, actorId: user.id, action: 'calls.clear', target: user.id, detail: { deleted } });
+      return { deleted, files };
+    });
+  }
+
   async function listCalls(user, limit = 100) {
     return (await pool.query(
       `select * from calls where tenant_id=$1 and user_id=$2 order by created_at desc limit $3`,
@@ -2012,7 +2033,7 @@ export function createRepository(pool, config) {
   }
 
   return {
-    pool, config, bootstrapUser, getSessionUser, authReplay, me, quote, reserveCall, listCalls, getCall,
+    pool, config, bootstrapUser, getSessionUser, authReplay, me, quote, reserveCall, listCalls, getCall, clearCallHistory,
     voiceCredentials, getSipCredential, rejectOrigination, settleCall, resolveReview, markReview, requestEnd, updateCallReceipt,
     getSettings, adminListUsers, adminUserDetail, adminCreateUser, adminUpdateUser, adminAdjustBalance,
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,

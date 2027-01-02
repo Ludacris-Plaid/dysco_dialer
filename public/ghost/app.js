@@ -2394,7 +2394,7 @@ function statsView() {
     return { label: d.toLocaleDateString(undefined, { weekday: 'short' }), count: list.filter(c => new Date(c.created_at).toDateString() === d.toDateString()).length };
   });
   const max = Math.max(1, ...values.map(v => v.count));
-  return `<div class="pagehead"><div><div class="stats-headline"><h1>Call stats</h1>${btn('Send CSV', 'export', 'subtle csv-export-btn')}</div><p class="muted">Personal analytics and complete call history</p></div></div>`
+  return `<div class="pagehead"><div><div class="stats-headline"><h1>Call stats</h1><span class="stats-headline-actions">${btn('Send CSV', 'export', 'subtle csv-export-btn')}${btn('Clear stats', 'clear-stats', 'danger stats-clear-btn')}</span></div><p class="muted">Personal analytics and complete call history</p></div></div>`
     + `<div class="formrow" style="margin-bottom:15px">
          <input id="filter" placeholder="Search number or status" value="${esc(filter)}" aria-label="Search call history">
          <select id="range" aria-label="Date range">${[['all', 'All time'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(([v, l]) => `<option value="${v}" ${range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -3273,6 +3273,16 @@ document.addEventListener('click', async e => {
         break;
       }
       case 'export': await exportCalls(); break;
+      case 'clear-stats': {
+        info('Clear call stats', '<p>Clear all completed call history and recording entries for this account?</p><p class="mini-note">Wallet balance, ledger history, contacts and any active call are kept. This cannot be undone.</p><div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="ghost" data-action="close-modal">Cancel</button><button class="danger" data-action="confirm">Clear stats</button></div>');
+        modalAction = async () => {
+          const res = await api('/calls', undefined, { method: 'DELETE' });
+          await Promise.all([refreshCalls(), refreshRecordings?.() || Promise.resolve()]);
+          toast(`Cleared ${res.deleted || 0} calls`);
+          render();
+        };
+        break;
+      }
       case 'surge': ambient?.burst(18); break;
       case 'motion': if (ambient) { ambient.setEnabled(!ambient.enabled); if (scope) scope.enabled = ambient.enabled; updateMotionButton(); } break;
       case 'profile': await go('profile'); break;
