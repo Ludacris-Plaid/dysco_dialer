@@ -623,3 +623,7 @@ body.call-page.call-enter #end{animation:callPanelIn .4s .12s cubic-bezier(.2,.7
 .pref-toggle span{display:grid;gap:3px;min-width:0}
 .pref-toggle small{font-size:10px;line-height:1.35}
 .pref-toggle input[type=checkbox]{width:44px;height:24px;accent-color:#b98aff;flex:0 0 auto}
+
+/* Destructive session action */
+.logout-btn{background:linear-gradient(145deg,#8f2035,#6d1628)!important;border-color:#e05a72!important;color:#ffe9ee!important;box-shadow:0 8px 22px #6d162840,inset 0 1px #ffffff1a!important}
+.logout-btn:hover{background:linear-gradient(145deg,#a32640,#7d1a2f)!important;border-color:#ff7d93!important}

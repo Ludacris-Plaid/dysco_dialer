@@ -2738,7 +2738,7 @@ function profileView() {
           <div class="listrow between"><span class="muted">Workspace</span><b>${esc(me.tenant.name)}</b></div>
           <div class="listrow between"><span class="muted">Telegram ID</span><span class="mono">${esc(me.user.telegram_id)}</span></div>
           <div class="listrow between"><span class="muted">Balance</span><b>${availableDtkText()} DTK</b></div>
-          <button class="ghost wide" data-action="logout" style="margin-top:10px">Sign out of this session</button>
+          <button class="danger wide logout-btn" data-action="logout" style="margin-top:10px">Sign out of this session</button>
         </div>
         <div class="panel">
           <h2>Service</h2>
@@ -2798,7 +2798,7 @@ function openProfile() {
   info('Profile', `<p><strong>${esc(me.user.name)}</strong><br><span class="muted">${me.admin ? 'Platform owner' : esc(me.tenant.role)} · ${esc(me.tenant.name)}</span></p>
     <p class="muted">Telegram ID ${esc(me.user.telegram_id)} · Role ${esc(me.tenant.role)}</p>
     <p class="muted">Workspace ${esc(me.tenant.name)} · wallet ${esc(availableDtkText())} DTK</p>
-    <button class="primary wide" data-action="logout" style="margin-top:10px">Sign out of this session</button>`);
+    <button class="danger wide logout-btn" data-action="logout" style="margin-top:10px">Sign out of this session</button>`);
 }
 function openStatus() {
   const st = serviceStatus();
@@ -3075,7 +3075,11 @@ document.addEventListener('click', async e => {
         toast('System controls saved'); await loadAdmin(); render(); break;
       }
       case 'resolve': { const raw = window.prompt('Verified billable seconds for this call:', '0'); if (raw === null) return; await api(`/admin/calls/${id}/resolve`, { seconds: Number(raw) }); toast('Call settled'); await loadAdmin(); render(); break; }
-      case 'logout': { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); localStorage.removeItem('dysco-last-caller-id'); localStorage.removeItem(CNAM_STORE_KEY); location.reload(); break; }
+      case 'logout': {
+        info('Sign out', '<p>Sign out of this session on this device?</p><p class="mini-note">The active call, if any, will end. Your account, credits and history stay intact.</p><div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="ghost" data-action="close-modal">Cancel</button><button class="danger" data-action="confirm">Sign out</button></div>');
+        modalAction = async () => { await stopMedia(); token = null; sessionStorage.removeItem('dysco-session'); localStorage.removeItem('dysco-last-caller-id'); localStorage.removeItem(CNAM_STORE_KEY); location.reload(); };
+        break;
+      }
     }
   } catch (error) { toast(error.message || 'Action failed'); }
 });
