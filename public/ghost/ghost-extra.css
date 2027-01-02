@@ -675,3 +675,8 @@ body.call-page .volume-tray input[type=range]{grid-column:1/-1;width:100%;min-wi
 .csv-export-btn{display:inline-flex;align-items:center;gap:6px;border-color:#4f7d7a!important;background:linear-gradient(145deg,#173b3c,#122326)!important;color:#bffcf4!important;box-shadow:0 0 16px #67dfd91f,inset 0 1px #ffffff14!important;font-weight:700!important;letter-spacing:.4px}
 .csv-export-btn::before{content:"⇩";font-size:13px;line-height:1;color:#67dfd9}
 .csv-export-btn:hover{border-color:#67dfd9!important;box-shadow:0 0 20px #67dfd933,inset 0 1px #ffffff20!important}
+
+/* Call stats headline with inline export */
+.stats-headline{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.stats-headline h1{margin:0;line-height:1.1}
+.stats-headline .csv-export-btn{flex:0 0 auto;min-height:32px;padding:5px 10px;font-size:10px}
