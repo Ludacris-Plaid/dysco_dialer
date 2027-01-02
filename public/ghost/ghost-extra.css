@@ -862,3 +862,6 @@ body.keyboard-open footer{display:none!important}
 button.script-edited-dot{width:22px;height:22px;min-height:0;flex:0 0 22px;padding:0;border:1px solid #8a6a36;border-radius:50%;background:#2b2215;position:relative;box-shadow:0 0 10px #ffd16633}
 button.script-edited-dot::after{content:"";position:absolute;inset:6px;border-radius:50%;background:#ffd166;box-shadow:0 0 8px #ffd166aa}
 button.script-edited-dot:hover{border-color:#ffd166;background:#3a2d18}
+
+/* Non-linear reader speed readout */
+.reader-speed-value{font:9px var(--mono);color:#d8c4f2;white-space:nowrap;min-width:48px;text-align:right}

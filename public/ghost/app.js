@@ -1271,6 +1271,12 @@ async function downloadSelectedScript() {
     toast('Script downloaded and sent to Telegram');
   } catch (error) { toast('Script downloaded · Telegram: ' + error.message); }
 }
+function readerSpeedFromSlider(pos) {
+  const p = Math.max(0, Math.min(100, Number(pos) || 0));
+  if (p <= 20) return 1 + (p / 20) * 7;
+  if (p <= 70) return 8 + ((p - 20) / 50) * 16;
+  return 24 + ((p - 70) / 30) * 40;
+}
 let scriptReaderState = null;
 function splitScriptSections(body) {
   const lines = String(body || '').split(/\r?\n/);
@@ -1320,7 +1326,7 @@ async function openScriptReader() {
   const el = document.createElement('div');
   el.className = 'script-reader-overlay'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Script Reader');
   el.innerHTML = `<div class="reader-top"><div class="reader-title"><span class="overline">Script Reader</span><b>${esc(v.title || 'Version ' + v.variant)}</b></div><button class="reader-close" data-reader="close" aria-label="Close reader">✕</button></div>
-    <div class="reader-tools"><button data-reader="font-down">A−</button><button data-reader="font-up">A+</button><span class="reader-font-size" data-reader="font-size">24px</span><button data-reader="pause">Pause</button><label class="reader-speed">Speed <input type="range" min="1" max="48" step="1" value="18" data-reader="speed"></label><span class="reader-progress" data-reader="progress">0%</span></div>
+    <div class="reader-tools"><button data-reader="font-down">A−</button><button data-reader="font-up">A+</button><span class="reader-font-size" data-reader="font-size">24px</span><button data-reader="pause">Pause</button><label class="reader-speed">Speed <input type="range" min="0" max="100" step="1" value="51" data-reader="speed"><span class="reader-speed-value" data-reader="speed-value">18.0 px/s</span></label><span class="reader-progress" data-reader="progress">0%</span></div>
     ${sections.length > 1 ? `<div class="reader-sections">${sections.map((sec, i) => `<button data-reader="jump" data-index="${i}">${esc(sec.title)}</button>`).join('')}</div>` : ''}
     <div class="reader-text" tabindex="0"><div class="reader-body">${sections.map((sec, i) => `<section class="reader-section" data-sec="${i}">${sections.length > 1 && sec.title ? `<h4>${esc(sec.title)}</h4>` : ''}<pre>${formatScriptText(sec.text)}</pre></section>`).join('')}</div></div>
     <div class="reader-foot"><div class="reader-call-controls"><button class="reader-btn-dialer" data-reader="dialer">Dialer</button><button class="primary reader-btn-pause" data-reader="pause">Pause</button><button class="reader-btn-mute" data-reader="mute">${muted ? 'Unmute' : 'Mute'}</button><button class="reader-btn-hold" data-reader="hold">${held ? 'Resume' : 'Hold'}</button><button class="danger reader-btn-end" data-reader="end">END</button></div></div>`;
@@ -1347,7 +1353,13 @@ async function openScriptReader() {
     else if (action === 'end') { closeScriptReader(); endCall(); }
     else if (action === 'jump') { const sec = content.querySelector(`[data-sec="${hit.dataset.index}"]`); if (sec) content.scrollTop = sec.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop; }
   });
-  el.querySelector('[data-reader="speed"]').addEventListener('input', e => { st.speed = Number(e.target.value); st.last = performance.now(); if (st.paused) setPaused(false); });
+  const speedInput = el.querySelector('[data-reader="speed"]');
+  speedInput.addEventListener('input', e => {
+    st.speed = readerSpeedFromSlider(e.target.value);
+    const label = el.querySelector('[data-reader="speed-value"]'); if (label) label.textContent = st.speed.toFixed(1) + ' px/s';
+    st.last = performance.now();
+    if (st.paused) setPaused(false);
+  });
   st.keyHandler = e => {
     if (!scriptReaderState) return;
     if (e.key === ' ' || e.code === 'Space') { e.preventDefault(); setPaused(!st.paused); }
