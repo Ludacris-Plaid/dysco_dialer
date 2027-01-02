@@ -1122,7 +1122,6 @@ function dialer() {
           <button class="lock-btn ${lockedDestination ? 'locked' : ''}" data-action="toggle-dest-lock" aria-label="${lockedDestination ? 'Unlock destination' : 'Lock destination'}" title="${lockedDestination ? 'Destination locked — tap to unlock' : 'Lock this destination for future calls'}">${lockedDestination ? '🔒' : '🔓'}</button>
         </div>
       </div>
-      <p class="mini-note" style="text-align:center">Standard voice rate: ${usd((config?.standardVoiceRateMilli ?? 50000) / 1000)}/min · Destination pricing may vary</p>
       ${dialKeys()}`}
       <div class="dial-mode-row">
         <button class="mode-btn ${videoMode ? '' : 'selected'}" data-action="dial-mode" data-value="voice">Voice</button>
