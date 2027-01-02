@@ -49,7 +49,7 @@ dialog.dysco-guide::backdrop{background:#05060aca;backdrop-filter:blur(6px)}
 .guide-step-icon{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;background:#2b2340;color:#d4afff;border:1px solid #594074;border-radius:10px;font:600 14px system-ui}
 .dysco-guide .guide-step h3{font-size:13px;line-height:1.35;margin:0 0 4px;color:#f1eafc}
 .guide-step>div{min-width:0;overflow-wrap:anywhere}
-.guide-note{padding:12px 13px;margin-top:12px;background:#231d31;border-left:3px solid #b98aff;border-radius:8px}
+.guide-note{padding:12px 13px;margin-top:12px;background:#231d31;border:1px solid #4b3a63;border-radius:9px;box-shadow:inset 0 1px #ffffff08}
 .guide-note strong{font-size:12px;color:#d9bcff}
 .guide-note p{margin-top:4px}
 .guide-controls{display:grid;grid-template-columns:1fr 1.35fr;gap:9px;padding:12px 15px;background:#11131f;border-top:1px solid #30273b;flex-shrink:0}
@@ -59,3 +59,33 @@ dialog.dysco-guide::backdrop{background:#05060aca;backdrop-filter:blur(6px)}
 @keyframes guide-slide{from{opacity:0;transform:translateX(7px)}to{opacity:1;transform:none}}
 @media(max-height:600px){.dysco-guide .guide-header{padding-top:8px;padding-bottom:6px}.guide-header-brand img{height:34px}.guide-content{padding-bottom:8px}.guide-hero{padding:12px}.guide-controls{padding-block:8px}}
 @media(prefers-reduced-motion:reduce){.dysco-guide,.dysco-guide *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* Interactive dialer replica inside the guide */
+.dialer-demo{position:relative;margin:0 0 12px;padding:11px;border:1px solid #5b4376;border-radius:15px;background:linear-gradient(160deg,#211a30,#121522);box-shadow:inset 0 1px #ffffff10,0 10px 26px #0005;display:grid;gap:8px}
+.dialer-demo .dd-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dialer-demo .dd-item{position:relative;text-align:left;border:1px solid #3a304b;background:#171827;border-radius:10px;color:#eee7ff;padding:9px 10px;min-height:0;font:inherit;display:flex;align-items:center;gap:8px}
+.dialer-demo .dd-item:hover,.dialer-demo .dd-item.active{border-color:#c398ff;box-shadow:0 0 0 1px #c398ff55,0 0 18px #9d5dff22;background:#211b32}
+.dialer-demo .dd-badge{flex:0 0 18px;width:18px;height:18px;border-radius:50%;display:grid;place-items:center;background:#7b4fb3;color:#fff;font:700 9px/1 system-ui;box-shadow:0 0 10px #b98aff55}
+.dialer-demo .dd-balance{font:700 15px/1 var(--mono,system-ui);gap:6px;color:#f3e8ff}
+.dialer-demo .dd-balance small{font-size:8px;color:#b9a6d1;letter-spacing:1px}
+.dialer-demo .dd-dot{width:16px;height:16px;border-radius:50%;background:linear-gradient(140deg,#c79cff,#6a3fa5);box-shadow:0 0 10px #b98aff66}
+.dialer-demo .dd-recents{font:600 10px/1 var(--mono,system-ui);letter-spacing:.8px;text-transform:uppercase;color:#c8b6df;padding:7px 9px}
+.dialer-demo .dd-field{display:grid;grid-template-columns:auto 1fr auto;gap:2px 7px;padding:9px 10px}
+.dialer-demo .dd-label{grid-column:2;font:8px/1.2 var(--mono,system-ui);letter-spacing:1px;color:#a795bf;text-transform:uppercase;display:flex;align-items:center;gap:5px}
+.dialer-demo .dd-chip{font-size:7px;padding:2px 4px;border:1px solid #5f477b;border-radius:4px;color:#cda9ff;letter-spacing:.7px}
+.dialer-demo .dd-value{grid-column:2;font:600 16px/1.2 var(--mono,system-ui);letter-spacing:.5px;color:#f2ebff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dialer-demo .dd-lock{grid-column:3;grid-row:1/3;font-size:15px;opacity:.85}
+.dialer-demo .dd-pad{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:8px}
+.dialer-demo .dd-pad .dd-badge{position:absolute;top:5px;left:5px;z-index:2}
+.dialer-demo .dd-key{pointer-events:none;border:1px solid #302a40;background:#141520;border-radius:7px;color:#ddd3ee;font:600 13px/1 var(--mono,system-ui);padding:7px 4px;text-align:center}
+.dialer-demo .dd-modes{display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:7px}
+.dialer-demo .dd-modes .dd-badge{position:absolute;top:5px;left:5px;z-index:2}
+.dialer-demo .dd-mode{text-align:center;border:1px solid #332c44;border-radius:7px;padding:7px 4px;font:700 9px/1 var(--mono,system-ui);letter-spacing:.7px;color:#a99bbd;text-transform:uppercase}
+.dialer-demo .dd-mode.on{background:linear-gradient(145deg,#523274,#2b2140);border-color:#a678dc;color:#f2e6ff;box-shadow:0 0 14px #a56af522}
+.dialer-demo .dd-call{justify-content:center;background:linear-gradient(135deg,#6d3fb0,#9b5ce6);border-color:#c79cff;color:#fff;font:800 10px/1 var(--mono,system-ui);letter-spacing:1.1px;padding:11px 8px;box-shadow:0 7px 18px #7d45ba44}
+.dialer-demo .dd-call .dd-badge{background:#2a173d;position:absolute;top:5px;left:5px}
+.dialer-demo .dd-hint{margin:0;text-align:center;font-size:9px;color:#9d8bb5}
+.dialer-demo .dd-detail{display:grid;gap:3px;padding:9px 10px;border:1px solid #4a3861;border-radius:9px;background:#231a33;min-height:44px}
+.dialer-demo .dd-detail b{font:700 10px/1.2 var(--mono,system-ui);letter-spacing:.7px;text-transform:uppercase;color:#e6c9ff}
+.dialer-demo .dd-detail span{font-size:10px;line-height:1.45;color:#c7b8d8}
+@media(max-width:380px){.dialer-demo .dd-value{font-size:14px}.dialer-demo .dd-key{padding:6px 3px}}

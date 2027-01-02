@@ -1,180 +1,146 @@
-# Dysco V8
+# Dysco Dialer V8
 
-Start with [V8_UPGRADE.md](V8_UPGRADE.md). It supersedes earlier release notes.
+Telegram Mini App for outbound voice calls with prepaid DTK credit, per-second billing, live call telemetry and an experimental KYC Studio workspace.
 
-**Voice deployment update** — Read [MEDIA_SETUP.md](MEDIA_SETUP.md) before upgrading. Production requires authenticated TURN and a valid PUBLIC_IP.
+The product guide inside the app is the authoritative walkthrough. It includes an interactive replica of the dialer that explains every control in place. Source: `public/user-guide.js`, styles: `public/user-guide.css`.
 
-## Branding and video-call walkthrough
+## What the app does
 
-The supplied purple header emblem is used in both layouts. See [VIDEO_CALL_USER_EXPERIENCE.md](VIDEO_CALL_USER_EXPERIENCE.md) for the native outgoing video-call journey and live-integration status.
+- **Voice calling** over SIP.js, WSS and FreeSWITCH, bridged to SIPUP carrier gateways.
+- **Custom caller ID** and destination dialing with saved recent values and locks.
+- **CNAM lookup** for destination names, with a device-level on/off toggle.
+- **Live call screen** with timer, isolated status line, charge/rate, six telemetry boxes, floating END control and inline keypad/FX trays.
+- **Voice FX** AudioWorklet chain: pitch, drive, ring, clarity, wet/dry mix and six presets.
+- **IRIS outgoing FX monitor** showing the sender track, applied pitch and wet mix.
+- **Per-second billing** at the destination rate, with no mandatory one-minute minimum.
+- **Wallet and crypto checkout** through NOWPayments with signed reconciliation.
+- **Call history, receipts, contacts and recordings** with save/export controls.
+- **KYC Studio** experimental cloud Android workspace, clearly labelled and warned.
+- **Profile calling options**: microphone volume, speaker volume and CNAM toggle.
+- **Owner administration** for users, lines, rates, orders and service health.
 
-# Latest audit and deployment
+## Current production topology
 
-Read [FULL_AUDIT_AND_LIVE_ACCEPTANCE.md](FULL_AUDIT_AND_LIVE_ACCEPTANCE.md) first for the Vercel/Vast setup repair, current audit tests, host diagnostics, and native outgoing video-call acceptance criteria. Real calls are pending live verification.
+| Layer | Location |
+|---|---|
+| App and call worker | Oracle Ubuntu host, systemd `dysco-dialer`, Node on `127.0.0.1:3000` |
+| Public HTTPS / WSS | nginx stream SNI on TCP 443 |
+| Browser media | FreeSWITCH Docker, host network, WSS `7443`, RTP `16384-16484/udp` |
+| TURN | coturn on the media host, UDP/TCP `3478`, TLS `5349`, relay `49160-49260/udp` |
+| Carrier | Four SIPUP gateways managed by FreeSWITCH |
+| Database | Supabase PostgreSQL through the pooler |
+| Payments | NOWPayments API and IPN |
 
-# Cloud Android update
+The browser and API are same-origin. nginx routes `ws.<host>` SNI to FreeSWITCH and every other HTTPS SNI to the Node app.
 
-See [CLOUD_ANDROID_UPGRADE.md](CLOUD_ANDROID_UPGRADE.md) for the existing Android cloud agent repair, deployment checklist, and call-only billing limitations before deployment.
+## Audio and media path
 
-# Dysco Dialer MVP
+1. The client captures the microphone with `getUserMedia` and keeps the original track for analysis.
+2. SIP negotiation hands the live track to SIP.js; a fresh capture is installed shortly after answer.
+3. FreeSWITCH bridges the browser A-leg to the carrier B-leg.
+4. Authenticated TURN credentials are issued per call and delivered in `/api/voice/credentials`.
+5. The call screen reports packet flow, RTT, loss, jitter and negotiated codec.
 
-> **Debugged source snapshot — December 27, 2026.** Read [DEBUG_REPORT.md](DEBUG_REPORT.md) before running. This snapshot contains generic infrastructure, UI startup, payment integrity and test-safety fixes, not a production approval. Live telecom, arbitrary caller-ID, face/voice transformation and identity-verification features were not tested or repaired. Do not deploy features for impersonation or bypassing identity checks. Confirm Telegram/payment policies and applicable telecom requirements before commercial launch. Credentials from the input archive are intentionally excluded; rotate any potentially exposed secrets.
+Known constraints:
 
-**Quick isolated checks (no database or live providers):**
+- A WebView can return a live but silent microphone track. The app exposes `Restore mic`, a silent-mic warning and fresh capture at answer.
+- TURN is required for production. STUN-only configurations fail validation.
+- A connected call is billed per second even if local audio is silent; end a silent call promptly.
+
+## Repository map
+
+```text
+src/                 Node app, API, repository, call worker, FreeSWITCH provider
+public/ghost/        Command Center UI and live call screen
+public/user-guide.js Interactive product guide and dialer replica
+public/voice-fx-worklet.js  AudioWorklet voice chain
+freeswitch/conf/     Render templates for FreeSWITCH
+scripts/             FreeSWITCH and TURN renderers, deployment helpers
+supabase/migrations/ Database schema and rate history
+docs/                Operations, API and feature documentation
+tests/               Unit and integration tests
+```
+
+## Local development
 
 ```bash
 npm ci
-npm run check:local
-```
-
-For local mock development and full database integration tests, see the exact instructions in DEBUG_REPORT.md. Both UI skins now default to the same-origin API; old hard-coded remote backend routing has been removed. Do not launch a development-authenticated server publicly.
-
-
-Telegram Mini App for caller-ID spoofed outbound calling with prepaid NXT credits funded by BTC, LTC, or USDT TRC-20 through NOWPayments.
-
-One application, one database, one API. The browser UI contains dialer, active call, history, contacts, wallet, crypto checkout, profile, and owner administration.
-
-## Deployment
-
-- Frontend: Vercel project `dysco-dialer`, production URL `https://dysco-dialer-eta.vercel.app`.
-- Backend API: `https://148.116.71.38.nip.io`.
-- Browser media WSS: `wss://ws.148.116.71.38.nip.io`.
-- Supabase: project `yifujdstwpzfvznwjlpi`, PostgreSQL pooler `aws-0-us-west-2.pooler.supabase.com:5432`.
-
-The Vercel frontend talks to the backend API through CORS. Set `ALLOWED_ORIGINS` to the Vercel production origin. The backend host uses nginx SNI stream routing on port 443 so WSS reaches FreeSWITCH while normal HTTPS reaches the API. Templates are in `deploy/nginx-dysco.conf` and `deploy/nginx-stream.conf`.
-
-## Standard voice pricing (updated)
-
-The default voice rate is **USD $0.50 per minute** (50 NXT, or 0.50 DTK). The migration
-`202612270020_half_dollar_voice_rate.sql` updates enabled rates while maintaining the
-existing 3x wholesale-cost floor. A high-cost destination can therefore have a higher
-rate; existing disabled destinations stay disabled. Existing wallet amounts, package
-values, prior call charges, in-progress call snapshots, and separate video prices are
-unchanged. Voice calls now use per-second billing from the first billable connected second, with no one-minute minimum.
-
-See [PRICING_UPDATE.md](PRICING_UPDATE.md) and [PER_SECOND_BILLING.md](PER_SECOND_BILLING.md) for exact conversions and integration checks.
-
-## Stack
-
-- Supabase PostgreSQL for all persistent state, durable call jobs, wallet ledger, gateway leases, call events, orders, CDR imports, and audits.
-- Node.js ESM HTTP server with direct PostgreSQL transactions through `pg`.
-- Telegram Mini App authentication using signed `initData`; no Supabase Auth dependency.
-- SIP.js over WSS to FreeSWITCH for browser media.
-- FreeSWITCH ESL origination through four independent SIPUP device gateways.
-- NOWPayments REST API and signed IPN callbacks for in-app crypto payment.
-- PostgreSQL `SKIP LOCKED` jobs, leases, and row locks. No extra Redis requirement.
-
-## Calling model
-
-Every call requires two values:
-
-- `callerId`: any 3 to 32 digit caller ID, optional leading `+`. No approval or ownership verification.
-- `destination`: E.164 destination number.
-
-FreeSWITCH originates the browser A-leg and bridges to the SIPUP B-leg. The requested caller ID is written to the outbound channel with:
-
-- `origination_caller_id_number` and `effective_caller_id_number`
-- `sip_from_user` / `sip_from_host`
-- `sip_h_P-Asserted-Identity`
-- `sip_h_Remote-Party-ID`
-
-The four SIPUP gateways are interchangeable capacity pools. A line is selected by health, registration, and available lease count. The device fallback caller ID is never required for spoofing. Never call SIPUP device PATCH for each call.
-
-Billing starts only on remote B-leg answer. FreeSWITCH schedules a server-side hangup at the authorized cap. Hangup terminates both legs. SIPUP CDR rows import into Supabase and match calls by destination, caller ID, and duration for reconciliation and margin reporting.
-
-## Payments
-
-Checkout happens entirely in the Telegram Mini App:
-
-1. Server creates a local order and price snapshot.
-2. NOWPayments creates a payment for `btc`, `ltc`, or `usdttrc20`.
-3. App displays QR, address, exact amount, network, expiry, and provider status.
-4. App polls the server; the server polls NOWPayments and also reconciles unresolved orders periodically.
-5. Signed IPN callbacks use the same reconciliation function.
-6. Credit occurs once only after `finished`, exact asset, exact USD price, exact order, and `actually_paid >= pay_amount`.
-7. Wrong asset, price mismatch, and underpayment never credit.
-
-No Telegram Stars. No hosted checkout redirect required.
-
-## Run locally
-
-```sh
-npm install
 npm run build:client
 cp .env.example .env
-# Fill DATABASE_URL, SESSION_SECRET, and provider settings.
+# Fill DATABASE_URL, SESSION_SECRET and provider settings.
 npm start
 ```
 
-The app runs on `http://127.0.0.1:8787` by default. No populated local .env is distributed. Copy .env.example and configure a disposable local database.
+The app listens on `127.0.0.1:8787` by default. Local mock mode can use `DEV_AUTH=true`, `CALL_PROVIDER=mock` and `PAYMENTS_PROVIDER=mock`; never expose that mode publicly.
 
-`NODE_ENV=development`, `DEV_AUTH=true`, `CALL_PROVIDER=mock`, and `PAYMENTS_PROVIDER=mock` are transport adapters for local development without Telegram, SIPUP, FreeSWITCH, or NOWPayments credentials. The UI, schema, API, wallet, jobs, and call state machine are the same production paths. Production configuration requires real Telegram, NOWPayments, FreeSWITCH, and Supabase settings.
+Checks:
 
-Migrations in `supabase/migrations/` are applied automatically at startup through `schema_migrations`, and can also be deployed with the Supabase CLI:
-
-```sh
-supabase db push
+```bash
+npm run check:local   # source checks, client build, local tests
+npm test              # full suite; requires an isolated disposable database
 ```
 
-The migrations enable RLS on every public table and revoke Supabase Data API privileges from `anon` and `authenticated`. The Node API is the only data-plane client.
+Never run `npm test` against production data. The full suite drops the public schema in the test database.
 
 ## Configuration
 
-See `.env.example`. Production requires HTTPS `PUBLIC_ORIGIN`, strong `SESSION_SECRET`, Telegram bot token and owner ID, Supabase URL and secret key, NOWPayments API key and IPN secret, FreeSWITCH ESL/XML credentials, SIP domain/WSS URL, and SIPUP line credentials.
+Copy `.env.example` as the field inventory. Production requires:
 
-Set the NOWPayments IPN callback to:
+- `NODE_ENV=production`, `DEV_AUTH=false`
+- `HOST=127.0.0.1`, `PORT=3000`, `PUBLIC_ORIGIN=https://...`
+- `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`
+- `SESSION_SECRET` of at least 32 random characters
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, numeric `OWNER_TELEGRAM_ID`
+- `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`
+- `CALL_PROVIDER=freeswitch`, `FREESWITCH_ESL_*`, `FREESWITCH_XML_*`
+- `SIP_DOMAIN`, `SIP_WSS_URL`, valid `PUBLIC_IP`
+- `TURN_HOST`, `TURN_PUBLIC_IP`, `TURN_SHARED_SECRET`
+- at least one complete `SIPUP_01_*` line and a provisioned caller ID
 
-```text
-https://YOUR_DOMAIN/hooks/nowpayments
+Secrets stay in the server environment file. Never ship them to the browser, commit them, or paste them into chat.
+
+## FreeSWITCH deployment
+
+```bash
+node --env-file=.env scripts/render-freeswitch.mjs /opt/dysco-dialer/freeswitch/rendered.new
+# review profiles and gateways, then swap rendered.new into place
+# restart the FreeSWITCH container after changing the bind-mounted tree
 ```
 
-Telegram Mini App URL points to the same HTTPS origin.
+The production container runs `safarov/freeswitch:1.10.12` with host networking and these volumes:
 
-## FreeSWITCH
+- `/opt/dysco-dialer/freeswitch/rendered` -> `/etc/freeswitch` (read-only)
+- `freeswitch_logs`
+- `freeswitch_db`
+- `freeswitch_recordings`
 
-Templates are under `freeswitch/conf/`:
+Replacing the rendered directory changes the bind-mount inode; restart the container after every swap.
 
-- internal WSS profile
-- dynamic directory and dialplan through XML-CURL
-- ESL configuration
-- four independent SIPUP gateway registrations
-- required module list
+## Network requirements
 
-Render them with deployment values:
+Public ingress:
 
-```sh
-node --env-file=.env scripts/render-freeswitch.mjs ./media-staging
-```
+- TCP `22`, `80`, `443`
+- UDP `16384-16484` for FreeSWITCH media
+- UDP/TCP `3478`, TCP `5349`, UDP `49160-49260` for TURN
 
-See `freeswitch/README.md` and `docs/OPERATIONS.md`.
+Keep `3000`, `5066`, `7443`, `8021` and the database private. Mirror every host rule in the OCI security list or NSG.
 
-## API
+## Documentation
 
-See `docs/API.md`. Core routes include:
+- [User guide and dialer replica](docs/USER_GUIDE.md)
+- [Operations](docs/OPERATIONS.md)
+- [Feature matrix](docs/FEATURE_MATRIX.md)
+- [API](docs/API.md)
+- [Media setup](MEDIA_SETUP.md)
+- [V8 upgrade notes](V8_UPGRADE.md)
+- [Per-second billing](PER_SECOND_BILLING.md)
 
-- `POST /api/auth`, `GET /api/me`, `POST /api/voice/credentials`
-- `POST /api/quote`, `POST /api/calls`, `GET /api/calls/:id`, `POST /api/calls/:id/end`
-- `GET /api/wallet`, `POST /api/orders`, `POST /api/orders/:id/sync`
-- `GET/POST /api/contacts`
-- owner routes under `/api/admin`
-- `POST /hooks/nowpayments`, `POST /freeswitch/xml`
+## Security and privacy
 
-## Tests
-
-```sh
-npm run check
-```
-
-Tests run against PostgreSQL. Default test database:
-
-```text
-postgresql://dysco:dysco@127.0.0.1:55432/dysco_test
-```
-
-Override with `TEST_DATABASE_URL` only for a local, disposable database whose name ends in `_test`. The integration tests DROP the public schema; never use a database containing real data. Tests cover authentication, caller-ID validation, exact payment rules, idempotent reservations, concurrent line capacity, ledger integrity, mock carrier cap, FreeSWITCH event billing, IPN signature verification, and the complete HTTP workflow.
-
-## Production adapters
-
-Set `CALL_PROVIDER=freeswitch` for SIP.js, FreeSWITCH, ESL, and SIPUP. Set `PAYMENTS_PROVIDER=nowpayments` for real crypto checkout. Both adapters already drive the same UI and API.
-
-Before charging real callers, run a controlled SIPUP canary to confirm which CLI header the selected route honors and confirm SIP TLS/SRTP, source IP, codec, capacity, and CDR timing with SIPUP support.
+- Telegram `initData` is validated server-side and replay-protected.
+- Supabase RLS is enabled; the Node API is the only data-plane client.
+- ESL and XML endpoints stay on loopback.
+- Recordings are private files served through authenticated API routes.
+- KYC Studio is experimental and carries an explicit in-app warning.
+- Use only caller IDs you are authorised to present and call only consenting recipients.

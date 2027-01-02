@@ -1,111 +1,109 @@
-**Voice deployment update** — Follow [MEDIA_SETUP.md](../MEDIA_SETUP.md) for TURN, staging, firewall and verification.
-
 # Operations
 
-## Supabase
+Voice, media and TURN setup: [MEDIA_SETUP.md](../MEDIA_SETUP.md). Product walkthrough: [USER_GUIDE.md](USER_GUIDE.md).
 
-- Create a Supabase project and copy the direct or pooled PostgreSQL connection string into `DATABASE_URL`.
-- Startup applies ordered SQL files from `supabase/migrations/` and records them in `public.schema_migrations`.
-- Migrations enable RLS on every public table and revoke direct `anon` and `authenticated` grants. The Node API connects as the database owner/service role and is the only data-plane client.
-- Store `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` server-side. The publishable key is reserved for future browser Realtime/Storage use. The secret key must never reach the browser.
-- Call recordings are post-MVP. Use a private Supabase Storage bucket and short-lived signed URLs when added.
+## Runtime layout
 
-## Vercel frontend
+| Component | Path / address |
+|---|---|
+| App release | `/opt/dysco-dialer` |
+| systemd unit | `/etc/systemd/system/dysco-dialer.service` |
+| Environment | `/opt/dysco-dialer/.env` |
+| Node listener | `127.0.0.1:3000` |
+| nginx HTTPS | TCP `443`, SNI stream split |
+| FreeSWITCH | Docker `safarov/freeswitch:1.10.12`, host network |
+| Rendered FreeSWITCH config | `/opt/dysco-dialer/freeswitch/rendered` |
+| Recordings volume | `freeswitch_recordings` |
+| TURN | coturn, `/etc/turnserver.conf` |
 
-- Production project: `loving-charmz-alt/dysco-dialer`.
-- URL: `https://dysco-dialer-eta.vercel.app`.
-- Deploy with `npx vercel deploy --prod --yes` after `vercel link --scope loving-charmz-alt --project dysco-dialer`.
-- `vercel.json` serves `public/` through `@vercel/static` and sets CSP headers.
-- The client uses same-origin `/api` by default. For split hosting run `node scripts/configure-static-host.mjs API_ORIGIN ANDROID_ORIGIN SIP_WSS_URL` with the actual HTTPS origins and WSS endpoint before deploying. Use an empty quoted second argument when Android is disabled.
-- Backend `ALLOWED_ORIGINS` must contain the exact Vercel production origin.
-- WSS media URL comes from `/api/voice/credentials`; it is `wss://ws.148.116.71.38.nip.io`.
+## Deploy a release
 
-## Backend nginx and WSS SNI routing
-
-The Oracle VCN exposes only 22, 80, and 443. Port 443 is split with nginx stream and `ssl_preread`:
-
-- SNI `ws.148.116.71.38.nip.io` passes through to FreeSWITCH WSS on `10.0.0.6:7443`.
-- Other HTTPS SNI goes to nginx HTTP on `127.0.0.1:8443`, which proxies to Node on `127.0.0.1:3000`.
-
-Certificate for the WSS hostname is obtained with:
-
-```sh
-certbot certonly --webroot --webroot-path /var/www/html -d ws.148.116.71.38.nip.io
+```bash
+cd /opt/dysco-dialer
+sudo systemctl stop dysco-dialer
+npm ci --no-audit --no-fund
+npm run build:client
+node --env-file=.env scripts/render-freeswitch.mjs ./freeswitch/rendered.new
+# review gateways and profiles, then:
+rm -rf freeswitch/rendered && mv freeswitch/rendered.new freeswitch/rendered
+chmod 0750 freeswitch/rendered/recordings
+npm prune --omit=dev
+sudo docker restart freeswitch
+sudo systemctl start dysco-dialer
 ```
 
-Concatenate `fullchain.pem` and `privkey.pem` into `freeswitch/rendered/tls/wss.pem` after every FreeSWITCH render. Host firewall allows TCP 80, 443, and UDP 16384:16484.
+Restart the container whenever the rendered directory inode changes, otherwise the bind mount keeps pointing at the old tree.
 
-## Telegram Mini App
+Verify:
 
-1. Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, and numeric `OWNER_TELEGRAM_ID`.
-2. Disable development authentication in production by setting `NODE_ENV=production`.
-3. Set the Mini App URL in BotFather to `PUBLIC_ORIGIN` over HTTPS.
-4. Confirm `initData` validation with the production bot token. Each signed payload is accepted once and expires after five minutes.
+```bash
+curl -fsS https://<app-host>/health
+curl -fsS https://<app-host>/api/config
+docker exec freeswitch fs_cli -p "$FREESWITCH_ESL_PASSWORD" -x 'sofia status'
+systemctl is-active dysco-dialer nginx docker coturn
+```
 
-## NOWPayments
+Expected health: `{"ok":true,"billingProbe":1667}`. `/api/config` must show `standardVoiceRateMilli=50000`, one-second increments, zero minimum and the approved call cap.
 
-1. Create an API key and IPN secret.
-2. Set `PAYMENTS_PROVIDER=nowpayments`, `NOWPAYMENTS_API_KEY`, and `NOWPAYMENTS_IPN_SECRET`.
-3. Set the IPN callback URL in the server to `${PUBLIC_ORIGIN}/hooks/nowpayments`.
-4. Supported customer currencies are `btc`, `ltc`, and `usdttrc20`.
-5. The Mini App can poll status without IPN delivery. The server also reconciles unresolved orders every `PAYMENT_RECONCILE_MS`.
-6. A finished payment credits only when payment ID, order ID, USD price, asset, and `actually_paid >= pay_amount` all match exactly.
-7. Underpayment and mismatches remain uncredited for review.
+## nginx and WSS
+
+TCP 443 is split by nginx `stream` + `ssl_preread`:
+
+- SNI `ws.<host>` -> FreeSWITCH `10.0.0.6:7443`
+- SNI `turn.<host>` -> coturn `10.0.0.6:5349` when TURN TLS is routed through 443
+- every other HTTPS SNI -> nginx HTTP on `127.0.0.1:8443` -> Node `127.0.0.1:3000`
+
+Keep `3000`, `5066`, `7443`, `8021` and PostgreSQL private.
 
 ## FreeSWITCH
 
-Render templates:
+- Four SIPUP gateways are expected. A line is healthy only when `State=REGED` and not `DOWN`.
+- ESL binds `127.0.0.1:8021`; XML-CURL uses `http://127.0.0.1:3000/freeswitch/xml`.
+- Internal profile prefers `OPUS,PCMU,PCMA`; carrier profile prefers `PCMA,PCMU,OPUS`.
+- RTP range is `16384-16484/udp` and must be open in both host firewall and OCI.
+- Replacing `/opt/dysco-dialer/freeswitch/rendered` requires a container restart.
 
-```sh
-node --env-file=.env scripts/render-freeswitch.mjs ./media-staging
-```
+## TURN
 
-Required network paths:
+- coturn binds UDP/TCP `3478`, TCP `5349`, relay `49160-49260/udp`.
+- The app issues HMAC credentials from `TURN_HOST` and `TURN_SHARED_SECRET`.
+- TLS certificate and key live at `/etc/turn/tls/fullchain.pem` and `privkey.pem`.
+- A renewal deploy hook must copy renewed certificates and restart coturn.
+- If OCI blocks TURN ports, keep the managed relay/TLS path active and record the missing cloud rule before blaming the app.
 
-- Telegram WebView to public HTTPS/API origin through nginx.
-- Telegram WebView to `wss://ws.148.116.71.38.nip.io`, TLS-passed through nginx SNI stream to FreeSWITCH port `7443`.
-- Node app to FreeSWITCH ESL `8021` over private networking only.
-- FreeSWITCH to Node app XML-CURL URL over private networking with Basic authentication.
-- FreeSWITCH to SIPUP SIP realm `sip.sipup.org` from the registered public source IP.
+## Database
 
-Required variables:
+- Startup applies ordered migrations from `supabase/migrations/` and records them in `public.schema_migrations`.
+- RLS is enabled; the Node API is the only data-plane client.
+- Keep the current and previous database connection strings in private backups before switching projects.
+- Never run the full test suite against production data.
 
-- `SIP_DOMAIN` internal SIP domain, default `dysco.local`
-- `SIP_WSS_URL` public `wss://` URL for SIP.js
-- `FREESWITCH_ESL_HOST`, `FREESWITCH_ESL_PORT`, `FREESWITCH_ESL_PASSWORD`
-- `FREESWITCH_XML_URL`, `FREESWITCH_XML_USERNAME`, `FREESWITCH_XML_PASSWORD`
-- `SIPUP_01_*` through `SIPUP_04_*` credentials, device IDs, caller IDs, capacity
+## Telegram and payments
 
-The FreeSWITCH internal profile enables `ws` on 5066 and `wss` on 7443. Mount a valid certificate/key as `/etc/freeswitch/tls/wss.pem`. Open RTP UDP ports 16384:16484 for the host; public WSS arrives through the nginx SNI stream on 443. Do not expose ESL to the public internet.
+- Validate `initData` with the production bot token; payloads are single-use and expire.
+- Set the Mini App URL in BotFather to the HTTPS public origin.
+- NOWPayments reconciliation credits only an exact asset, exact price and sufficient `actually_paid`.
+- Keep the IPN callback at `${PUBLIC_ORIGIN}/hooks/nowpayments`.
 
-SIPUP line health is probed through ESL `sofia status gateway <name>`. Calls require `healthy` and `registered`.
+## Backups
 
-## Spoofed caller ID
+Back up together:
 
-Originate sends the user-supplied value as:
+- `.env` and database dump
+- `/opt/dysco-dialer` release tree (excluding `node_modules`)
+- `freeswitch/rendered` and TLS certificates
+- recordings volume
+- nginx, iptables and coturn configuration
 
-- From user through `origination_caller_id_number`, `effective_caller_id_number`, and `sip_from_user`
-- `P-Asserted-Identity`
-- `Remote-Party-ID`
+Record the release commit, database project reference and restore command.
 
-Pin the exact route and header precedence with a controlled call to an authorized test phone before launch. Receiving networks can still rewrite displayed identity.
+## Rollback
 
-## Call recovery
+1. Drain active calls.
+2. Stop `dysco-dialer`.
+3. Restore the previous release directory.
+4. Restore the matching FreeSWITCH rendered tree and restart the container.
+5. Restore `.env` if the database changed.
+6. Start the service and verify health, gateways and one short call.
 
-- Ringing and origination timeouts are bounded by `call_timeout=30`.
-- Remote answer schedules `sched_api` hard hangup at `max_seconds`.
-- Worker recovers stale jobs, queued calls, missed hangups, and connected calls past cap.
-- A-leg hangup after remote answer kills the B-leg and waits for its hangup event.
-- Duration over authorization enters `review` with the wallet hold intact. The owner resolves it from the Admin tab.
-- `POST /api/admin/cdr/sync` imports recent SIPUP CDR pages and flags duration mismatches.
-
-## Production gates
-
-- Configure real SIPUP credentials and confirm all four gateways show registered.
-- Confirm outbound CLI display and header behavior on every intended destination country.
-- Confirm SIPUP concurrent channel limits and route tariffs.
-- Fund SIPUP account; monitor balance separately. Low balance is a provider failure even when customer wallet has funds.
-- Run a controlled NOWPayments payment for each supported asset and confirm webhook and polling reconciliation.
-- Test microphone permission, DTMF, mute, Telegram backgrounding, reload recovery, and hangup from real Telegram clients.
-- Back up Supabase and test restoration. Rotate secrets after exposure.
-- Set retention and access rules before adding recordings.
+Never overwrite new wallet activity without reconciling it first.
