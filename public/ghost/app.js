@@ -32,6 +32,13 @@ function toE164(raw) {
   if (d.length === 11 && d.startsWith('1')) return `+${d}`;
   return `+${d}`;
 }
+function contactNumber(raw) {
+  const d = digitsOf(raw);
+  if (!d) return '';
+  if (d.length === 10) return `+1${d}`;
+  if (d.length === 11 && d.startsWith('1')) return `+${d}`;
+  return `+${d}`;
+}
 function displayDigits(value) {
   const d = digitsOf(value);
   if (d.length === 11 && d.startsWith('1')) return d.slice(1);
@@ -2789,17 +2796,20 @@ function profileView() {
         </div>`).join('') : empty('No recordings yet.')}
         <p class="mini-note">Recordings start automatically when a call connects. Older unsaved recordings are removed automatically after the newest ${3}.</p>
       </div>
-      <div class="panel" style="margin-top:14px">
-        <div class="between"><h2>Contacts</h2><span class="muted" style="font-size:11px">${contacts.length} saved</span></div>
+      <div class="panel contacts-panel" style="margin-top:14px">
+        <div class="between contacts-title"><h2>Contacts</h2><span class="chip cyan">${contacts.length} saved</span></div>
         ${(() => {
-          if (!contacts.length) return empty('No contacts yet.');
+          if (!contacts.length) return `<div class="contacts-empty"><span>☏</span><b>No contacts yet</b><small>Add a name and number once, then call in a tap.</small></div>`;
           const part = pageSlice('contacts', contacts);
-          return part.items.map(c => `<div class="listrow between contact-row"><div><b>${esc(c.name)}</b><small class="mono">${esc(c.number)}</small></div>${btn('Call', 'dial-contact', '', `data-value="${esc(c.number)}"`)}</div>`).join('') + pager('contacts', part.total);
+          return `<div class="contact-grid">${part.items.map(c => `<div class="contact-card"><div class="contact-avatar" aria-hidden="true">${esc(initialsFor(c.name))}</div><div class="contact-body"><b>${esc(c.name)}</b><small class="mono">${esc(formatDestination(c.number))}</small></div><button class="contact-call" data-action="dial-contact" data-value="${esc(c.number)}" aria-label="Call ${esc(c.name)}">${icon('call')}<span>Call</span></button></div>`).join('')}</div>${pager('contacts', part.total)}`;
         })()}
-        <form id="contact-form" class="formrow" style="margin-top:10px">
-          <input name="name" maxlength="100" placeholder="Contact name" aria-label="Contact name" required>
-          <input name="number" type="tel" inputmode="tel" placeholder="+ international number" aria-label="Contact number" required>
-          <button class="ghost">Save</button>
+        <form id="contact-form" class="contact-form">
+          <div class="contact-form-head"><b>Add a contact</b><span>No + needed for local numbers</span></div>
+          <div class="contact-form-row">
+            <input name="name" maxlength="100" placeholder="Name" aria-label="Contact name" required>
+            <input name="number" id="contact-number" type="tel" inputmode="tel" autocomplete="tel" placeholder="587 335 8767" aria-label="Contact number" required>
+          </div>
+          <button class="primary wide">Add contact</button>
         </form>
       </div>
       <button class="danger wide logout-btn" data-action="logout" style="margin-top:18px">Sign out of this session</button>`;
@@ -3143,8 +3153,11 @@ document.addEventListener('submit', async e => {
   }
   if (e.target.id === 'contact-form') {
     e.preventDefault();
-    try { await api('/contacts', Object.fromEntries(new FormData(e.target))); toast('Contact saved'); await refreshContacts(); render(); }
-    catch (error) { toast(error.message); }
+    const data = Object.fromEntries(new FormData(e.target));
+    const number = contactNumber(data.number);
+    if (!number || number.replace(/\D/g, '').length < 7) { toast('Enter a valid phone number'); return; }
+    try { await api('/contacts', { ...data, number }); toast('Contact saved'); await refreshContacts(); render(); }
+    catch (error) { toast(error.message.replace(/international number with \+ and country code/i, 'phone number')); }
   } else if (e.target.id === 'rate-form') {
     e.preventDefault(); const form = new FormData(e.target);
     try {

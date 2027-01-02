@@ -646,3 +646,27 @@ body.call-page .volume-tray{display:grid;gap:10px;padding:2px}
 body.call-page .volume-tray label{display:grid;grid-template-columns:1fr auto;gap:4px 8px;font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:#b9a9cf}
 body.call-page .volume-tray output{font:11px var(--mono);color:#e3ccff;text-align:right}
 body.call-page .volume-tray input[type=range]{grid-column:1/-1;width:100%;min-width:0}
+
+/* Contacts cards */
+.contacts-title h2{margin:0}
+.contacts-empty{display:grid;place-items:center;gap:4px;padding:26px 12px;border:1px dashed #3b324d;border-radius:12px;background:#141521;text-align:center}
+.contacts-empty span{font-size:26px;color:#b98aff;line-height:1}
+.contacts-empty b{font-size:13px;color:#e7ddf6}
+.contacts-empty small{font-size:10px;color:#9f92b3;max-width:230px}
+.contact-grid{display:grid;gap:7px;margin:10px 0}
+.contact-card{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:10px;padding:9px 10px;border:1px solid #322c40;border-radius:11px;background:linear-gradient(145deg,#1d1a29,#141520);transition:border-color .15s,box-shadow .15s}
+.contact-card:hover{border-color:#6d538d;box-shadow:0 0 18px #a56af51a}
+.contact-avatar{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(140deg,#6f45a8,#2d2440);border:1px solid #8f68c4;color:#f0e2ff;font:800 12px var(--mono);letter-spacing:.5px;box-shadow:inset 0 1px #ffffff20}
+.contact-body{min-width:0;display:grid;gap:2px}
+.contact-body b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.contact-body small{font-size:10px;color:#a99abf}
+.contact-call{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:6px 10px;border:1px solid #4f3a6b;border-radius:9px;background:#2a1f3d;color:#e9d8ff;font:700 10px var(--mono);letter-spacing:.6px;text-transform:uppercase}
+.contact-call svg,.contact-call img{width:14px;height:14px}
+.contact-call:hover{border-color:#b98aff;box-shadow:0 0 14px #a56af522}
+.contact-form{margin-top:12px;padding-top:12px;border-top:1px solid #2c2639}
+.contact-form-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.contact-form-head b{font-size:12px}
+.contact-form-head span{font-size:9px;color:#9b8caf}
+.contact-form-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:8px}
+.contact-form-row input{width:100%;min-width:0;font:14px var(--mono)}
+@media(max-width:420px){.contact-form-row{grid-template-columns:1fr}}
