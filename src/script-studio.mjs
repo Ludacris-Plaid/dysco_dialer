@@ -82,8 +82,8 @@ export async function generateScriptVariants(scriptConfig, job) {
 }
 
 export async function generateThirdVariant(scriptConfig, job, existing = [], feedback = '') {
-  const titles = existing.map((v, i) => `${i + 1}. ${v.title || 'Version ' + (i + 1)}`).join('\n');
-  const feedbackBlock = `USER FEEDBACK ON THE FIRST TWO VERSIONS:\n${feedback || 'No specific feedback — make a clearly different third approach.'}\n\nEXISTING VARIANTS (do not repeat these approaches):\n${titles || 'None yet'}`;
+  const blocks = existing.map((v, i) => `VARIANT ${i + 1} — ${v.title || 'Version ' + (i + 1)}\n${String(v.body || '').slice(0, 6000)}`).join('\n\n---\n\n');
+  const feedbackBlock = `USER FEEDBACK ON THE FIRST TWO VERSIONS:\n${feedback || 'No specific feedback — make a clearly different third approach.'}\n\nEXISTING APPROVED VARIANTS (do not rewrite them; keep their structure and sections unless the feedback explicitly asks to change them; create ONE new third variant that addresses the feedback):\n${blocks || 'None yet'}`;
   return callVariant(scriptConfig, job, 2, feedbackBlock);
 }
 
