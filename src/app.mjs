@@ -16,6 +16,7 @@ import {
 } from './core.mjs';
 import { publicCall, httpError } from './repository.mjs';
 import { createVastManager } from './vast.mjs';
+import { generateScriptVariants } from './script-studio.mjs';
 
 const publicDir = resolve(fileURLToPath(new URL('../public', import.meta.url)));
 const MIME = {
@@ -583,6 +584,31 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (path === '/api/quote' && method === 'POST') {
       const body = await readBody(req);
       return sendJson(res, 200, await repo.quote(user, body.destination));
+    }
+    if (path === '/api/scripts' && method === 'GET') {
+      return sendJson(res, 200, await repo.listScriptJobs(user));
+    }
+    if (path === '/api/scripts/generate' && method === 'POST') {
+      const body = await readBody(req);
+      const job = await repo.createScriptJob(user, body);
+      void generateScriptVariants(config.scriptStudio, job)
+        .then(variants => repo.completeScriptJob(job.id, variants))
+        .catch(error => repo.failScriptJob(job.id, error.message).catch(() => {}));
+      return sendJson(res, 201, { ...job, versions: [] });
+    }
+    const scriptSelect = path.match(/^\/api\/scripts\/([\w-]+)\/select$/);
+    if (scriptSelect && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { versions: await repo.selectScriptVersion(user, scriptSelect[1], body.versionId) });
+    }
+    const scriptVersion = path.match(/^\/api\/scripts\/([\w-]+)\/versions\/([\w-]+)$/);
+    if (scriptVersion && (method === 'PATCH' || method === 'POST')) {
+      const body = await readBody(req);
+      return sendJson(res, 200, await repo.saveScriptVersion(user, scriptVersion[1], scriptVersion[2], body.body));
+    }
+    const scriptGet = path.match(/^\/api\/scripts\/([\w-]+)$/);
+    if (scriptGet && method === 'GET') {
+      return sendJson(res, 200, await repo.getScriptJob(user, scriptGet[1]));
     }
     if (path === '/api/calls' && method === 'GET') {
       return sendJson(res, 200, await repo.listCalls(user));

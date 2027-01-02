@@ -1,6 +1,6 @@
 # Dysco Dialer V8
 
-Telegram Mini App for outbound voice calls with prepaid DTK credit, per-second billing, live call telemetry and an experimental KYC Studio workspace.
+Telegram Mini App for outbound voice calls with prepaid DTK credit, per-second billing, live call telemetry and an Script Studio workspace.
 
 The product guide inside the app is the authoritative walkthrough. It includes an interactive replica of the dialer that explains every control in place. Source: `public/user-guide.js`, styles: `public/user-guide.css`.
 
@@ -15,7 +15,7 @@ The product guide inside the app is the authoritative walkthrough. It includes a
 - **Per-second billing** at the destination rate, with no mandatory one-minute minimum.
 - **Wallet and crypto checkout** through NOWPayments with signed reconciliation.
 - **Call history, receipts, contacts and recordings** with save/export controls.
-- **KYC Studio** experimental cloud Android workspace, clearly labelled and warned.
+- **Script Studio** local Phi-3 generation of three call-script variants for 2.5 DTK, with editor, reader and in-call reader access.
 - **Profile calling options**: microphone volume, speaker volume, call authorization up to 60 minutes and CNAM toggle.
 
 ## Current production topology
@@ -141,5 +141,5 @@ Keep `3000`, `5066`, `7443`, `8021` and the database private. Mirror every host 
 - Supabase RLS is enabled; the Node API is the only data-plane client.
 - ESL and XML endpoints stay on loopback.
 - Recordings are private files served through authenticated API routes.
-- KYC Studio is experimental and carries an explicit in-app warning.
+- Script Studio runs against the local Phi-3 model and drafts are reviewed before use.
 - Use only caller IDs you are authorised to present and call only consenting recipients.

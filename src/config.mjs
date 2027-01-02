@@ -100,6 +100,13 @@ export function loadConfig(env = process.env) {
     paymentsProvider,
     paymentReconcileMs: Math.max(1000, Number(env.PAYMENT_RECONCILE_MS || 15000)),
     paymentPollMinMs: Math.max(0, Number(env.PAYMENT_POLL_MIN_MS || 3000)),
+    scriptStudio: {
+      llmUrl: env.SCRIPT_LLM_URL || 'http://127.0.0.1:8080/v1/chat/completions',
+      model: env.SCRIPT_LLM_MODEL || 'phi3-uncensored',
+      apiKey: env.SCRIPT_LLM_API_KEY || '',
+      timeoutMs: Math.max(30000, Number(env.SCRIPT_LLM_TIMEOUT_MS || 300000)),
+      priceMilli: 250000
+    },
     supabase: {
       url: env.SUPABASE_URL || '',
       publishableKey: env.SUPABASE_PUBLISHABLE_KEY || '',

@@ -1876,6 +1876,100 @@ export function createRepository(pool, config) {
     return updateDevice(deviceId, fields);
   }
 
+  const SCRIPT_PRICE_MILLI = 250000;
+
+  async function createScriptJob(user, { context, outcome, details = '' }) {
+    const ctx = String(context || '').trim();
+    const out = String(outcome || '').trim();
+    const det = String(details || '').trim();
+    if (ctx.length < 10 || ctx.length > 4000) throw httpError('Context must be 10 to 4000 characters', 400);
+    if (out.length < 3 || out.length > 2000) throw httpError('Desired outcome must be 3 to 2000 characters', 400);
+    if (det.length > 4000) throw httpError('Additional details are too long', 400);
+    return withTransaction(pool, async client => {
+      const walletRow = (await client.query('select * from wallets where tenant_id=$1 for update', [user.tenant_id])).rows[0];
+      const available = Number(walletRow.balance_milli) - Number(walletRow.reserved_milli || 0);
+      if (!user.unlimited_calls && available < SCRIPT_PRICE_MILLI) throw httpError('Insufficient credits', 402);
+      const job = (await client.query(
+        `insert into script_jobs(tenant_id,user_id,context,outcome,details,cost_milli,model,prompt_version)
+         values($1,$2,$3,$4,$5,$6,$7,'script-studio-v1') returning *`,
+        [user.tenant_id, user.id, ctx, out, det, SCRIPT_PRICE_MILLI, config.scriptStudio?.model || 'phi3-uncensored']
+      )).rows[0];
+      if (!user.unlimited_calls) {
+        await client.query('update wallets set balance_milli=balance_milli-$1,updated_at=now() where tenant_id=$2', [SCRIPT_PRICE_MILLI, user.tenant_id]);
+        await ledger(client, user.tenant_id, `script:${job.id}`, 'script', -SCRIPT_PRICE_MILLI, 'clearing:script');
+      }
+      await audit(client, { tenantId: user.tenant_id, actorId: user.id, action: 'script.create', target: job.id, detail: { model: job.model, cost: SCRIPT_PRICE_MILLI } });
+      return job;
+    });
+  }
+
+  async function getScriptJob(user, id) {
+    const job = (await pool.query('select * from script_jobs where id=$1 and user_id=$2 and tenant_id=$3', [id, user.id, user.tenant_id])).rows[0];
+    if (!job) throw httpError('Script not found', 404);
+    const versions = (await pool.query('select * from script_versions where job_id=$1 order by variant', [id])).rows;
+    return { ...job, versions };
+  }
+
+  async function listScriptJobs(user, limit = 30) {
+    return (await pool.query(
+      `select j.*, (select body from script_versions v where v.job_id=j.id and v.selected limit 1) selected_body
+       from script_jobs j where j.user_id=$1 and j.tenant_id=$2 order by j.created_at desc limit $3`,
+      [user.id, user.tenant_id, Math.min(Math.max(1, Number(limit) || 30), 100)]
+    )).rows;
+  }
+
+  async function completeScriptJob(jobId, variants) {
+    return withTransaction(pool, async client => {
+      const job = (await client.query('select * from script_jobs where id=$1 for update', [jobId])).rows[0];
+      if (!job) throw httpError('Script not found', 404);
+      if (job.status === 'ready') return job;
+      const clean = (Array.isArray(variants) ? variants : []).filter(v => v && String(v.body || '').trim()).slice(0, 3);
+      if (clean.length < 3) throw Error('Model returned fewer than three variants');
+      for (let i = 0; i < 3; i++) {
+        const v = clean[i];
+        await client.query(
+          `insert into script_versions(job_id,variant,title,body) values($1,$2,$3,$4)
+           on conflict(job_id,variant) do update set title=excluded.title,body=excluded.body,updated_at=now()`,
+          [jobId, i + 1, String(v.title || `Version ${i + 1}`).slice(0, 160), String(v.body).trim()]
+        );
+      }
+      return (await client.query(`update script_jobs set status='ready',error=null,updated_at=now() where id=$1 returning *`, [jobId])).rows[0];
+    });
+  }
+
+  async function failScriptJob(jobId, message) {
+    return withTransaction(pool, async client => {
+      const job = (await client.query('select * from script_jobs where id=$1 for update', [jobId])).rows[0];
+      if (!job || job.status === 'failed' || job.status === 'ready') return job;
+      await client.query(`update script_jobs set status='failed',error=$2,updated_at=now() where id=$1`, [jobId, String(message || 'Generation failed').slice(0, 500)]);
+      await client.query('update wallets set balance_milli=balance_milli+$1,updated_at=now() where tenant_id=$2', [job.cost_milli, job.tenant_id]);
+      await ledger(client, job.tenant_id, `script-refund:${jobId}`, 'refund', Number(job.cost_milli), 'clearing:script');
+      return (await client.query('select * from script_jobs where id=$1', [jobId])).rows[0];
+    });
+  }
+
+  async function selectScriptVersion(user, jobId, versionId) {
+    return withTransaction(pool, async client => {
+      const job = (await client.query('select id from script_jobs where id=$1 and user_id=$2 and tenant_id=$3', [jobId, user.id, user.tenant_id])).rows[0];
+      if (!job) throw httpError('Script not found', 404);
+      await client.query('update script_versions set selected=(id=$3),updated_at=now() where job_id=$1 and (id=$3 or selected)', [jobId, versionId, versionId]);
+      return (await client.query('select * from script_versions where job_id=$1 order by variant', [jobId])).rows;
+    });
+  }
+
+  async function saveScriptVersion(user, jobId, versionId, body) {
+    const text = String(body || '').trim();
+    if (!text) throw httpError('Script body required', 400);
+    if (text.length > 20000) throw httpError('Script body too long', 400);
+    const row = (await pool.query(
+      `update script_versions v set body=$4,updated_at=now()
+       from script_jobs j where v.job_id=j.id and v.job_id=$2 and v.id=$3 and j.user_id=$1 and j.tenant_id=$5 returning v.*`,
+      [user.id, jobId, versionId, text, user.tenant_id]
+    )).rows[0];
+    if (!row) throw httpError('Script version not found', 404);
+    return row;
+  }
+
   return {
     pool, config, bootstrapUser, getSessionUser, authReplay, me, quote, reserveCall, listCalls, getCall,
     voiceCredentials, getSipCredential, rejectOrigination, settleCall, resolveReview, markReview, requestEnd, updateCallReceipt,
@@ -1891,6 +1985,7 @@ export function createRepository(pool, config) {
     setDeviceHealth, listDevices, adminOverview, adminSetRate, updateDevice, provisionDevice,
     importCdrRow, claimJob, nextQueuedCall, queuedMockCall, markJobDone, retryJob, recordCallEvent,
     findCallByLeg, getCallById, setLeg, markConnected, markRinging, requeueCall, markEnding,
-    extendLease, staleCalls, staleJobs, takeoverJob, ledger, audit, findRate
+    extendLease, staleCalls, staleJobs, takeoverJob, ledger, audit, findRate,
+    createScriptJob, getScriptJob, listScriptJobs, completeScriptJob, failScriptJob, selectScriptVersion, saveScriptVersion
   };
 }

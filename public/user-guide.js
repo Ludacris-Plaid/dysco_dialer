@@ -7,7 +7,7 @@ const DEMO_INFO = {
   cnam: ['CNAM lookup', 'When enabled in Profile, Dysco can resolve a caller name for the destination. Toggle it off in Profile to disable lookups.'],
   destination: ['Destination', 'International number to dial. The lock keeps it between calls. Backspace can remove the default +1 or any digit.'],
   keypad: ['Keypad', 'Tap digits to enter the destination or caller ID. During a live call the same keypad sends DTMF tones with Keypad in the call controls.'],
-  modes: ['Voice / KYC Studio', 'Voice places a normal phone call. KYC Studio opens the experimental cloud Android workspace; read its warning before use.'],
+  modes: ['Voice / Script Studio', 'Voice places a normal phone call. Script Studio writes three AI call-script versions for 2.5 DTK, with editor and reader.'],
   call: ['Call button', 'Starts the call. Dysco reserves credit, connects the carrier and opens the live call screen. The button is disabled until the number is valid.'],
   status: ['Status line', 'On the live call screen this line carries Connecting, Ringing, Connected or Ending without competing with the charge counter.'],
   iris: ['IRIS outgoing FX monitor', 'Shows your outgoing voice, the applied pitch shift and the wet mix. It monitors what the other party receives, not their voice.'],
@@ -24,7 +24,7 @@ function dialerReplica() {
     <button type="button" class="dd-item dd-field" data-demo="caller"><span class="dd-badge">3</span><span class="dd-label">SHOW THIS CALLER ID <span class="dd-chip">CNAM</span></span><span class="dd-value">+1 780 475 5555</span><span class="dd-lock">🔒</span></button>
     <button type="button" class="dd-item dd-field" data-demo="destination"><span class="dd-badge">4</span><span class="dd-label">DESTINATION NUMBER</span><span class="dd-value">(587) 335-8767</span><span class="dd-lock">🔓</span></button>
     <div class="dd-item dd-pad" data-demo="keypad"><span class="dd-badge">5</span>${['1','2','3','4','5','6','7','8','9','+','0','⌫'].map(key).join('')}</div>
-    <div class="dd-item dd-modes" data-demo="modes"><span class="dd-badge">6</span><span class="dd-mode on">Voice</span><span class="dd-mode">KYC Studio</span></div>
+    <div class="dd-item dd-modes" data-demo="modes"><span class="dd-badge">6</span><span class="dd-mode on">Voice</span><span class="dd-mode">Script Studio</span></div>
     <button type="button" class="dd-item dd-call" data-demo="call"><span class="dd-badge">7</span>☎ INITIATE CALL</button>
     <p class="dd-hint">Tap a numbered marker to learn what that control does.</p>
     <div class="dd-detail" id="dd-detail" aria-live="polite"><b>Start with the balance</b><span>This is a static replica of the dialer. Nothing here places a call.</span></div>
@@ -37,7 +37,7 @@ export function guideChapters({cloudEnabled=false,meterConfigured=false}={}) {
   const pages = [
     {key:'start',icon:'01',label:'Start',title:'Welcome to Dysco',intro:'A private calling workspace inside Telegram.',steps:[
       ['1','Open the Mini App','Launch Dysco from the Telegram bot. The app signs in to your workspace and loads your balance and history.'],
-      ['2','Pick a mode','Voice dials a phone number. KYC Studio opens an experimental cloud Android workspace.'],
+      ['2','Pick a mode','Voice dials a phone number. Script Studio writes three AI call-script versions for 2.5 DTK.'],
       ['3','Know the tabs','Dialer places calls, Call stats shows history, Wallet manages credit, Profile holds calling options and this guide.']
     ],note:'Only call people you are authorised to contact, and only present a caller ID you are entitled to use.'},
     {key:'map',icon:'02',label:'Dialer map',title:'Every control on the dialer',intro:'A replica of the dialer, with the controls explained in place.',demo:true,steps:[
@@ -60,11 +60,11 @@ export function guideChapters({cloudEnabled=false,meterConfigured=false}={}) {
       ['2','Dial the intensity','Wet/dry controls how much processed signal is sent. Pitch covers ±24 semitones, Drive adds saturation and Ring adds metallic modulation.'],
       ['3','Watch IRIS','IRIS follows the processed sender track, so the meters show the effect the other party receives. Use 40–70% wet for a strong but intelligible voice.']
     ],note:'Heavy drive and ring can reduce intelligibility. Test with a consenting listener before using a preset on a real call.'},
-    {key:'kyc',icon:'06',label:'KYC Studio',title:'Experimental cloud Android workspace',intro:'KYC Studio is a remote Android surface, not a Dysco-to-Dysco video service.',steps:[
-      ['1','Read the warning','KYC Studio features are experimental. Use them at your own risk and only with accounts and inputs you are authorised to use.'],
-      ['2','Launch and sign in','Select an available app, start the cloud device and sign in through that app’s normal screens. Allow camera or microphone only when the app needs them.'],
-      ['3','Close cleanly','End the native call inside the Android app, then close the cloud session. Loading, sign-in, ringing and idle time are not billable call time.']
-    ],note:cloudNotice+' Loading, sign-in, ringing and idle time are not billable call time.'},
+    {key:'kyc',icon:'06',label:'Script Studio',title:'AI call scripts, editor and reader',intro:'Script Studio turns three inputs into three call-script versions for 2.5 DTK.',steps:[
+      ['1','Fill the brief','Describe the context, desired outcome and additional details. Context is the scenario, audience and constraints; outcome is what the call should achieve.'],
+      ['2','Generate and choose','Generate three distinct versions for 2.5 DTK, then choose the one to refine. Local Phi-3 runs on the server CPU.'],
+      ['3','Edit and read','Edit the selected version, export it as .txt, or open the full-screen Reader with large text, autoscroll and spacebar pause/resume. During a call, tap Reader to open the same script without ending the call.']
+    ],note:'Reader autoscroll pauses and resumes with the spacebar. Studio output is a draft; verify facts before use.'},
     {key:'profile',icon:'07',label:'Profile',title:'Calling options and account',intro:'Profile holds the device-level call settings and the destructive session action.',steps:[
       ['1','Volume','Microphone volume runs from 0–200% and is applied through the FX input gain. Speaker volume runs from 0–100% and applies live.'],
       ['2','Call authorization','Choose how long a call may run, from 1 to 60 minutes. Dysco reserves credit against that limit and the selected duration is capped by available balance and the server limit.'],

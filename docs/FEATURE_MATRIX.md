@@ -5,7 +5,7 @@
 | Auth | Telegram Mini App `initData` login, replay protection, owner role | Implemented |
 | Dialer | Custom caller ID, destination, locks, recents and saved contacts | Implemented |
 | Dialer | CNAM lookup with device-level toggle | Implemented |
-| Modes | Voice calling and experimental KYC Studio | Implemented; KYC requires live host |
+| Modes | Voice calling and Script Studio | Implemented |
 | Media | SIP.js over WSS to FreeSWITCH, OPUS/PCMU/PCMA | Implemented |
 | Media | Authenticated TURN credentials per call | Implemented |
 | Media | Fresh microphone capture at answer, Restore mic, silent-mic warning | Implemented |
@@ -20,7 +20,7 @@
 | Profile | Microphone volume, speaker volume, CNAM toggle | Implemented |
 | Profile | Destructive sign-out with confirmation, placed last | Implemented |
 | History | Call list, receipts, contacts, recordings, export | Implemented |
-| KYC Studio | Cloud Android screen, touch, audio, presets | Experimental |
+| Script Studio | Local Phi-3, three versions, editor, reader, in-call reader | Implemented |
 | Docs | In-app guide with interactive dialer replica | Implemented |
 | Tests | Local source/build tests; isolated full suite | Implemented |
 | Hardware | Live Telegram device audio across all Android WebViews | Pending field validation per device |

@@ -11,7 +11,7 @@ This document mirrors the in-app guide. The live, interactive version is opened 
 | 3 | Caller ID + lock | Number presented to the destination. The lock keeps it for future calls. Use only an identity you are authorised to present. |
 | 4 | Destination + lock | International destination number. Backspace removes the default `+1` or any digit. The lock keeps it between calls. |
 | 5 | Keypad | Enters caller ID or destination digits. During a live call, the Keypad control sends DTMF instead. |
-| 6 | Voice / KYC Studio | Voice places a phone call. KYC Studio opens the experimental cloud Android workspace. |
+| 6 | Voice / Script Studio | Voice places a phone call. Script Studio writes three AI call-script versions for 2.5 DTK. |
 | 7 | Call button | Reserves credit, connects the carrier and opens the live call screen. Disabled until the destination is valid. |
 
 ### CNAM
@@ -64,13 +64,9 @@ Heavy drive or ring reduces intelligibility. Start around 50–70% wet.
 
 **Sign out of this session** is the final action at the bottom of Profile. It is styled as destructive and opens a confirmation dialog. Signing out ends an active call but keeps the account, credits and history.
 
-## KYC Studio
+## Script Studio
 
-KYC Studio is experimental. The tab displays:
-
-> Experimental features. KYC Studio tools are experimental. Use at your own risk.
-
-Only use accounts and media inputs you are authorised to use. Loading, sign-in, ringing and idle time are not billable call time.
+Script Studio takes three inputs — Context, Desired outcome, Additional details — and returns three AI call-script versions for **2.5 DTK**. Select a version, edit it in the plain-text editor, export `.txt`, or open the full-screen Reader with large text, autoscroll and spacebar pause/resume. During a live call, **Reader** opens the selected script without ending the call.
 
 ## Wallet and billing
 

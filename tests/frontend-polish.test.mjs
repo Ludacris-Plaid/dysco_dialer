@@ -44,8 +44,8 @@ test('guide offers billing, international dialing and cloud workflow with honest
   const pages=guideChapters({cloudEnabled:true,meterConfigured:false});
   assert.equal(pages.length,9);
   assert.ok(pages.find(p=>p.key==='dial').steps.some(s=>s.join(' ').includes('+44 20 7946 0958')));
-  assert.match(pages.find(p=>p.key==='kyc').note,/unmetered/);
-  assert.match(pages.find(p=>p.key==='kyc').note,/not billable/);
+  assert.match(pages.find(p=>p.key==='kyc').note,/spacebar/i);
+  assert.match(pages.find(p=>p.key==='kyc').steps.flat().join(' '),/2\.5 DTK/);
   assert.match(pages.find(p=>p.key==='calls').steps.flat().join(' '),/\$0\.50\/min/);
   assert.ok(pages.find(p=>p.key==='map').demo);
   assert.ok(!pages.some(p=>p.key==='admin'));

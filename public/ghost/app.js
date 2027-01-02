@@ -4,7 +4,7 @@ import '/ghost/audio.js?v=20270102d';
 import { affordableTalkSeconds, callBudget, readCallNetwork, networkQuality } from '/call-insights.js';
 import { DIALING_REGIONS, dialingRegion, selectDialingPrefix } from '/dialing-regions.js';
 import { DEFAULT_DESTINATION, destinationDraft, formatDestination, appendDestinationDigit, deleteDestinationDigit, isDestinationEmpty, validDestinationNumber } from '/phone-number.js?v=20270102y';
-import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102q';
+import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102r';
 import { toPcm48k, pcmToFloat, playbackStart } from '/cloud-audio.js';
 import { bill as voiceBill } from '/voice-billing.js';
 import { resolveApiBase, requestJson } from '/api-client.js';
@@ -85,6 +85,7 @@ let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoVoices = [], videoPoll = null;
+let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '' }, scriptJob = null, scriptVersions = [], scriptBusy = false, scriptPoll = null, scriptEditBody = '';
 let videoPresets = [], videoPresetKey = 'telegram';
 let videoSheet = '';
 let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
@@ -1117,11 +1118,150 @@ function studioControls() {
     ${videoFxControls()}
   </div>`;
 }
+function activeScriptVersion() {
+  const id = scriptJob?.selected_version_id || scriptVersions.find(v => v.selected)?.id;
+  return scriptVersions.find(v => v.id === id) || scriptVersions.find(v => v.selected) || null;
+}
+function scriptStudioView() {
+  const ready = scriptJob?.status === 'ready' && scriptVersions.length >= 3;
+  const busy = scriptBusy || ['queued', 'generating'].includes(scriptJob?.status);
+  const selected = activeScriptVersion();
+  return `<div class="script-studio">
+    <div class="between script-head"><div><h2>Script Studio</h2><small>AI-assisted call scripts</small></div><span class="chip violet">2.5 DTK · 3 VERSIONS</span></div>
+    ${!ready ? `<div class="script-form">
+      <label class="script-field"><span>Context</span><textarea id="script-context" maxlength="4000" rows="3" placeholder="Describe the scenario, audience, organization and constraints...">${esc(scriptDraft.context)}</textarea></label>
+      <label class="script-field"><span>Desired outcome</span><textarea id="script-outcome" maxlength="2000" rows="2" placeholder="What should the call achieve?">${esc(scriptDraft.outcome)}</textarea></label>
+      <label class="script-field"><span>Additional details <small>(optional)</small></span><textarea id="script-details" maxlength="4000" rows="2" placeholder="Comments, tone, exclusions, attachment text...">${esc(scriptDraft.details)}</textarea></label>
+      <button class="primary wide script-generate" data-action="generate-script" ${busy ? 'disabled' : ''}>${busy ? 'Writing 3 versions…' : 'Generate 3 versions · 2.5 DTK'}</button>
+      ${busy ? `<p class="script-progress"><span class="spinner"></span>Local Phi-3 is writing. This can take a minute on CPU.</p>` : ''}
+      ${scriptJob?.status === 'failed' ? `<p class="script-error">${esc(scriptJob.error || 'Generation failed; 2.5 DTK refunded.')}</p>` : ''}
+    </div>` : `<div class="script-ready-head"><b>Choose a version</b><button class="subtle" data-action="new-script">New script</button></div>
+      <div class="script-versions">${scriptVersions.map(v => `<button class="script-version ${selected?.id === v.id ? 'selected' : ''}" data-action="select-script" data-id="${esc(v.id)}"><span class="script-vnum">V${v.variant}</span><b>${esc(v.title || 'Version ' + v.variant)}</b><small>${esc((v.body || '').replace(/\s+/g, ' ').slice(0, 110))}…</small></button>`).join('')}</div>
+      ${selected ? `<div class="script-editor-wrap"><div class="between"><b>Edit selected version</b><span class="muted">${selected.body.split(/\n/).length} lines</span></div><textarea id="script-editor" class="script-editor" rows="10" spellcheck="true">${esc(scriptEditBody || selected.body)}</textarea><div class="script-actions"><button class="primary" data-action="save-script">Save edits</button><button class="ghost" data-action="download-script">Export .txt</button><button class="ghost reader-launch" data-action="open-reader">▤ Open Reader</button></div></div>` : ''}`}
+  </div>`;
+}
+async function loadScriptStudio() {
+  try {
+    const list = await api('/scripts');
+    const latest = list[0];
+    if (latest && !scriptJob) {
+      const job = latest.status === 'ready' ? await api('/scripts/' + latest.id) : latest;
+      scriptJob = job;
+      scriptVersions = job.versions || [];
+      scriptEditBody = activeScriptVersion()?.body || '';
+      if (['queued', 'generating'].includes(job.status)) pollScriptJob(job.id);
+    }
+  } catch {}
+}
+function pickScriptSelection(versions) {
+  scriptVersions = versions || [];
+  scriptEditBody = activeScriptVersion()?.body || scriptVersions.find(v => v.selected)?.body || '';
+}
+async function pollScriptJob(id) {
+  clearTimeout(scriptPoll);
+  const tick = async () => {
+    if (!scriptJob || scriptJob.id !== id) return;
+    try {
+      const job = await api('/scripts/' + id);
+      scriptJob = job;
+      if (job.status === 'ready') { pickScriptSelection(job.versions || []); scriptBusy = false; render(); return; }
+      if (job.status === 'failed') { scriptBusy = false; render(); return; }
+      render();
+    } catch {}
+    scriptPoll = setTimeout(tick, 1800);
+  };
+  scriptPoll = setTimeout(tick, 1200);
+}
+async function generateScript() {
+  if (scriptBusy) return;
+  if (scriptDraft.context.trim().length < 10) return toast('Add more context (10+ characters)');
+  if (scriptDraft.outcome.trim().length < 3) return toast('Describe the desired outcome');
+  scriptBusy = true; scriptJob = null; scriptVersions = []; scriptEditBody = ''; render();
+  try {
+    const job = await api('/scripts/generate', { context: scriptDraft.context.trim(), outcome: scriptDraft.outcome.trim(), details: scriptDraft.details.trim() });
+    scriptJob = job; pollScriptJob(job.id); render();
+  } catch (error) { scriptBusy = false; render(); toast(error.message); }
+}
+async function selectScriptVersion(id) {
+  if (!scriptJob) return;
+  try {
+    const res = await api(`/scripts/${scriptJob.id}/select`, { versionId: id });
+    pickScriptSelection(res.versions || []);
+    scriptJob = { ...scriptJob, selected_version_id: id };
+    render();
+  } catch (error) { toast(error.message); }
+}
+async function saveScriptEdits() {
+  const v = activeScriptVersion(); if (!v || !scriptJob) return;
+  try {
+    const saved = await api(`/scripts/${scriptJob.id}/versions/${v.id}`, { body: scriptEditBody || v.body });
+    scriptVersions = scriptVersions.map(x => x.id === saved.id ? saved : x);
+    scriptEditBody = saved.body; render(); toast('Script saved');
+  } catch (error) { toast(error.message); }
+}
+function downloadSelectedScript() {
+  const v = activeScriptVersion(); if (!v) return;
+  const body = scriptEditBody || v.body;
+  const url = URL.createObjectURL(new Blob([body], { type: 'text/plain' }));
+  const a = document.createElement('a'); a.href = url; a.download = `dysco-script-${v.variant}.txt`; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  toast('Script exported');
+}
+let scriptReaderState = null;
+function closeScriptReader() {
+  const st = scriptReaderState; if (!st) return;
+  scriptReaderState = null;
+  cancelAnimationFrame(st.raf);
+  document.removeEventListener('keydown', st.keyHandler, true);
+  st.el.remove();
+  document.body.classList.remove('reader-open');
+}
+function openScriptReader() {
+  const v = activeScriptVersion();
+  if (!v) return toast('Choose a script version first');
+  closeScriptReader();
+  const body = scriptEditBody || v.body;
+  const el = document.createElement('div');
+  el.className = 'script-reader-overlay'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Script Reader');
+  el.innerHTML = `<div class="reader-top"><div class="reader-title"><span class="overline">Script Reader</span><b>${esc(v.title || 'Version ' + v.variant)}</b></div><button class="reader-close" data-reader="close" aria-label="Close reader">✕</button></div>
+    <div class="reader-tools"><button data-reader="font-down">A−</button><button data-reader="font-up">A+</button><button data-reader="pause">Pause</button><label class="reader-speed">Speed <input type="range" min="8" max="160" step="4" value="36" data-reader="speed"></label><span class="reader-progress" data-reader="progress">0%</span></div>
+    <div class="reader-text" tabindex="0"><pre></pre></div>
+    <div class="reader-foot"><span>Space pauses / resumes autoscroll</span><button class="primary" data-reader="pause">Start / Pause</button></div>`;
+  document.body.appendChild(el);
+  const content = el.querySelector('.reader-text');
+  content.querySelector('pre').textContent = body;
+  const st = { el, content, raf: 0, paused: false, speed: 36, font: 24, last: performance.now(), keyHandler: null };
+  const setFont = n => { st.font = Math.max(16, Math.min(44, n)); const pre = content.querySelector('pre'); if (pre) pre.style.fontSize = st.font + 'px'; };
+  const setPaused = p => { st.paused = p; const b = el.querySelector('.reader-foot [data-reader="pause"]'); if (b) b.textContent = p ? 'Resume' : 'Pause'; const t = el.querySelector('.reader-tools [data-reader="pause"]'); if (t) t.textContent = p ? '▶ Resume' : 'Ⅱ Pause'; };
+  setFont(24);
+  el.addEventListener('click', e => {
+    const action = e.target.closest('[data-reader]')?.dataset.reader; if (!action) return;
+    if (action === 'close') closeScriptReader();
+    else if (action === 'font-up') setFont(st.font + 2);
+    else if (action === 'font-down') setFont(st.font - 2);
+    else if (action === 'pause') setPaused(!st.paused);
+  });
+  el.querySelector('[data-reader="speed"]').addEventListener('input', e => { st.speed = Number(e.target.value); });
+  st.keyHandler = e => {
+    if (!scriptReaderState) return;
+    if (e.key === ' ' || e.code === 'Space') { e.preventDefault(); setPaused(!st.paused); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeScriptReader(); }
+  };
+  document.addEventListener('keydown', st.keyHandler, true);
+  document.body.classList.add('reader-open');
+  const loop = now => {
+    if (!scriptReaderState || scriptReaderState !== st) return;
+    const dt = Math.min(80, now - st.last); st.last = now;
+    if (!st.paused) { content.scrollTop += st.speed * dt / 1000; const max = content.scrollHeight - content.clientHeight; const pct = max > 0 ? Math.min(100, Math.round(content.scrollTop / max * 100)) : 100; el.querySelector('[data-reader="progress"]').textContent = pct + '%'; }
+    st.raf = requestAnimationFrame(loop);
+  };
+  scriptReaderState = st; st.raf = requestAnimationFrame(loop);
+}
 function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
       <div class="dialer-top"><div class="dialer-tools"><button class="quick-dial-btn" data-action="quick-destinations" aria-label="Saved and recent destinations" title="Saved and recent destinations">${icon('contacts')}<span>Recents</span></button></div><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      ${videoMode ? `${presetPanel()}` : `<div class="field-stack" data-field-wrap="caller">
+      ${scriptMode ? scriptStudioView() : videoMode ? `${presetPanel()}` : `<div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
           <div class="input-wrap">
@@ -1140,10 +1280,10 @@ function dialer() {
       </div>
       ${dialKeys()}`}
       <div class="dial-mode-row">
-        <button class="mode-btn ${videoMode ? '' : 'selected'}" data-action="dial-mode" data-value="voice">Voice</button>
-        <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>KYC Studio</button>
+        <button class="mode-btn ${!scriptMode && !videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="voice">Voice</button>
+        <button class="mode-btn ${scriptMode ? 'selected' : ''}" data-action="dial-mode" data-value="script">Script Studio</button>
       </div>
-      <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? `LAUNCH ${esc((videoPresets.find(p => p.key === videoPresetKey)?.label || 'CLOUD VIDEO').toUpperCase())}` : 'INITIATE CALL'}</button>
+      ${scriptMode ? '' : `<button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? `LAUNCH ${esc((videoPresets.find(p => p.key === videoPresetKey)?.label || 'CLOUD VIDEO').toUpperCase())}` : 'INITIATE CALL'}</button>`}
     </div>
   </div>`;
 }
@@ -1231,7 +1371,7 @@ function callScreen() {
         <div class="panel metric"><div class="overline">Codec</div><strong id="metric-codec" style="font-size:16px">—</strong><small>Negotiated</small></div>
       </div>
       <div class="call-actions">
-        <div class="call-status-tools"><span class="small" id="audio-health" role="status">Checking audio…</span><button class="subtle" data-action="restore-mic" disabled>Restore mic</button><button class="subtle" data-action="enable-sound" id="enable-sound" ${media.remoteAudioBlocked?'':'hidden'}>Enable sound</button></div>
+        <div class="call-status-tools"><span class="small" id="audio-health" role="status">Checking audio…</span><button class="subtle reader-launch" data-action="open-reader">▤ Reader</button><button class="subtle" data-action="restore-mic" disabled>Restore mic</button><button class="subtle" data-action="enable-sound" id="enable-sound" ${media.remoteAudioBlocked?'':'hidden'}>Enable sound</button></div>
         <div class="call-controls call-controls-main">
           ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
           ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || !config.live) ? 'disabled' : ''}`)}
@@ -2886,6 +3026,10 @@ document.addEventListener('input', e => {
     const out = $('pref-duration-out'); if (out) out.textContent = Number(callAuthMinutes) + ' min';
     saveAudioPrefs();
   }
+  if (e.target.id === 'script-context') scriptDraft.context = e.target.value;
+  if (e.target.id === 'script-outcome') scriptDraft.outcome = e.target.value;
+  if (e.target.id === 'script-details') scriptDraft.details = e.target.value;
+  if (e.target.id === 'script-editor') scriptEditBody = e.target.value;
   if (e.target.id === 'call-mic') {
     micVolume = Math.max(0, Math.min(2, Number(e.target.value) || 0));
     const out = $('call-mic-out'); if (out) out.textContent = Math.round(micVolume * 100) + '%';
@@ -2956,7 +3100,13 @@ document.addEventListener('click', async e => {
       case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = destinationDraft(c.destination); dialerCallerId = c.caller_id; localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId)); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = destinationDraft(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
-      case 'dial-mode': videoMode = v === 'video'; if (videoMode) await refreshVideoModels(); render(); break;
+      case 'generate-script': await generateScript(); break;
+      case 'select-script': await selectScriptVersion(v); break;
+      case 'save-script': await saveScriptEdits(); break;
+      case 'download-script': downloadSelectedScript(); break;
+      case 'open-reader': openScriptReader(); break;
+      case 'new-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptBusy = false; clearTimeout(scriptPoll); render(); break;
+      case 'dial-mode': scriptMode = v === 'script'; if (!scriptMode) { videoMode = false; } else { await loadScriptStudio(); } render(); break;
       case 'video-preset': videoPresetKey = v; haptic(); render(); break;
       case 'video-sheet': videoSheet = (videoSheet === v ? '' : v); haptic(); render(); break;
       case 'studio-mic': await toggleStudioMic(); break;
@@ -3254,11 +3404,24 @@ async function boot() {
     }
     await refreshHealth();
     await Promise.all([refreshCalls(), refreshContacts()]);
+    await loadScriptStudio().catch(() => {});
     await refreshGpuStatus();
     setInterval(() => { refreshGpuStatus().catch(() => {}); }, 15000);
     await resumeVideoSession();
     ambient = new AmbientEngine($('ambient'));
     ambient.setEnabled(ambient.enabled);
+    const refreshAmbient = () => {
+      if (!ambient) return;
+      ambient.resize();
+      if (ambient.enabled && !document.hidden) ambient.draw();
+    };
+    let ambientTimer = null;
+    const scheduleAmbient = () => { clearTimeout(ambientTimer); ambientTimer = setTimeout(refreshAmbient, 120); };
+    window.addEventListener('resize', scheduleAmbient, { passive: true });
+    window.addEventListener('orientationchange', scheduleAmbient, { passive: true });
+    window.visualViewport?.addEventListener('resize', scheduleAmbient, { passive: true });
+    window.addEventListener('pageshow', scheduleAmbient);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(refreshAmbient, 180); });
     current = calls.find(c => !c.ended_at) || null;
     if (current && config.live && !['review','ending'].includes(current.state)) {
       try { await ensureRegistered(); } catch (error) { toast(`SIP registration: ${error.message}`); }
