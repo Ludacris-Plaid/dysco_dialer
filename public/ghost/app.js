@@ -990,7 +990,7 @@ function dialKeys() {
 }
 function presetPanel() {
   const selected=videoPresets.find(p=>p.key===videoPresetKey);
-  return `<div class="video-preset-panel"><div class="panel-head between"><span class="overline">Cloud Android apps</span><span class="chip cyan">REMOTE DEVICE</span></div>
+  return `<div class="video-preset-panel"><div class="notice experimental-warning" role="note"><b>Experimental features</b><span>KYC Studio tools are experimental. Use at your own risk.</span></div><div class="panel-head between"><span class="overline">KYC Studio</span><span class="chip cyan">REMOTE DEVICE</span></div>
     <div class="preset-scroll">${videoPresets.map(p=>`<button class="preset-card ${p.key===selected?.key?'selected':''}" data-action="video-preset" data-value="${esc(p.key)}"><span class="app-sym">${esc(appSymbol(p))}</span><strong>${esc(p.label)}</strong></button>`).join('')}</div>
     <div class="cloud-launch-status"><div><small>Cloud host</small><b>${esc((gpuStatus?.state||'unknown').toUpperCase())}</b></div><div><small>Warm-up &amp; idle</small><b class="green">Not billed</b></div></div>
     <p class="small muted">Use your own account in the Android app. Loading, sign-in and idle time are not billed.</p>
@@ -1125,7 +1125,7 @@ function dialer() {
       ${dialKeys()}`}
       <div class="dial-mode-row">
         <button class="mode-btn ${videoMode ? '' : 'selected'}" data-action="dial-mode" data-value="voice">Voice</button>
-        <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>Cloud Android</button>
+        <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>KYC Studio</button>
       </div>
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? `LAUNCH ${esc((videoPresets.find(p => p.key === videoPresetKey)?.label || 'CLOUD VIDEO').toUpperCase())}` : 'INITIATE CALL'}</button>
     </div>
@@ -1464,7 +1464,7 @@ function videoScreen() {
   const stageLabels=['Allocate','Boot Android','Connect','Ready'];
   const stageIndex=stages.indexOf(state);
   return `<div class="vf-root"><div class="vf-stream">
-    ${ready&&url?`<img id="video-stream" src="${esc(url)}" alt="Cloud Android screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Android touch surface"></div>`:`<div class="vf-placeholder">${esc(msg)}<div class="cloud-warm-progress" aria-label="Device launch status">${stages.map((s,i)=>`<span ${i===stageIndex?'aria-current="step"':''} class="${stageIndex>i?'done':''}">${esc(stageLabels[i])}</span>`).join('')}</div><p>Warm-up is not billed</p></div>`}
+    ${ready&&url?`<img id="video-stream" src="${esc(url)}" alt="KYC Studio screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Android touch surface"></div>`:`<div class="vf-placeholder">${esc(msg)}<div class="cloud-warm-progress" aria-label="Device launch status">${stages.map((s,i)=>`<span ${i===stageIndex?'aria-current="step"':''} class="${stageIndex>i?'done':''}">${esc(stageLabels[i])}</span>`).join('')}</div><p>Warm-up is not billed</p></div>`}
     <div class="vf-top"><span class="vf-app">${esc((v.app_label||v.app||'Android').toUpperCase())}</span><span class="chip ${ready?'green':'amber'}">${esc(state.toUpperCase())}</span>
     <span class="vf-meta" id="cloud-screen-health" aria-live="polite"></span><span class="vf-meta" id="cloud-capabilities" aria-live="polite">Checking media availability…</span><span class="vf-meta" id="cloud-meter">${clock(v.verified_call_seconds||0)} verified call time</span></div>
     </div><div class="vf-dock-wrap">${videoSheet==='input'&&ready?`<div class="vf-sheet">${videoInputSheet()}</div>`:''}
@@ -1784,7 +1784,7 @@ function stopPreviewVideo() {
 
 async function startVideoSession() {
   if (busy || current || videoSession) return;
-  if (!config?.videoEnabled) return toast('Cloud Android is not enabled on this server');
+  if (!config?.videoEnabled) return toast('KYC Studio is not enabled on this server');
   if (!videoPresets.some(p=>p.key===videoPresetKey)) return toast('No enabled Android app selected');
   busy = true; render();
   try {
@@ -2729,7 +2729,7 @@ function openUserDetail(detail) {
 function profileView() {
   if (!me) return head('Profile', 'Account and saved contacts') + empty('Loading profile…');
   return head('Profile', 'Account and saved contacts')
-    + `<button class="guide-entry" data-action="user-guide"><span class="guide-entry-icon" aria-hidden="true">?</span><span><strong>Instructions &amp; user guide</strong><small>Learn how to dial, add credits and use Cloud Android.</small></span><span class="guide-chevron" aria-hidden="true">›</span></button><div class="grid">
+    + `<button class="guide-entry" data-action="user-guide"><span class="guide-entry-icon" aria-hidden="true">?</span><span><strong>Instructions &amp; user guide</strong><small>Learn how to dial, add credits and use KYC Studio.</small></span><span class="guide-chevron" aria-hidden="true">›</span></button><div class="grid">
         <div class="panel">
           <h2>${esc(me.user.name)}</h2>
           <div class="listrow between"><span class="muted">Access</span><b>${me.admin ? 'Platform owner' : 'Member'}</b></div>
