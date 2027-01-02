@@ -49,7 +49,6 @@ test('guide offers billing, international dialing and cloud workflow with honest
   assert.match(pages.find(p=>p.key==='calls').steps.flat().join(' '),/\$0\.50\/min/);
   assert.ok(pages.find(p=>p.key==='map').demo);
   assert.ok(!pages.some(p=>p.key==='admin'));
-  assert.equal(guideChapters({admin:true}).at(-1).key,'admin');
 });
 test('the dialer loads viewport styling and the user guide', () => {
   {

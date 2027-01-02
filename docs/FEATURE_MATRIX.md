@@ -20,7 +20,6 @@
 | Profile | Microphone volume, speaker volume, CNAM toggle | Implemented |
 | Profile | Destructive sign-out with confirmation, placed last | Implemented |
 | History | Call list, receipts, contacts, recordings, export | Implemented |
-| Admin | Users, tenants, lines, rates, orders, service health | Implemented |
 | KYC Studio | Cloud Android screen, touch, audio, presets | Experimental |
 | Docs | In-app guide with interactive dialer replica | Implemented |
 | Tests | Local source/build tests; isolated full suite | Implemented |

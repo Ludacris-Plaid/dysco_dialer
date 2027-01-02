@@ -30,7 +30,7 @@ function dialerReplica() {
     <div class="dd-detail" id="dd-detail" aria-live="polite"><b>Start with the balance</b><span>This is a static replica of the dialer. Nothing here places a call.</span></div>
   </div>`;
 }
-export function guideChapters({cloudEnabled=false,meterConfigured=false,admin=false}={}) {
+export function guideChapters({cloudEnabled=false,meterConfigured=false}={}) {
   const cloudNotice = cloudEnabled
     ? (meterConfigured ? 'KYC Studio billing follows verified connected video-call seconds; check the session status and receipt.' : 'KYC Studio call metering is currently unavailable. Cloud access remains unmetered until a verified call-event provider is connected.')
     : 'KYC Studio may not be enabled on this deployment. The warning still applies when it is available.';
@@ -81,11 +81,6 @@ export function guideChapters({cloudEnabled=false,meterConfigured=false,admin=fa
       ['3','Payments or calls','Confirm the invoice network and amount, check the call receipt and keep the call or invoice reference for support.']
     ],note:'A silent call should be ended quickly. Packet counters prove media is moving, not that speech is audible.'}
   ];
-  if (admin) pages.push({key:'admin',icon:'10',label:'Admin',title:'Owner administration',intro:'Visible only to an authorised platform owner.',steps:[
-    ['1','Operations','Review users, tenants, carrier health and service settings.'],
-    ['2','Finance','Reconcile payments and credit records with the existing admin tools.'],
-    ['3','Cloud host','Check KYC Studio host state and verify real camera and audio before advertising paid video calling.']
-  ],note:'Admin access is server-authorised. The guide never changes permissions or runs an administrative action.'});
   return pages;
 }
 export function closeUserGuide() {
