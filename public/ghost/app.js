@@ -40,7 +40,7 @@ function displayDigits(value) {
 
 let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
-let calls = [], current = null, summary = null, postCall = null, postCallTimer = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
+let calls = [], current = null, summary = null, postCall = null, postCallTimer = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null, callEnterTimer = null;
 let recentCallerIds = [], dialerDestination = DEFAULT_DESTINATION, dialerCallerId = '';
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'ltc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
@@ -1886,6 +1886,9 @@ async function startCall() {
     if (media.answerError && !current.ended_at) api(`/calls/${current.id}/end`, {}).catch(() => {});
     summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
     ambient?.setMode('active');
+    document.body.classList.add('call-enter');
+    clearTimeout(callEnterTimer);
+    callEnterTimer = setTimeout(() => document.body.classList.remove('call-enter'), 700);
     render(); startCallPolling();
   } catch (error) {
     stopRingback();

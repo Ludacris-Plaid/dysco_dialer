@@ -588,3 +588,28 @@ body.call-page #end{
 body.call-page main{padding-bottom:calc(82px + env(safe-area-inset-bottom))!important}
 body.call-page .active-call{padding-bottom:calc(70px + env(safe-area-inset-bottom))!important}
 body.call-page .call-overlays{margin-bottom:4px}
+
+/* Tighten the end-call dock and glide into the live deck */
+body.call-page main{padding-bottom:calc(62px + env(safe-area-inset-bottom))!important}
+body.call-page .active-call{padding-bottom:0!important}
+body.call-page #end{bottom:max(8px,env(safe-area-inset-bottom))!important;height:44px!important;min-height:44px!important}
+body.call-page .call-actions{gap:6px!important}
+body.call-page .call-status-tools{padding-bottom:0!important}
+
+@keyframes callDeckIn{
+  from{opacity:0;transform:translateY(18px) scale(.986);filter:blur(3px)}
+  to{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}
+}
+@keyframes callPanelIn{
+  from{opacity:0;transform:translateY(12px)}
+  to{opacity:1;transform:translateY(0)}
+}
+body.call-page.call-enter .active-call{animation:callDeckIn .42s cubic-bezier(.2,.75,.2,1) both}
+body.call-page.call-enter .active-call>.panel:first-child{animation:callPanelIn .42s cubic-bezier(.2,.75,.2,1) both}
+body.call-page.call-enter .active-call>.panel:last-child{animation:callPanelIn .46s .06s cubic-bezier(.2,.75,.2,1) both}
+body.call-page.call-enter #end{animation:callPanelIn .4s .12s cubic-bezier(.2,.75,.2,1) both}
+@media(prefers-reduced-motion:reduce){
+  body.call-page.call-enter .active-call,
+  body.call-page.call-enter .active-call>.panel,
+  body.call-page.call-enter #end{animation:none!important}
+}
