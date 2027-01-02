@@ -85,7 +85,7 @@ let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoVoices = [], videoPoll = null;
-let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '', pressure: 'normal' }, scriptAttachments = [], scriptJob = null, scriptVersions = [], scriptBusy = false, scriptMaxBusy = '', scriptPoll = null, scriptEditBody = '', scriptRequestKey = '', scriptAutosaveTimer = null;
+let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '', pressure: 'normal' }, scriptAttachments = [], scriptJob = null, scriptVersions = [], scriptBusy = false, scriptThirdBusy = false, scriptThirdFeedback = '', scriptMaxBusy = '', scriptPoll = null, scriptEditBody = '', scriptRequestKey = '', scriptAutosaveTimer = null;
 let videoPresets = [], videoPresetKey = 'telegram';
 let videoSheet = '';
 let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
@@ -1138,24 +1138,25 @@ const SCRIPT_LATE_QUIPS = [
   'Nearly cooked — do not open the oven…','Final pass: hiding the sharp edges…','One last polish before the performance…'
 ];
 function scriptStudioView() {
-  const ready = scriptJob?.status === 'ready' && scriptVersions.length >= 3;
+  const ready = scriptJob?.status === 'ready' && scriptVersions.length >= 2;
   const busy = scriptBusy || ['queued', 'generating'].includes(scriptJob?.status);
   const selected = activeScriptVersion();
   return `<div class="script-studio">
-    <div class="between script-head"><div><h2>Script Studio</h2><small>AI-assisted call scripts</small></div><span class="chip violet">2.5 DTK · 3 VERSIONS</span></div>
+    <div class="between script-head"><div><h2>Script Studio</h2><small>AI-assisted call scripts</small></div><span class="chip violet">2.5 DTK · 2+1 VERSIONS</span></div>
     ${!ready ? `<div class="script-form">
       <div class="script-pressure-row"><label for="script-pressure">Pressure</label><select id="script-pressure"><option value="normal" ${scriptDraft.pressure==='normal'?'selected':''}>Normal</option><option value="mild" ${scriptDraft.pressure==='mild'?'selected':''}>Mild</option><option value="high" ${scriptDraft.pressure==='high'?'selected':''}>High (caution)</option></select><span>${scriptDraft.pressure==='high'?'Maximum urgency and assertive close.':scriptDraft.pressure==='mild'?'Soft rapport and easy exit.':'Balanced pacing and stakes.'}</span></div>
-      <label class="script-field"><span><b>Context</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="context" title="Expand this prompt">⚡ ${scriptMaxBusy==='context'?'…':'Maximize'}</button></span><textarea id="script-context" maxlength="4000" rows="3" placeholder="Describe the scenario, audience, organization and constraints...">${esc(scriptDraft.context)}</textarea></label>
-      <label class="script-field"><span><b>Desired outcome</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="outcome" title="Expand this prompt">⚡ ${scriptMaxBusy==='outcome'?'…':'Maximize'}</button></span><textarea id="script-outcome" maxlength="2000" rows="2" placeholder="What should the call achieve?">${esc(scriptDraft.outcome)}</textarea></label>
-      <label class="script-field"><span><b>Additional details</b><small>(optional)</small><button type="button" class="script-max-btn" data-action="maximize-script" data-field="details" title="Expand this prompt">⚡ ${scriptMaxBusy==='details'?'…':'Maximize'}</button></span><textarea id="script-details" maxlength="4000" rows="2" placeholder="Comments, tone, exclusions, attachment text...">${esc(scriptDraft.details)}</textarea>
+      <label class="script-field"><span><b>Context</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="context" title="Expand this prompt">${scriptMaxBusy==='context'?'<span class="spinner"></span> Evilizing…':'⚡ Maximize'}</button></span><textarea id="script-context" maxlength="4000" rows="3" placeholder="Describe the scenario, audience, organization and constraints...">${esc(scriptDraft.context)}</textarea></label>
+      <label class="script-field"><span><b>Desired outcome</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="outcome" title="Expand this prompt">${scriptMaxBusy==='outcome'?'<span class="spinner"></span> Evilizing…':'⚡ Maximize'}</button></span><textarea id="script-outcome" maxlength="2000" rows="2" placeholder="What should the call achieve?">${esc(scriptDraft.outcome)}</textarea></label>
+      <label class="script-field"><span><b>Additional details</b><small>(optional)</small><button type="button" class="script-max-btn" data-action="maximize-script" data-field="details" title="Expand this prompt">${scriptMaxBusy==='details'?'<span class="spinner"></span> Evilizing…':'⚡ Maximize'}</button></span><textarea id="script-details" maxlength="4000" rows="2" placeholder="Comments, tone, exclusions, attachment text...">${esc(scriptDraft.details)}</textarea>
         <div class="script-attach-row"><label class="script-attach-btn" for="script-attach-input">📎 Attach file<input id="script-attach-input" type="file" accept=".txt,.md,.csv,.json,.log,.xml,.pdf,text/plain,application/pdf" multiple hidden></label><span>txt, md, csv, json or pdf · up to 5 MB</span></div>
         ${scriptAttachments.length ? `<div class="script-attach-list">${scriptAttachments.map((a, i) => `<span class="script-attach-chip"><b>${esc(a.name)}</b><small>${a.text.length} chars</small><button type="button" data-action="remove-script-attachment" data-index="${i}" aria-label="Remove ${esc(a.name)}">✕</button></span>`).join('')}</div>` : ''}
       </label>
-      <button class="primary wide script-generate" data-action="generate-script" ${busy ? 'disabled' : ''}>${busy ? 'Writing 3 versions…' : 'Generate 3 versions · 2.5 DTK'}</button>
+      <button class="primary wide script-generate" data-action="generate-script" ${busy ? 'disabled' : ''}>${busy ? 'Writing 2 versions…' : 'Generate 2 versions · 2.5 DTK'}</button>
       ${busy ? (() => { const started = Date.parse(scriptJob?.created_at || '') || Date.now(); const late = Date.now() - started > 40000; const lines = late ? SCRIPT_LATE_QUIPS : SCRIPT_QUIPS; return `<p class="script-progress"><span class="spinner"></span>${esc(lines[Math.floor(Date.now()/2400)%lines.length])}</p>`; })() : ''}
-      ${scriptJob?.status === 'failed' ? `<p class="script-error">${esc(scriptJob.error || 'Generation failed; 2.5 DTK refunded.')}</p>` : ''}
+      ${scriptJob?.status === 'failed' ? `<p class="script-error">Generation failed${scriptJob.error ? ' (' + esc(scriptJob.error) + ')' : ''}. 2.5 DTK refunded — try again.</p>` : ''}
     </div>` : `<div class="script-ready-head"><b>Choose a version</b><span class="script-head-actions"><button class="subtle" data-action="open-script-library">Library</button><button class="subtle" data-action="compare-scripts">Compare</button><button class="subtle" data-action="new-script">New script</button></span></div>
       <div class="script-versions">${scriptVersions.map(v => `<button class="script-version ${selected?.id === v.id ? 'selected' : ''}" data-action="select-script" data-id="${esc(v.id)}"><span class="script-vnum">V${v.variant}</span><b>${esc(v.title || 'Version ' + v.variant)}</b><small>${esc((v.body || '').replace(/\s+/g, ' ').slice(0, 110))}…</small></button>`).join('')}</div>
+      ${scriptVersions.length === 2 ? `<div class="script-third-box"><label for="script-third-feedback">Not feeling either? Tell the AI what to change — or what you dislike — and it gets one more shot.</label><textarea id="script-third-feedback" rows="2" maxlength="2000" placeholder="Too soft, too long, wrong angle, missing close...">${esc(scriptThirdFeedback)}</textarea><button class="primary wide" data-action="generate-third-script" ${scriptThirdBusy ? 'disabled' : ''}>${scriptThirdBusy ? '<span class="spinner"></span>Writing your third version…' : 'Generate third version'}</button></div>` : ''}
       ${selected ? `<div class="script-editor-wrap"><div class="between"><b>Edit selected version</b><span class="muted"><span id="script-save-state">${selected.history?.length ? `History ${selected.history.length}` : 'Autosave'}</span> · ${selected.body.split(/\n/).length} lines</span></div><textarea id="script-editor" class="script-editor" rows="10" spellcheck="true">${esc(scriptEditBody || selected.body)}</textarea><div class="script-actions"><button class="primary" data-action="save-script">Save edits</button><button class="ghost" data-action="download-script">Export .txt</button><button class="ghost reader-launch" data-action="open-reader">▤ Open Reader</button><button class="primary script-use-call" data-action="use-script-call">☎ Use script &amp; call</button></div></div>` : ''}`}
   </div>`;
 }
@@ -1197,17 +1198,27 @@ async function maximizeScriptFieldPrompt(field) {
   if (!text) return toast('Type a few words in ' + field + ' first');
   scriptMaxBusy = field; render();
   try {
-    const res = await api('/scripts/maximize', { field, text, pressure: scriptDraft.pressure || 'normal' });
+    const res = await api('/scripts/maximize', { field, text, pressure: scriptDraft.pressure || 'normal' }, { timeoutMs: 240000 });
     scriptDraft[field] = res.text || text;
     scriptMaxBusy = ''; render();
     toast('Prompt expanded');
   } catch (error) { scriptMaxBusy = ''; render(); toast(error.message); }
 }
+async function generateThirdScript() {
+  if (scriptThirdBusy || !scriptJob) return;
+  scriptThirdBusy = true; render();
+  try {
+    const res = await api(`/scripts/${scriptJob.id}/third`, { feedback: scriptThirdFeedback.trim() }, { timeoutMs: 600000 });
+    pickScriptSelection(res.versions || []);
+    scriptJob = { ...scriptJob, versions: res.versions || [] };
+    scriptThirdBusy = false; scriptThirdFeedback = ''; render(); toast('Third version ready');
+  } catch (error) { scriptThirdBusy = false; render(); toast(error.message); }
+}
 async function generateScript() {
   if (scriptBusy) return;
   if (scriptDraft.context.trim().length < 10) return toast('Add more context (10+ characters)');
   if (scriptDraft.outcome.trim().length < 3) return toast('Describe the desired outcome');
-  scriptBusy = true; scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptRequestKey = crypto.randomUUID(); render();
+  scriptBusy = true; scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptRequestKey = crypto.randomUUID(); scriptThirdFeedback = ''; render();
   const attachmentText = scriptAttachments.map(a => `[Attachment: ${a.name}]\n${a.text}`).join('\n\n');
   const details = [scriptDraft.details.trim(), attachmentText].filter(Boolean).join('\n\n').slice(0, 12000);
   try {
@@ -1351,7 +1362,7 @@ async function openScriptReader() {
 }
 function closeScriptOverlay(id) { document.getElementById(id)?.remove(); }
 function openScriptCompare() {
-  if (scriptVersions.length < 3) return toast('Generate three versions first');
+  if (scriptVersions.length < 2) return toast('Generate two versions first');
   closeScriptOverlay('script-compare');
   const el = document.createElement('div'); el.id = 'script-compare'; el.className = 'script-compare-overlay'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
   el.innerHTML = `<div class="reader-top"><div class="reader-title"><span class="overline">Compare versions</span><b>Pick the strongest script</b></div><button class="reader-close" data-compare="close">✕</button></div>
@@ -3152,6 +3163,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'script-context') scriptDraft.context = e.target.value;
   if (e.target.id === 'script-outcome') scriptDraft.outcome = e.target.value;
   if (e.target.id === 'script-details') scriptDraft.details = e.target.value;
+  if (e.target.id === 'script-third-feedback') scriptThirdFeedback = e.target.value;
   if (e.target.id === 'script-editor') { scriptEditBody = e.target.value; scheduleScriptAutosave(); }
   if (e.target.id === 'call-mic') {
     micVolume = Math.max(0, Math.min(2, Number(e.target.value) || 0));
@@ -3240,6 +3252,7 @@ document.addEventListener('click', async e => {
       case 'dial-contact': dialerDestination = destinationDraft(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'generate-script': await generateScript(); break;
+      case 'generate-third-script': await generateThirdScript(); break;
       case 'maximize-script': await maximizeScriptFieldPrompt(id || b.dataset.field); break;
       case 'compare-scripts': openScriptCompare(); break;
       case 'open-script-library': await openScriptLibrary(); break;
@@ -3250,7 +3263,7 @@ document.addEventListener('click', async e => {
       case 'use-script-call': scriptMode = false; toast('Script attached — choose destination and call'); render(); break;
       case 'clear-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; render(); break;
       case 'remove-script-attachment': scriptAttachments.splice(Number(id), 1); render(); break;
-      case 'new-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptBusy = false; scriptRequestKey = ''; clearTimeout(scriptPoll); render(); break;
+      case 'new-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptBusy = false; scriptThirdBusy = false; scriptThirdFeedback = ''; scriptRequestKey = ''; clearTimeout(scriptPoll); render(); break;
       case 'dial-mode': scriptMode = v === 'script'; if (!scriptMode) { videoMode = false; } else { await loadScriptStudio(); } render(); break;
       case 'video-preset': videoPresetKey = v; haptic(); render(); break;
       case 'video-sheet': videoSheet = (videoSheet === v ? '' : v); haptic(); render(); break;
