@@ -829,3 +829,14 @@ body.keyboard-open footer{display:none!important}
 .script-third-box label{font-size:9px;line-height:1.4;color:#b7a5cf}
 .script-third-box textarea{width:100%;resize:vertical;min-height:48px;font:11px/1.45 var(--body);background:#0d0f19;color:#eee4ff;border:1px solid #3a304e;border-radius:8px;padding:7px 8px}
 .script-third-box button{min-height:36px;font-size:10px}
+
+/* Reader footer: single aligned action row with semantic colors */
+.reader-foot{padding:9px 10px max(10px,env(safe-area-inset-bottom));justify-content:center}
+.reader-call-controls{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;width:100%;max-width:620px;margin:0 auto;align-items:stretch}
+.reader-call-controls button{min-height:42px;padding:5px 4px;font:700 10px/1.15 var(--mono);letter-spacing:.25px;border-radius:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reader-btn-mute{color:#e8d9ff!important;border-color:#7a5bb0!important;background:linear-gradient(145deg,#3a2a55,#241a38)!important}
+.reader-btn-hold{color:#ffe2a8!important;border-color:#a3762c!important;background:linear-gradient(145deg,#4a3518,#30230f)!important}
+.reader-btn-dialer{color:#bffcf4!important;border-color:#3b807d!important;background:linear-gradient(145deg,#173b3c,#112426)!important}
+.reader-btn-pause{color:#fff!important;border-color:#c79cff!important;background:linear-gradient(135deg,#7447b8,#9b5ce6)!important}
+.reader-btn-end{color:#ffe9ee!important;border-color:#ff7d93!important;background:linear-gradient(145deg,#9a2039,#6d1628)!important}
+@media(max-width:380px){.reader-call-controls{gap:4px}.reader-call-controls button{font-size:9px;min-height:40px}}
