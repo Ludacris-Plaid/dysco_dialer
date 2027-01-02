@@ -758,3 +758,37 @@ body.reader-open{overflow:hidden!important}
 .reader-call-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .reader-call-controls button{min-height:38px;padding:5px 10px;font-size:10px}
 .reader-foot{font-size:9px}
+
+/* Reader sections + compare + library */
+.reader-sections{display:flex;gap:5px;overflow-x:auto;padding:6px 12px;border-bottom:1px solid #2c253b;background:#0f121d;flex:0 0 auto;scrollbar-width:none}
+.reader-sections::-webkit-scrollbar{display:none}
+.reader-sections button{white-space:nowrap;min-height:30px;padding:3px 9px;font:9px var(--mono);letter-spacing:.5px;text-transform:uppercase;color:#c7b5dd}
+.reader-section{padding:0 0 18px;border-bottom:1px dashed #2d2540;margin-bottom:16px}
+.reader-section:last-child{border-bottom:0}
+.reader-section h4{margin:0 0 6px;font:800 13px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:#b98aff}
+.reader-body pre{font:500 24px/1.55 var(--body);color:#f6f0ff;white-space:pre-wrap;word-break:break-word;margin:0}
+.script-head-actions{display:flex;gap:5px;align-items:center}
+.script-head-actions .subtle{min-height:28px;font-size:9px;padding:3px 7px}
+.script-compare-overlay{position:fixed;inset:0;z-index:230;display:flex;flex-direction:column;background:radial-gradient(ellipse at 50% 0,#1d1730,#090b11 70%);color:#f4edff}
+.compare-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:12px;overflow:auto;flex:1;min-height:0}
+.compare-col{display:flex;flex-direction:column;gap:8px;min-width:0;border:1px solid #3b304f;border-radius:12px;background:#141624;padding:10px}
+.compare-col header{display:flex;align-items:center;gap:8px;min-width:0}
+.compare-col header b{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.compare-col pre{flex:1;min-height:0;overflow:auto;margin:0;white-space:pre-wrap;word-break:break-word;font:11px/1.5 var(--mono);color:#e8dff6;padding:8px;background:#0e101b;border-radius:8px;border:1px solid #2c263a}
+.compare-col button{margin-top:auto}
+.script-library-list{display:grid;gap:7px;padding:12px;overflow:auto}
+.library-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid #332c44;border-radius:10px;background:#141624}
+.library-row b{display:block;font-size:12px}
+.library-row small{display:block;font-size:9px;color:#9f90b3;margin-top:2px}
+.library-row button{flex:0 0 auto;min-height:34px;font-size:10px;padding:5px 12px}
+@media(max-width:700px){.compare-grid{grid-template-columns:1fr}.compare-col pre{max-height:38dvh}.reader-body pre{font-size:22px}}
+
+/* Hide footer while the mobile keyboard is open */
+body.keyboard-open footer{display:none!important}
+body.keyboard-open .shell{min-height:calc(100dvh - 72px)!important}
+body.keyboard-open main{padding-bottom:16px!important}
+
+/* Speaker labels in the Reader */
+.speaker-tag{font:800 0.82em/1 var(--mono);letter-spacing:.6px;text-transform:uppercase;padding:1px 5px;border-radius:5px;vertical-align:baseline}
+.speaker-tag.speaker-victim{color:#9ff7ef;background:#123a3b;border:1px solid #2b7473}
+.speaker-tag.speaker-caller{color:#e5ccff;background:#2d2142;border:1px solid #6b4c99}

@@ -95,6 +95,23 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
   });
   const uploadsDir = resolve(config.uploadsDir || resolve(process.cwd(), 'uploads'));
   const execFileAsync = promisify(execFile);
+  const maximizeHits = new Map();
+  let scriptQueue = Promise.resolve();
+  function enqueueScriptWork(job) {
+    scriptQueue = scriptQueue.then(async () => {
+      await repo.markScriptGenerating(job.id);
+      let variants;
+      try {
+        variants = await generateScriptVariants(config.scriptStudio, job);
+      } catch (firstError) {
+        try { variants = await generateScriptVariants(config.scriptStudio, job); }
+        catch (error) { await repo.failScriptJob(job.id, error.message).catch(() => {}); return; }
+      }
+      await repo.completeScriptJob(job.id, variants, JSON.stringify(variants)).catch(async error => {
+        await repo.failScriptJob(job.id, error.message).catch(() => {});
+      });
+    }).catch(() => {});
+  }
   const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
   const MAX_AUDIO_BYTES = 40 * 1024 * 1024;
   const LIBRARY_LIMIT = 12;
@@ -589,6 +606,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       return sendJson(res, 200, await repo.listScriptJobs(user));
     }
     if (path === '/api/scripts/maximize' && method === 'POST') {
+      const now = Date.now();
+      const hits = (maximizeHits.get(user.id) || []).filter(t => now - t < 60000);
+      if (hits.length >= 10) throw httpError('Slow down for a moment', 429);
+      hits.push(now); maximizeHits.set(user.id, hits);
       const body = await readBody(req);
       const text = String(body.text || '').trim();
       if (!text) throw httpError('Add some text first', 400);
@@ -599,9 +620,8 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (path === '/api/scripts/generate' && method === 'POST') {
       const body = await readBody(req);
       const job = await repo.createScriptJob(user, body);
-      void generateScriptVariants(config.scriptStudio, job)
-        .then(variants => repo.completeScriptJob(job.id, variants))
-        .catch(error => repo.failScriptJob(job.id, error.message).catch(() => {}));
+      if (job.duplicate) return sendJson(res, 200, await repo.getScriptJob(user, job.id));
+      enqueueScriptWork(job);
       return sendJson(res, 201, { ...job, versions: [] });
     }
     const scriptSelect = path.match(/^\/api\/scripts\/([\w-]+)\/select$/);
@@ -613,6 +633,25 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (scriptVersion && (method === 'PATCH' || method === 'POST')) {
       const body = await readBody(req);
       return sendJson(res, 200, await repo.saveScriptVersion(user, scriptVersion[1], scriptVersion[2], body.body));
+    }
+    const scriptTelegram = path.match(/^\/api\/scripts\/([\w-]+)\/telegram$/);
+    if (scriptTelegram && method === 'POST') {
+      if (!config.telegramBotToken) throw httpError('Telegram bot is not configured', 503);
+      const body = await readBody(req);
+      const job = await repo.getScriptJob(user, scriptTelegram[1]);
+      const version = (job.versions || []).find(v => v.id === body.versionId) || (job.versions || []).find(v => v.selected) || (job.versions || [])[0];
+      if (!version) throw httpError('Script version not found', 404);
+      const text = String(body.body || version.body || '').trim();
+      if (!text) throw httpError('Script body is empty', 400);
+      if (text.length > 20000) throw httpError('Script too large for Telegram', 413);
+      const form = new FormData();
+      form.append('chat_id', String(user.telegram_id));
+      form.append('caption', `Dysco script · ${version.title || 'Version ' + version.variant} · V${version.variant}`);
+      form.append('document', new Blob([text], { type: 'text/plain' }), `dysco-script-${job.id.slice(0, 8)}-v${version.variant}.txt`);
+      const upload = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendDocument`, { method: 'POST', body: form });
+      const payload = await upload.json().catch(() => null);
+      if (!upload.ok || payload?.ok === false) throw httpError(payload?.description || 'Telegram upload failed', 502);
+      return sendJson(res, 200, { ok: true, telegram: true });
     }
     const scriptGet = path.match(/^\/api\/scripts\/([\w-]+)$/);
     if (scriptGet && method === 'GET') {
