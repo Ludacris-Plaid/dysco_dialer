@@ -840,3 +840,8 @@ body.keyboard-open footer{display:none!important}
 .reader-btn-pause{color:#fff!important;border-color:#c79cff!important;background:linear-gradient(135deg,#7447b8,#9b5ce6)!important}
 .reader-btn-end{color:#ffe9ee!important;border-color:#ff7d93!important;background:linear-gradient(145deg,#9a2039,#6d1628)!important}
 @media(max-width:380px){.reader-call-controls{gap:4px}.reader-call-controls button{font-size:9px;min-height:40px}}
+
+/* Attached script banner opens Reader */
+.attached-script{cursor:pointer}
+.attached-script .attached-open{font:700 8px var(--mono);letter-spacing:.6px;text-transform:uppercase;color:#67dfd9;white-space:nowrap}
+.attached-script:focus-visible{outline:2px solid #67dfd9;outline-offset:2px}
