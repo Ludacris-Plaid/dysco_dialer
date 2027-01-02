@@ -43,7 +43,15 @@ function contactNumber(raw) {
   if (d.length === 11 && d.startsWith('1')) return `+${d}`;
   return `+${d}`;
 }
-function callerDisplay(value) { return formatDestination(toE164(value)); }
+function callerDisplay(value) {
+  const e164 = toE164(value);
+  if (e164.startsWith('+1')) {
+    const digits = e164.slice(2);
+    const groups = [digits.slice(0, 3), digits.slice(3, 6), digits.slice(6, 10)].filter(Boolean);
+    return '+1 ' + groups.join(' ');
+  }
+  return e164;
+}
 function displayDigits(value) {
   const d = digitsOf(value);
   if (d.length === 11 && d.startsWith('1')) return d.slice(1);
