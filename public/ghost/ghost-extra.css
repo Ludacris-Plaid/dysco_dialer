@@ -808,3 +808,13 @@ body.ghost-ui .shell,body.dialer-page .shell,body.call-page .shell{min-height:0!
 .stats-headline .csv-export-btn,.stats-headline .stats-clear-btn{min-height:32px;padding:5px 10px;font-size:10px}
 .stats-clear-btn{border-color:#e05a72!important;background:linear-gradient(145deg,#8f2035,#6d1628)!important;color:#ffe9ee!important;box-shadow:0 0 14px #6d162840,inset 0 1px #ffffff14!important;font-weight:700!important;letter-spacing:.4px}
 .stats-clear-btn:hover{border-color:#ff7d93!important;box-shadow:0 0 18px #e05a7233!important}
+
+/* Script Studio attachments */
+.script-attach-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px}
+.script-attach-btn{display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:4px 9px;border:1px solid #4c3b66;border-radius:8px;background:#1a1c2b;color:#d9c7ee;font:700 9px var(--mono);letter-spacing:.5px;cursor:pointer}
+.script-attach-row>span{font-size:8px;color:#8f80a3}
+.script-attach-list{display:grid;gap:4px;margin-top:5px}
+.script-attach-chip{display:flex;align-items:center;gap:7px;padding:5px 7px;border:1px solid #3b304e;border-radius:7px;background:#121421}
+.script-attach-chip b{flex:1;min-width:0;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.script-attach-chip small{font-size:8px;color:#9a8bae;white-space:nowrap}
+.script-attach-chip button{min-height:24px;width:26px;padding:0;font-size:10px;border-radius:6px}

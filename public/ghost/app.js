@@ -85,7 +85,7 @@ let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoVoices = [], videoPoll = null;
-let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '', pressure: 'normal' }, scriptJob = null, scriptVersions = [], scriptBusy = false, scriptMaxBusy = '', scriptPoll = null, scriptEditBody = '', scriptRequestKey = '', scriptAutosaveTimer = null;
+let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '', pressure: 'normal' }, scriptAttachments = [], scriptJob = null, scriptVersions = [], scriptBusy = false, scriptMaxBusy = '', scriptPoll = null, scriptEditBody = '', scriptRequestKey = '', scriptAutosaveTimer = null;
 let videoPresets = [], videoPresetKey = 'telegram';
 let videoSheet = '';
 let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
@@ -1132,7 +1132,10 @@ function scriptStudioView() {
       <div class="script-pressure-row"><label for="script-pressure">Pressure</label><select id="script-pressure"><option value="normal" ${scriptDraft.pressure==='normal'?'selected':''}>Normal</option><option value="mild" ${scriptDraft.pressure==='mild'?'selected':''}>Mild</option><option value="high" ${scriptDraft.pressure==='high'?'selected':''}>High (caution)</option></select><span>${scriptDraft.pressure==='high'?'Maximum urgency and assertive close.':scriptDraft.pressure==='mild'?'Soft rapport and easy exit.':'Balanced pacing and stakes.'}</span></div>
       <label class="script-field"><span><b>Context</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="context" title="Expand this prompt">⚡ ${scriptMaxBusy==='context'?'…':'Maximize'}</button></span><textarea id="script-context" maxlength="4000" rows="3" placeholder="Describe the scenario, audience, organization and constraints...">${esc(scriptDraft.context)}</textarea></label>
       <label class="script-field"><span><b>Desired outcome</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="outcome" title="Expand this prompt">⚡ ${scriptMaxBusy==='outcome'?'…':'Maximize'}</button></span><textarea id="script-outcome" maxlength="2000" rows="2" placeholder="What should the call achieve?">${esc(scriptDraft.outcome)}</textarea></label>
-      <label class="script-field"><span><b>Additional details</b><small>(optional)</small><button type="button" class="script-max-btn" data-action="maximize-script" data-field="details" title="Expand this prompt">⚡ ${scriptMaxBusy==='details'?'…':'Maximize'}</button></span><textarea id="script-details" maxlength="4000" rows="2" placeholder="Comments, tone, exclusions, attachment text...">${esc(scriptDraft.details)}</textarea></label>
+      <label class="script-field"><span><b>Additional details</b><small>(optional)</small><button type="button" class="script-max-btn" data-action="maximize-script" data-field="details" title="Expand this prompt">⚡ ${scriptMaxBusy==='details'?'…':'Maximize'}</button></span><textarea id="script-details" maxlength="4000" rows="2" placeholder="Comments, tone, exclusions, attachment text...">${esc(scriptDraft.details)}</textarea>
+        <div class="script-attach-row"><label class="script-attach-btn" for="script-attach-input">📎 Attach file<input id="script-attach-input" type="file" accept=".txt,.md,.csv,.json,.log,.xml,.pdf,text/plain,application/pdf" multiple hidden></label><span>txt, md, csv, json or pdf · up to 5 MB</span></div>
+        ${scriptAttachments.length ? `<div class="script-attach-list">${scriptAttachments.map((a, i) => `<span class="script-attach-chip"><b>${esc(a.name)}</b><small>${a.text.length} chars</small><button type="button" data-action="remove-script-attachment" data-index="${i}" aria-label="Remove ${esc(a.name)}">✕</button></span>`).join('')}</div>` : ''}
+      </label>
       <button class="primary wide script-generate" data-action="generate-script" ${busy ? 'disabled' : ''}>${busy ? 'Writing 3 versions…' : 'Generate 3 versions · 2.5 DTK'}</button>
       ${busy ? (() => { const started = Date.parse(scriptJob?.created_at || '') || Date.now(); const late = Date.now() - started > 40000; const lines = late ? ['Almost ready to ruin someone’s afternoon…','Final touches in the shadows…','Almost there — keep the phone close…'] : ['Generating three versions…','Sharpening the words…','Adding a little menace…','Testing the pauses…','Keeping the lies consistent…','Polishing the close…']; return `<p class="script-progress"><span class="spinner"></span>${esc(lines[Math.floor(Date.now()/2400)%lines.length])}</p>`; })() : ''}
       ${scriptJob?.status === 'failed' ? `<p class="script-error">${esc(scriptJob.error || 'Generation failed; 2.5 DTK refunded.')}</p>` : ''}
@@ -1190,8 +1193,10 @@ async function generateScript() {
   if (scriptDraft.context.trim().length < 10) return toast('Add more context (10+ characters)');
   if (scriptDraft.outcome.trim().length < 3) return toast('Describe the desired outcome');
   scriptBusy = true; scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptRequestKey = crypto.randomUUID(); render();
+  const attachmentText = scriptAttachments.map(a => `[Attachment: ${a.name}]\n${a.text}`).join('\n\n');
+  const details = [scriptDraft.details.trim(), attachmentText].filter(Boolean).join('\n\n').slice(0, 12000);
   try {
-    const job = await api('/scripts/generate', { context: scriptDraft.context.trim(), outcome: scriptDraft.outcome.trim(), details: scriptDraft.details.trim(), pressure: scriptDraft.pressure || 'normal', idempotencyKey: scriptRequestKey });
+    const job = await api('/scripts/generate', { context: scriptDraft.context.trim(), outcome: scriptDraft.outcome.trim(), details, pressure: scriptDraft.pressure || 'normal', idempotencyKey: scriptRequestKey });
     scriptJob = job; scriptRequestKey = ''; pollScriptJob(job.id); render();
   } catch (error) { scriptBusy = false; scriptRequestKey = ''; render(); toast(error.message); }
 }
@@ -3141,7 +3146,23 @@ document.addEventListener('input', e => {
     applyAudioPrefs();
   }
 });
-document.addEventListener('change', e => {
+document.addEventListener('change', async e => {
+  if (e.target.id === 'script-attach-input' && e.target.files?.length) {
+    for (const file of [...e.target.files]) {
+      if (file.size > 5 * 1024 * 1024) { toast(`${file.name} is over 5 MB`); continue; }
+      toast(`Reading ${file.name}…`);
+      try {
+        const res = await fetch(`${API_BASE}/scripts/attachment?filename=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw Error(data.error || 'Attachment failed');
+        scriptAttachments.push({ name: data.name || file.name, text: data.text });
+        render();
+      } catch (error) { toast(`${file.name}: ${error.message}`); }
+    }
+    e.target.value = '';
+    if (scriptAttachments.length) toast('Attachment added to brief');
+    return;
+  }
   if (e.target.id === 'pref-cnam') {
     cnamEnabled = Boolean(e.target.checked);
     saveAudioPrefs();
@@ -3208,6 +3229,7 @@ document.addEventListener('click', async e => {
       case 'open-reader': await openScriptReader(); break;
       case 'use-script-call': scriptMode = false; toast('Script attached — choose destination and call'); render(); break;
       case 'clear-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; render(); break;
+      case 'remove-script-attachment': scriptAttachments.splice(Number(id), 1); render(); break;
       case 'new-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptBusy = false; scriptRequestKey = ''; clearTimeout(scriptPoll); render(); break;
       case 'dial-mode': scriptMode = v === 'script'; if (!scriptMode) { videoMode = false; } else { await loadScriptStudio(); } render(); break;
       case 'video-preset': videoPresetKey = v; haptic(); render(); break;

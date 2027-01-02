@@ -617,6 +617,29 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const expanded = await maximizeScriptField(config.scriptStudio, { field: body.field, text, pressure: body.pressure });
       return sendJson(res, 200, { text: expanded });
     }
+    if (path === '/api/scripts/attachment' && method === 'POST') {
+      const filename = String(url.searchParams.get('filename') || 'attachment.txt').replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 160);
+      const ext = (filename.split('.').pop() || '').toLowerCase();
+      const buf = await readRawBody(req, 5 * 1024 * 1024);
+      if (!buf.length) throw httpError('Attachment is empty', 400);
+      let text = '';
+      if (ext === 'pdf') {
+        const dir = await mkdtemp(join(tmpdir(), 'dysco-attach-'));
+        const file = join(dir, 'upload.pdf');
+        try {
+          await writeFile(file, buf);
+          const { stdout } = await execFileAsync('pdftotext', ['-layout', file, '-'], { timeout: 45000, maxBuffer: 4 * 1024 * 1024 });
+          text = String(stdout || '');
+        } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
+      } else if (['txt','md','csv','json','log','rtf','xml'].includes(ext)) {
+        text = buf.toString('utf8');
+      } else {
+        throw httpError('Unsupported attachment type (use txt, md, csv, json or pdf)', 415);
+      }
+      text = text.replace(/\u0000/g, '').trim().slice(0, 12000);
+      if (!text) throw httpError('No readable text found in attachment', 422);
+      return sendJson(res, 200, { name: filename, text });
+    }
     if (path === '/api/scripts/generate' && method === 'POST') {
       const body = await readBody(req);
       const job = await repo.createScriptJob(user, body);
