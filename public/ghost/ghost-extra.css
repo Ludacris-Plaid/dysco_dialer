@@ -670,3 +670,8 @@ body.call-page .volume-tray input[type=range]{grid-column:1/-1;width:100%;min-wi
 .contact-form-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:8px}
 .contact-form-row input{width:100%;min-width:0;font:14px var(--mono)}
 @media(max-width:420px){.contact-form-row{grid-template-columns:1fr}}
+
+/* Call-history CSV export */
+.csv-export-btn{display:inline-flex;align-items:center;gap:6px;border-color:#4f7d7a!important;background:linear-gradient(145deg,#173b3c,#122326)!important;color:#bffcf4!important;box-shadow:0 0 16px #67dfd91f,inset 0 1px #ffffff14!important;font-weight:700!important;letter-spacing:.4px}
+.csv-export-btn::before{content:"⇩";font-size:13px;line-height:1;color:#67dfd9}
+.csv-export-btn:hover{border-color:#67dfd9!important;box-shadow:0 0 20px #67dfd933,inset 0 1px #ffffff20!important}

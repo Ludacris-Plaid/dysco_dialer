@@ -698,10 +698,43 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       const stat = statSync(file);
       if (stat.size > 45 * 1024 * 1024) throw httpError('Recording is too large for Telegram', 413);
       const caption = `Dysco recording · ${rec.destination || 'call'} · ${rec.seconds || rec.call_seconds || 0}s`;
+      const tmp = await mkdtemp(join(tmpdir(), 'dysco-rec-'));
+      const mp3 = join(tmp, 'recording.mp3');
+      let playable = false;
+      try {
+        await execFileAsync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '48000',
+          '-c:a', 'libmp3lame', '-b:a', '64k', mp3], { timeout: 120000 });
+        playable = existsSync(mp3);
+      } catch {}
+      try {
+        const form = new FormData();
+        form.append('chat_id', String(user.telegram_id));
+        form.append('caption', caption);
+        if (playable) {
+          form.append('title', `Dysco ${rec.destination || 'call'}`);
+          form.append('performer', 'Dysco');
+          form.append('audio', new Blob([readFileSync(mp3)], { type: 'audio/mpeg' }), `dysco-${safeName.replace(/\.wav$/i, '')}.mp3`);
+        } else {
+          form.append('document', new Blob([readFileSync(file)], { type: 'audio/wav' }), `dysco-${safeName}`);
+        }
+        const upload = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/${playable ? 'sendAudio' : 'sendDocument'}`, { method: 'POST', body: form });
+        const payload = await upload.json().catch(() => null);
+        if (!upload.ok || payload?.ok === false) throw httpError(payload?.description || 'Telegram upload failed', 502);
+        return sendJson(res, 200, { ok: true, telegram: true, playable });
+      } finally {
+        await rm(tmp, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    if (path === '/api/telegram/csv' && method === 'POST') {
+      if (!config.telegramBotToken) throw httpError('Telegram bot is not configured', 503);
+      const body = await readBody(req);
+      const csv = String(body.csv || '');
+      if (!csv || csv.length > 5 * 1024 * 1024) throw httpError('CSV is empty or too large', 413);
+      const stamp = new Date().toISOString().slice(0, 10);
       const form = new FormData();
       form.append('chat_id', String(user.telegram_id));
-      form.append('caption', caption);
-      form.append('document', new Blob([readFileSync(file)], { type: 'audio/wav' }), `dysco-${safeName}`);
+      form.append('caption', 'Dysco call history · ' + stamp);
+      form.append('document', new Blob([csv], { type: 'text/csv' }), `dysco-call-history-${stamp}.csv`);
       const upload = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendDocument`, { method: 'POST', body: form });
       const payload = await upload.json().catch(() => null);
       if (!upload.ok || payload?.ok === false) throw httpError(payload?.description || 'Telegram upload failed', 502);

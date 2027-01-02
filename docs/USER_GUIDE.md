@@ -83,7 +83,7 @@ Only use accounts and media inputs you are authorised to use. Loading, sign-in, 
 ## Privacy and safety
 
 - Allow Telegram microphone permission only when placing a call.
-- Recordings start automatically when a call connects. **→ Telegram** sends the WAV into your chat with the bot; retain only what you need.
+- Recordings start automatically when a call connects. **→ Telegram** converts the recording to playable MP3 and sends it into your chat with the bot. **Send CSV** exports call history and sends the CSV to the same chat.
 - Never share Telegram login codes, wallet private keys or session tokens.
 - Only call consenting recipients and present only authorised caller IDs.
 - End a silent call quickly; packet counters prove media flow, not audible speech.

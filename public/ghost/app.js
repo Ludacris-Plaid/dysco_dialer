@@ -2157,7 +2157,7 @@ function statsView() {
     return { label: d.toLocaleDateString(undefined, { weekday: 'short' }), count: list.filter(c => new Date(c.created_at).toDateString() === d.toDateString()).length };
   });
   const max = Math.max(1, ...values.map(v => v.count));
-  return head('Call stats', 'Personal analytics and complete call history', btn('Export CSV', 'export', 'subtle'))
+  return head('Call stats', 'Personal analytics and complete call history', btn('Send CSV', 'export', 'subtle csv-export-btn'))
     + `<div class="formrow" style="margin-bottom:15px">
          <input id="filter" placeholder="Search number or status" value="${esc(filter)}" aria-label="Search call history">
          <select id="range" aria-label="Date range">${[['all', 'All time'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(([v, l]) => `<option value="${v}" ${range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -2173,13 +2173,15 @@ function statsView() {
        <div class="panel" style="margin-bottom:15px"><h2>Call activity · last 7 days</h2><div class="chart">${values.map(v => `<div class="chart-col"><span>${v.count}</span><div class="bar" style="height:${Math.max(2, 82 * v.count / max)}%"></div><span>${v.label}</span></div>`).join('')}</div></div>
        <div class="panel"><h2>Call history</h2>${callTable(list)}</div>`;
 }
-function exportCalls() {
+async function exportCalls() {
   const csvCell = v => '"' + String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""') + '"';
   const body = [['destination', 'caller_id', 'cnam_preview', 'quality', 'seconds', 'dtk', 'status', 'date'], ...callsFiltered().map(c => [c.destination, c.caller_id, c.cnam_preview || '', qualitySummary(c.signal_quality), c.seconds || 0, fmtDtk(c.charge_milli || 0), callStatusOf(c), c.created_at])]
     .map(r => r.map(csvCell).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([body], { type: 'text/csv' }));
   const a = document.createElement('a'); a.href = url; a.download = 'dysco-call-history.csv'; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try { await api('/telegram/csv', { csv: body }); toast('CSV downloaded and sent to Telegram'); }
+  catch (error) { toast('CSV downloaded · Telegram: ' + error.message); }
 }
 
 /* ---------------- wallet ---------------- */
@@ -3017,7 +3019,7 @@ document.addEventListener('click', async e => {
         const panel = document.querySelector(`[data-pager="${kind}"]`); panel?.scrollIntoView({ block: 'nearest' });
         break;
       }
-      case 'export': exportCalls(); break;
+      case 'export': await exportCalls(); break;
       case 'surge': ambient?.burst(18); break;
       case 'motion': if (ambient) { ambient.setEnabled(!ambient.enabled); if (scope) scope.enabled = ambient.enabled; updateMotionButton(); } break;
       case 'profile': await go('profile'); break;
