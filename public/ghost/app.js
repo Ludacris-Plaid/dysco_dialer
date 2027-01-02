@@ -2794,7 +2794,7 @@ function profileView() {
           </div>
           <div class="rec-actions">
             <button class="rec-btn rec-play" data-action="play-recording" data-id="${esc(r.id)}">▶ Play</button>
-            <button class="rec-btn rec-export" data-action="export-recording" data-id="${esc(r.id)}">→ Telegram</button>
+            <button class="rec-btn rec-export" data-action="export-recording" data-id="${esc(r.id)}">Export</button>
             <button class="rec-btn rec-save ${r.saved ? 'active' : ''}" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? '★ Saved' : '☆ Save'}</button>
             <button class="rec-btn rec-del" data-action="delete-recording" data-id="${esc(r.id)}">✕ Delete</button>
           </div>
