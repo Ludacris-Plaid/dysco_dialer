@@ -2737,7 +2737,6 @@ function profileView() {
           <div class="listrow between"><span class="muted">Workspace</span><b>${esc(me.tenant.name)}</b></div>
           <div class="listrow between"><span class="muted">Telegram ID</span><span class="mono">${esc(me.user.telegram_id)}</span></div>
           <div class="listrow between"><span class="muted">Balance</span><b>${availableDtkText()} DTK</b></div>
-          <button class="danger wide logout-btn" data-action="logout" style="margin-top:10px">Sign out of this session</button>
         </div>
         <div class="panel">
           <h2>Service</h2>
@@ -2783,7 +2782,8 @@ function profileView() {
           <input name="number" type="tel" inputmode="tel" placeholder="+ international number" aria-label="Contact number" required>
           <button class="ghost">Save</button>
         </form>
-      </div>`;
+      </div>
+      <button class="danger wide logout-btn" data-action="logout" style="margin-top:18px">Sign out of this session</button>`;
 }
 
 /* ---------------- modal ---------------- */
