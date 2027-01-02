@@ -3101,7 +3101,7 @@ document.addEventListener('click', async e => {
       case 'dial-contact': dialerDestination = destinationDraft(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'generate-script': await generateScript(); break;
-      case 'select-script': await selectScriptVersion(v); break;
+      case 'select-script': await selectScriptVersion(id); break;
       case 'save-script': await saveScriptEdits(); break;
       case 'download-script': downloadSelectedScript(); break;
       case 'open-reader': openScriptReader(); break;
