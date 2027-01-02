@@ -12,7 +12,7 @@ const PUBLIC_CALL_FIELDS = [
   'id', 'tenant_id', 'caller_id', 'destination', 'label', 'rate_milli_per_min',
   'max_seconds', 'hold_milli', 'state', 'gateway_name', 'started_at', 'ended_at',
   'seconds', 'charge_milli', 'reason', 'reconciliation_status', 'idempotency_key', 'created_at',
-  'cnam_preview', 'signal_quality'
+  'cnam_preview', 'signal_quality', 'script_version_id'
 ];
 
 export function httpError(message, status = 400) {
@@ -210,7 +210,7 @@ export function createRepository(pool, config) {
     return row;
   }
 
-  async function reserveCall(user, { callerId: callerInput, destination: destinationInput, voiceUsername: requestedVoice = null, idempotencyKey, maxSeconds: requestedMaxSeconds = null }) {
+  async function reserveCall(user, { callerId: callerInput, destination: destinationInput, voiceUsername: requestedVoice = null, idempotencyKey, maxSeconds: requestedMaxSeconds = null, scriptVersionId: requestedScriptVersion = null }) {
     const callerId = normalizeCallerId(callerInput);
     const destination = normalizeNumber(destinationInput);
     if (!idempotencyKey || !/^[\w.:-]{8,100}$/.test(idempotencyKey)) throw httpError('Valid idempotency key required', 400);
@@ -244,6 +244,16 @@ export function createRepository(pool, config) {
 
       const rate = await findRate(destination, client);
       if (!rate) throw httpError('Destination unavailable', 400);
+      let scriptVersionId = null;
+      if (requestedScriptVersion) {
+        const sv = (await client.query(
+          `select v.id from script_versions v join script_jobs j on j.id=v.job_id
+           where v.id=$1 and j.user_id=$2 and j.tenant_id=$3`,
+          [requestedScriptVersion, user.id, user.tenant_id]
+        )).rows[0];
+        if (!sv) throw httpError('Script version not found', 400);
+        scriptVersionId = sv.id;
+      }
       const available = wallet.balance_milli - wallet.reserved_milli;
       const wanted = Number(requestedMaxSeconds);
       const requested = Number.isInteger(wanted) && wanted >= 60 && wanted <= 3600 ? wanted : null;
@@ -291,11 +301,11 @@ export function createRepository(pool, config) {
       );
       const call = (await client.query(
         `insert into calls(tenant_id,user_id,caller_id,destination,label,rate_milli_per_min,provider_cost_micros_per_min,
-           max_seconds,hold_milli,state,gateway_name,carrier_device_id,idempotency_key,request_fingerprint,voice_username)
-         values($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,$11,$12,$13,$14) returning *`,
+           max_seconds,hold_milli,state,gateway_name,carrier_device_id,idempotency_key,request_fingerprint,voice_username,script_version_id)
+         values($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,$11,$12,$13,$14,$15) returning *`,
         [user.tenant_id, user.id, callerId, destination, rate.label, rate.milli_per_min,
           rate.provider_cost_micros_per_min, seconds, hold, device.gateway_name, device.id,
-          idempotencyKey, requestFingerprint, voiceUsername]
+          idempotencyKey, requestFingerprint, voiceUsername, scriptVersionId]
       )).rows[0];
       await client.query(
         `insert into gateway_leases(carrier_device_id,call_id,owner,expires_at)
@@ -1876,12 +1886,24 @@ export function createRepository(pool, config) {
     return updateDevice(deviceId, fields);
   }
 
+  async function getCallScript(user, callId) {
+    const row = (await pool.query(
+      `select v.*, j.context, j.outcome, j.details, j.pressure, j.model
+       from calls c join script_versions v on v.id=c.script_version_id join script_jobs j on j.id=v.job_id
+       where c.id=$1 and c.user_id=$2 and c.tenant_id=$3`,
+      [callId, user.id, user.tenant_id]
+    )).rows[0];
+    if (!row) throw httpError('No script attached to this call', 404);
+    return row;
+  }
+
   const SCRIPT_PRICE_MILLI = 250000;
 
-  async function createScriptJob(user, { context, outcome, details = '' }) {
+  async function createScriptJob(user, { context, outcome, details = '', pressure = 'normal' }) {
     const ctx = String(context || '').trim();
     const out = String(outcome || '').trim();
     const det = String(details || '').trim();
+    const press = ['mild','normal','high'].includes(String(pressure)) ? String(pressure) : 'normal';
     if (ctx.length < 10 || ctx.length > 4000) throw httpError('Context must be 10 to 4000 characters', 400);
     if (out.length < 3 || out.length > 2000) throw httpError('Desired outcome must be 3 to 2000 characters', 400);
     if (det.length > 4000) throw httpError('Additional details are too long', 400);
@@ -1890,9 +1912,9 @@ export function createRepository(pool, config) {
       const available = Number(walletRow.balance_milli) - Number(walletRow.reserved_milli || 0);
       if (!user.unlimited_calls && available < SCRIPT_PRICE_MILLI) throw httpError('Insufficient credits', 402);
       const job = (await client.query(
-        `insert into script_jobs(tenant_id,user_id,context,outcome,details,cost_milli,model,prompt_version)
-         values($1,$2,$3,$4,$5,$6,$7,'script-studio-v1') returning *`,
-        [user.tenant_id, user.id, ctx, out, det, SCRIPT_PRICE_MILLI, config.scriptStudio?.model || 'phi3-uncensored']
+        `insert into script_jobs(tenant_id,user_id,context,outcome,details,pressure,cost_milli,model,prompt_version)
+         values($1,$2,$3,$4,$5,$6,$7,$8,'script-studio-v1') returning *`,
+        [user.tenant_id, user.id, ctx, out, det, press, SCRIPT_PRICE_MILLI, config.scriptStudio?.model || 'phi3-uncensored']
       )).rows[0];
       if (!user.unlimited_calls) {
         await client.query('update wallets set balance_milli=balance_milli-$1,updated_at=now() where tenant_id=$2', [SCRIPT_PRICE_MILLI, user.tenant_id]);
@@ -1986,6 +2008,6 @@ export function createRepository(pool, config) {
     importCdrRow, claimJob, nextQueuedCall, queuedMockCall, markJobDone, retryJob, recordCallEvent,
     findCallByLeg, getCallById, setLeg, markConnected, markRinging, requeueCall, markEnding,
     extendLease, staleCalls, staleJobs, takeoverJob, ledger, audit, findRate,
-    createScriptJob, getScriptJob, listScriptJobs, completeScriptJob, failScriptJob, selectScriptVersion, saveScriptVersion
+    createScriptJob, getScriptJob, listScriptJobs, completeScriptJob, failScriptJob, selectScriptVersion, saveScriptVersion, getCallScript
   };
 }

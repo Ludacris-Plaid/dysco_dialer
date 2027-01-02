@@ -16,7 +16,7 @@ import {
 } from './core.mjs';
 import { publicCall, httpError } from './repository.mjs';
 import { createVastManager } from './vast.mjs';
-import { generateScriptVariants } from './script-studio.mjs';
+import { generateScriptVariants, maximizeScriptField } from './script-studio.mjs';
 
 const publicDir = resolve(fileURLToPath(new URL('../public', import.meta.url)));
 const MIME = {
@@ -588,6 +588,14 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     if (path === '/api/scripts' && method === 'GET') {
       return sendJson(res, 200, await repo.listScriptJobs(user));
     }
+    if (path === '/api/scripts/maximize' && method === 'POST') {
+      const body = await readBody(req);
+      const text = String(body.text || '').trim();
+      if (!text) throw httpError('Add some text first', 400);
+      if (text.length > 4000) throw httpError('Text is too long', 400);
+      const expanded = await maximizeScriptField(config.scriptStudio, { field: body.field, text, pressure: body.pressure });
+      return sendJson(res, 200, { text: expanded });
+    }
     if (path === '/api/scripts/generate' && method === 'POST') {
       const body = await readBody(req);
       const job = await repo.createScriptJob(user, body);
@@ -617,7 +625,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (provider.eventsReady && !provider.eventsReady()) throw httpError('Voice service reconnecting. Try again shortly.', 503);
       const body = await readBody(req);
       const call = await repo.reserveCall(user, {
-        callerId: body.callerId, destination: body.destination, voiceUsername: body.voiceUsername, idempotencyKey: body.idempotencyKey, maxSeconds: body.maxSeconds
+        callerId: body.callerId, destination: body.destination, voiceUsername: body.voiceUsername, idempotencyKey: body.idempotencyKey, maxSeconds: body.maxSeconds, scriptVersionId: body.scriptVersionId
       });
       if (!call.duplicate) onCallQueued?.();
       return sendJson(res, call.duplicate ? 200 : 201, { call: publicCall(call), duplicate: call.duplicate });
@@ -642,6 +650,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       try { await provider.hangup(result.call); }
       catch (error) { throw httpError(`Carrier hangup unconfirmed: ${error.message}`, 502); }
       return sendJson(res, 202, publicCall(result.call));
+    }
+    const callScript = path.match(/^\/api\/calls\/([\w-]+)\/script$/);
+    if (callScript && method === 'GET') {
+      return sendJson(res, 200, await repo.getCallScript(user, callScript[1]));
     }
     const callGet = path.match(/^\/api\/calls\/([\w-]+)$/);
     if (callGet && method === 'GET') {

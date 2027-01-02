@@ -737,3 +737,24 @@ body.reader-open{overflow:hidden!important}
 .reader-foot{position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 14px max(10px,env(safe-area-inset-bottom));background:#0b0d16f2;border-top:1px solid #3a2e4e;font-size:10px;color:#a999bd}
 .reader-foot button{min-height:40px;padding:6px 16px;font-size:11px}
 @media(max-width:500px){.reader-tools{grid-template-columns:auto auto auto 1fr auto;padding:7px 9px}.reader-text{padding:14px 13px 90px}.reader-text pre{font-size:22px!important}}
+
+/* Script Studio pressure + maximizer */
+.script-pressure-row{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-items:center;padding:8px 9px;border:1px solid #3a304b;border-radius:9px;background:#131522}
+.script-pressure-row label{font:9px var(--mono);letter-spacing:1px;text-transform:uppercase;color:#b5a4ca}
+.script-pressure-row select{width:100%;min-width:0;min-height:34px;font:11px var(--mono);background:#0e101b;color:#e9dcff;border:1px solid #47395d;border-radius:7px;padding:4px 8px}
+.script-pressure-row span{grid-column:1/-1;font-size:9px;color:#9b8bb1}
+.script-field>span{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.script-field>span b{font-weight:700}
+.script-max-btn{margin-left:auto;min-height:26px;padding:2px 8px;border:1px solid #6b4a95;border-radius:7px;background:linear-gradient(145deg,#3a2758,#241a37);color:#e8d3ff;font:700 9px var(--mono);letter-spacing:.5px;box-shadow:0 0 12px #a56af522}
+.script-max-btn:hover{border-color:#d3a8ff;box-shadow:0 0 16px #a56af544}
+
+/* Attached script banner + reader call controls */
+.attached-script{display:flex;align-items:center;gap:8px;margin:0 0 10px;padding:7px 9px;border:1px solid #5a427a;border-radius:9px;background:linear-gradient(145deg,#241b37,#151724)}
+.attached-script .overline{font-size:8px;color:#b9a5d6;white-space:nowrap}
+.attached-script b{flex:1;min-width:0;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attached-script .subtle{min-height:28px;width:30px;padding:0;font-size:11px}
+.script-actions{grid-template-columns:1fr 1fr 1fr}
+.script-actions .script-use-call{grid-column:1/-1}
+.reader-call-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.reader-call-controls button{min-height:38px;padding:5px 10px;font-size:10px}
+.reader-foot{font-size:9px}
