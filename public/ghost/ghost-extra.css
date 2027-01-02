@@ -680,3 +680,14 @@ body.call-page .volume-tray input[type=range]{grid-column:1/-1;width:100%;min-wi
 .stats-headline{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .stats-headline h1{margin:0;line-height:1.1}
 .stats-headline .csv-export-btn{flex:0 0 auto;min-height:32px;padding:5px 10px;font-size:10px}
+
+/* Admin voucher creation */
+.voucher-create-panel .between{align-items:center;margin-bottom:10px}
+.voucher-form{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:end}
+.voucher-field{display:grid;gap:4px;min-width:0}
+.voucher-field>span{font:9px var(--mono);letter-spacing:1px;text-transform:uppercase;color:#a898bf}
+.voucher-field>span small{font-size:8px;letter-spacing:.4px;text-transform:none;color:#7f718f}
+.voucher-field select,.voucher-field input{width:100%;min-width:0;min-height:40px;font:13px var(--mono);background:#131522;color:#eee4ff;border:1px solid #3a304b;border-radius:9px;padding:8px 10px}
+.voucher-wide{grid-column:1/-1}
+.voucher-generate{grid-column:1/-1;min-height:42px;margin-top:2px;letter-spacing:.6px}
+@media(max-width:520px){.voucher-form{grid-template-columns:1fr}.voucher-field,.voucher-wide,.voucher-generate{grid-column:1}}

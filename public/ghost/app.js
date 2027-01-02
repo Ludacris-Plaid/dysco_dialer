@@ -2468,14 +2468,14 @@ function adminContent() {
       </div>`;
   }
   if (adminTab === 'vouchers') {
-    return `<div class="panel"><h2>Create voucher</h2>
-        <div class="formrow">
-          <select id="voucher-denomination" aria-label="Voucher denomination"><option value="10">10 DTK</option><option value="15">15 DTK</option><option value="25">25 DTK</option></select>
-          <input id="voucher-note" placeholder="Optional note" maxlength="200" aria-label="Voucher note">
-          <input id="voucher-expires" type="date" aria-label="Optional expiry date">
-          <button class="primary" data-action="create-voucher">Generate voucher</button>
+    return `<div class="panel voucher-create-panel"><div class="between"><h2>Create voucher</h2><span class="chip violet">ONE-TIME</span></div>
+        <div class="voucher-form">
+          <label class="voucher-field"><span>Denomination</span><select id="voucher-denomination" aria-label="Voucher denomination"><option value="10">10 DTK</option><option value="15">15 DTK</option><option value="25">25 DTK</option></select></label>
+          <label class="voucher-field"><span>Expiry <small>(optional)</small></span><input id="voucher-expires" type="date" aria-label="Optional expiry date"></label>
+          <label class="voucher-field voucher-wide"><span>Note <small>(optional)</small></span><input id="voucher-note" placeholder="Who is this voucher for?" maxlength="200" aria-label="Voucher note"></label>
+          <button class="primary wide voucher-generate" data-action="create-voucher">Generate voucher</button>
         </div>
-        <p class="mini-note">Server-side crypto-random codes: DYSCO-10-XXXXXXXX. One-time use, atomic redemption. DTK credits.</p>
+        <p class="mini-note">Crypto-random code in the form DYSCO-10-XXXXXXXX. One-time use, atomic redemption, credited as DTK.</p>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Voucher inventory</h2>
         ${pagedTable('adminVouchers', ['Code', 'Value', 'Status', 'Note / expiry', ''], (adminVouchers || []).map(v => [
