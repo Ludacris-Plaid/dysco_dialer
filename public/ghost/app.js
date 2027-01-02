@@ -26,10 +26,14 @@ const dateText = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 
 const short = n => { const s = String(n || ''); return s.length > 13 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s; };
 const digitsOf = v => String(v || '').replace(/\D/g, '');
 function toE164(raw) {
-  const d = digitsOf(raw);
+  const text = String(raw || '').trim();
+  const d = digitsOf(text);
   if (!d) return '';
   if (d.length === 10) return `+1${d}`;
   if (d.length === 11 && d.startsWith('1')) return `+${d}`;
+  // NANP is the default region while typing; an explicit + keeps the
+  // number international instead of forcing a North American prefix.
+  if (!text.startsWith('+') && d.length < 10) return `+1${d}`;
   return `+${d}`;
 }
 function contactNumber(raw) {
