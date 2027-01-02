@@ -48,7 +48,7 @@ let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = nul
 let adminUsersQuery = { q: '', status: '', tier: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
 let cnamPreviewName = null;
-let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0 };
+let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0 };
 let audioOutputs = [], audioOutputId = '';
 let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
@@ -496,7 +496,7 @@ async function attachScopeStreams() {
 
 /* ---------------- voice FX ---------------- */
 function fxActive() {
-  return Math.abs(Number(fxSettings.semitones || 0)) > 0.01 || Number(fxSettings.clarity || 0) > 0.01 || Math.abs(Number(fxSettings.gain || 1) - 1) > 0.01;
+  return Math.abs(Number(fxSettings.semitones || 0)) > 0.01 || Number(fxSettings.clarity || 0) > 0.01 || Number(fxSettings.drive || 0) > 0.01 || Number(fxSettings.ring || 0) > 0.01 || Math.abs(Number(fxSettings.gain || 1) - 1) > 0.01;
 }
 async function ensureFx() {
   if (media.repair) throw Error('Wait for microphone recovery');
@@ -516,7 +516,7 @@ async function ensureFx() {
     await ctx.resume();
     await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
     if (!fxActive() || media.session !== session || sender.track?.readyState !== 'live') throw Error('Call media changed');
-    const node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
+    const node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity, drive: fxSettings.drive || 0, ring: fxSettings.ring || 0 } });
     const originalTrack = sender.track;
     const source = ctx.createMediaStreamSource(new MediaStream([originalTrack]));
     const destination = ctx.createMediaStreamDestination();
@@ -535,16 +535,18 @@ async function ensureFx() {
 }
 function applyFxPreset(name) {
   const presets = {
-    clean: { semitones: 0, gain: 1, clarity: 0.55 },
-    deep: { semitones: -5.5, gain: 1.2, clarity: 0.35 },
-    bright: { semitones: 4, gain: 1.1, clarity: 0.45 },
-    robot: { semitones: -7, gain: 1, clarity: 0.15 },
-    reset: { semitones: 0, gain: 1, clarity: 0 }
+    clean: { semitones: 0, gain: 1, clarity: 0.55, drive: 0, ring: 0 },
+    deep: { semitones: -8, gain: 1.6, clarity: 0.3, drive: 0.28, ring: 0 },
+    bright: { semitones: 7, gain: 1.35, clarity: 0.8, drive: 0.12, ring: 0 },
+    robot: { semitones: -4, gain: 1.2, clarity: 0.1, drive: 0.5, ring: 0.85 },
+    monster: { semitones: -15, gain: 2.2, clarity: 0.2, drive: 0.78, ring: 0.18 },
+    alien: { semitones: 12, gain: 1.8, clarity: 0.45, drive: 0.55, ring: 0.95 },
+    reset: { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0 }
   };
   const preset = presets[name];
   if (!preset) return;
   fxSettings = { ...preset };
-  if (!fxOpen) fxOpen = true;
+  if (!fxOpen) { fxOpen = true; dtmfOpen = false; }
   applyFxSettings().catch(() => {});
   render();
   toast(`Voice FX: ${name}`);
@@ -569,6 +571,8 @@ async function applyFxSettings() {
     fx.node.parameters.get('semitones').value = fxSettings.semitones;
     fx.node.parameters.get('gain').value = fxSettings.gain;
     fx.node.parameters.get('clarity').value = fxSettings.clarity;
+    fx.node.parameters.get('drive').value = fxSettings.drive || 0;
+    fx.node.parameters.get('ring').value = fxSettings.ring || 0;
     if (fx.ctx.state !== 'running') await fx.ctx.resume();
     const sender = localSender();
     if (sender?.track) sender.track.enabled = !muted && !held;
@@ -1197,10 +1201,12 @@ function callScreen() {
           ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!live) ? 'disabled' : ''}`)}
           ${btn(fxActive() ? 'Voice FX ●' : 'Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!live) ? 'disabled' : ''}`)}
         </div>
-        ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? `<div class="overlay-head"><b>Keypad</b><button class="subtle" data-action="close-overlay">Done</button></div>${keys('send-dtmf')}` : ''}${fxOpen ? `<div class="overlay-head"><b>Voice FX</b><button class="subtle" data-action="close-overlay">Done</button></div><div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
-        <label>Semitones <input id="fx-sem" type="range" min="-12" max="12" step="0.5" value="${fxSettings.semitones}"></label>
-        <label>Gain <input id="fx-gain" type="range" min="0.2" max="3" step="0.05" value="${fxSettings.gain}"></label>
+        ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? `<div class="overlay-head"><b>Keypad</b><button class="subtle" data-action="close-overlay">Done</button></div>${keys('send-dtmf')}` : ''}${fxOpen ? `<div class="overlay-head"><b>Voice FX</b><button class="subtle" data-action="close-overlay">Done</button></div><div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="monster">Monster</button><button class="subtle" data-action="fx-preset" data-value="alien">Alien</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
+        <label>Pitch <input id="fx-sem" type="range" min="-24" max="24" step="0.5" value="${fxSettings.semitones}"></label>
+        <label>Gain <input id="fx-gain" type="range" min="0.1" max="5" step="0.05" value="${fxSettings.gain}"></label>
         <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
+        <label>Drive <input id="fx-drive" type="range" min="0" max="1" step="0.01" value="${fxSettings.drive||0}"></label>
+        <label>Ring <input id="fx-ring" type="range" min="0" max="1" step="0.01" value="${fxSettings.ring||0}"></label>
       </div>` : ''}</div>` : ''}
         ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
         <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
@@ -1863,7 +1869,7 @@ async function startCall() {
       setLabel('Requesting line…');
     }
     media.ending = false;
-    fxSettings = { semitones: 0, gain: 1, clarity: 0 };
+    fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0 };
     fxOpen = false;
     media.packets = watchPackets();
     media.earlyAudio = false;
@@ -2780,10 +2786,12 @@ function bindRendered() {
     // audio needs a user gesture; do not auto-start here
   }
   if (tab === 'dialer' && current && fxOpen) {
-    const sem = $('fx-sem'), gain = $('fx-gain'), clarity = $('fx-clarity');
+    const sem = $('fx-sem'), gain = $('fx-gain'), clarity = $('fx-clarity'), drive = $('fx-drive'), ring = $('fx-ring');
     if (sem) sem.oninput = e => { fxSettings.semitones = Number(e.target.value); applyFxSettings().catch(() => {}); };
     if (gain) gain.oninput = e => { fxSettings.gain = Number(e.target.value); applyFxSettings().catch(() => {}); };
-    if (clarity) clarity.oninput = e => { fxSettings.clarity = Number(e.target.value); if (fxSettings.clarity > 0 && !fxOpen) fxOpen = true; applyFxSettings().catch(() => {}); };
+    if (clarity) clarity.oninput = e => { fxSettings.clarity = Number(e.target.value); if (fxSettings.clarity > 0 && !fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
+    if (drive) drive.oninput = e => { fxSettings.drive = Number(e.target.value); if (!fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
+    if (ring) ring.oninput = e => { fxSettings.ring = Number(e.target.value); if (!fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
   }
 }
 
@@ -2817,8 +2825,8 @@ document.addEventListener('click', async e => {
       case 'enable-sound': retryRemoteAudio(); break;
       case 'mute': toggleMute(); break;
       case 'hold': toggleHold(); break;
-      case 'dtmf': dtmfOpen = !dtmfOpen; render(); break;
-      case 'fx': fxOpen = !fxOpen; render();  break;
+      case 'dtmf': dtmfOpen = !dtmfOpen; if (dtmfOpen) fxOpen = false; render(); break;
+      case 'fx': fxOpen = !fxOpen; if (fxOpen) dtmfOpen = false; render();  break;
       case 'fx-preset': applyFxPreset(v); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;

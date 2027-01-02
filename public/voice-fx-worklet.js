@@ -3,7 +3,9 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     return [
       { name: 'semitones', defaultValue: 0, minValue: -12, maxValue: 12, automationRate: 'k-rate' },
       { name: 'gain', defaultValue: 1, minValue: 0.2, maxValue: 3, automationRate: 'k-rate' },
-      { name: 'clarity', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
+      { name: 'clarity', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'drive', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'ring', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
     ];
   }
 
@@ -16,6 +18,7 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     this.hpX = 0; this.hpY = 0;
     this.presX = 0; this.presY = 0;
     this.env = 0;
+    this.ringPhase = 0;
   }
 
   process(inputs, outputs, parameters) {
@@ -26,6 +29,8 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     const semitones = parameters.semitones[0];
     const gain = parameters.gain[0];
     const clarity = parameters.clarity[0];
+    const drive = parameters.drive?.[0] ?? 0;
+    const ring = parameters.ring?.[0] ?? 0;
     const ratio = Math.pow(2, semitones / 12);
     const grain = Math.max(128, Math.floor(sampleRate * 0.045));
     const period = grain / Math.max(0.00001, Math.abs(1 - ratio));
@@ -59,23 +64,31 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
       this.write = (this.write + 1) & (this.size - 1);
       this.sample++;
 
-      if (Math.abs(semitones) < 0.01) {
-        output[i] = Math.max(-1, Math.min(1, clean * gain));
-        continue;
+      let mixed = clean;
+      if (Math.abs(semitones) >= 0.01) {
+        mixed = 0;
+        for (let tap = 0; tap < 2; tap++) {
+          const phase = (this.sample + tap * period * 0.5) % period;
+          // The delay slope must be 1 - ratio, not -ratio. The latter
+          // shifts even negative semitone settings upward.
+          const fraction = phase / period;
+          const distance = 2 + grain * (ratio > 1 ? 1 - fraction : fraction);
+          const whole = Math.floor(distance);
+          const mix = distance - whole;
+          const index = (this.write - whole - 1 + this.size) & (this.size - 1);
+          const previous = (index - 1 + this.size) & (this.size - 1);
+          const window = Math.sin(Math.PI * fraction);
+          mixed += (this.buffer[index] * (1 - mix) + this.buffer[previous] * mix) * window * window;
+        }
       }
-      let mixed = 0;
-      for (let tap = 0; tap < 2; tap++) {
-        const phase = (this.sample + tap * period * 0.5) % period;
-        // The delay slope must be 1 - ratio, not -ratio. The latter
-        // shifts even negative semitone settings upward.
-        const fraction = phase / period;
-        const distance = 2 + grain * (ratio > 1 ? 1 - fraction : fraction);
-        const whole = Math.floor(distance);
-        const mix = distance - whole;
-        const index = (this.write - whole - 1 + this.size) & (this.size - 1);
-        const previous = (index - 1 + this.size) & (this.size - 1);
-        const window = Math.sin(Math.PI * fraction);
-        mixed += (this.buffer[index] * (1 - mix) + this.buffer[previous] * mix) * window * window;
+      if (ring > 0.001) {
+        this.ringPhase += 2 * Math.PI * 58 / sampleRate;
+        if (this.ringPhase > Math.PI * 2) this.ringPhase -= Math.PI * 2;
+        mixed = mixed * (1 - ring) + mixed * Math.sin(this.ringPhase) * ring * 1.8;
+      }
+      if (drive > 0.001) {
+        const driveAmount = 1 + drive * 12;
+        mixed = Math.tanh(mixed * driveAmount) / Math.tanh(driveAmount);
       }
       output[i] = Math.max(-1, Math.min(1, mixed * gain));
     }
