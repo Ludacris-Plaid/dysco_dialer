@@ -4,7 +4,7 @@ import '/ghost/audio.js?v=20270102d';
 import { affordableTalkSeconds, callBudget, readCallNetwork, networkQuality } from '/call-insights.js';
 import { DIALING_REGIONS, dialingRegion, selectDialingPrefix } from '/dialing-regions.js';
 import { DEFAULT_DESTINATION, destinationDraft, formatDestination, appendDestinationDigit, deleteDestinationDigit, isDestinationEmpty, validDestinationNumber } from '/phone-number.js?v=20270102y';
-import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102r';
+import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102s';
 import { toPcm48k, pcmToFloat, playbackStart } from '/cloud-audio.js';
 import { bill as voiceBill } from '/voice-billing.js';
 import { resolveApiBase, requestJson } from '/api-client.js';
@@ -1134,7 +1134,7 @@ function scriptStudioView() {
       <label class="script-field"><span><b>Desired outcome</b><button type="button" class="script-max-btn" data-action="maximize-script" data-field="outcome" title="Expand this prompt">⚡ ${scriptMaxBusy==='outcome'?'…':'Maximize'}</button></span><textarea id="script-outcome" maxlength="2000" rows="2" placeholder="What should the call achieve?">${esc(scriptDraft.outcome)}</textarea></label>
       <label class="script-field"><span><b>Additional details</b><small>(optional)</small><button type="button" class="script-max-btn" data-action="maximize-script" data-field="details" title="Expand this prompt">⚡ ${scriptMaxBusy==='details'?'…':'Maximize'}</button></span><textarea id="script-details" maxlength="4000" rows="2" placeholder="Comments, tone, exclusions, attachment text...">${esc(scriptDraft.details)}</textarea></label>
       <button class="primary wide script-generate" data-action="generate-script" ${busy ? 'disabled' : ''}>${busy ? 'Writing 3 versions…' : 'Generate 3 versions · 2.5 DTK'}</button>
-      ${busy ? `<p class="script-progress"><span class="spinner"></span>Local Phi-3 is writing. This can take a minute on CPU.</p>` : ''}
+      ${busy ? `<p class="script-progress"><span class="spinner"></span>${esc(['Generating three versions…','Sharpening the words…','Adding a little menace…','Testing the pauses…','Keeping the lies consistent…','Polishing the close…'][Math.floor(Date.now()/2400)%6])}</p>` : ''}
       ${scriptJob?.status === 'failed' ? `<p class="script-error">${esc(scriptJob.error || 'Generation failed; 2.5 DTK refunded.')}</p>` : ''}
     </div>` : `<div class="script-ready-head"><b>Choose a version</b><span class="script-head-actions"><button class="subtle" data-action="open-script-library">Library</button><button class="subtle" data-action="compare-scripts">Compare</button><button class="subtle" data-action="new-script">New script</button></span></div>
       <div class="script-versions">${scriptVersions.map(v => `<button class="script-version ${selected?.id === v.id ? 'selected' : ''}" data-action="select-script" data-id="${esc(v.id)}"><span class="script-vnum">V${v.variant}</span><b>${esc(v.title || 'Version ' + v.variant)}</b><small>${esc((v.body || '').replace(/\s+/g, ' ').slice(0, 110))}…</small></button>`).join('')}</div>

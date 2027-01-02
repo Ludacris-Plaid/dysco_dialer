@@ -62,7 +62,7 @@ export function guideChapters({cloudEnabled=false,meterConfigured=false}={}) {
     ],note:'Heavy drive and ring can reduce intelligibility. Test with a consenting listener before using a preset on a real call.'},
     {key:'kyc',icon:'06',label:'Script Studio',title:'AI call scripts, editor and reader',intro:'Script Studio turns three inputs into three call-script versions for 2.5 DTK.',steps:[
       ['1','Fill the brief','Describe the context, desired outcome and additional details. Context is the scenario, audience and constraints; outcome is what the call should achieve.'],
-      ['2','Generate and choose','Generate three distinct versions for 2.5 DTK, then choose the one to refine. Local Phi-3 runs on the server CPU.'],
+      ['2','Generate and choose','Generate three distinct versions for 2.5 DTK, then choose the one to refine. Generation takes a short moment.'],
       ['3','Edit and read','Edit the selected version, export it as .txt, or open the full-screen Reader with large text, autoscroll and spacebar pause/resume. During a call, tap Reader to open the same script without ending the call.']
     ],note:'Reader autoscroll pauses and resumes with the spacebar. Studio output is a draft; verify facts before use.'},
     {key:'profile',icon:'07',label:'Profile',title:'Calling options and account',intro:'Profile holds the device-level call settings and the destructive session action.',steps:[
