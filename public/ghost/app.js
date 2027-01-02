@@ -759,7 +759,7 @@ function renderCnam(key, name) {
   if (!input || !stage) return;
   stopCnamCycle();
   markCnamScanning(false);
-  const numText = digitsOf(dialerCallerId) || key.replace(/^\+1/, '');
+  const numText = callerDisplay(dialerCallerId) || callerDisplay(key);
   const label = (name ? String(name).toUpperCase().replace(/\s+/g, ' ').trim().slice(0, 32) : 'UNLISTED') || 'UNLISTED';
   stage.hidden = false;
   input.classList.add('cnam-on');
