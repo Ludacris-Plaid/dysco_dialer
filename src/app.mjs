@@ -687,6 +687,26 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': stat.size, 'Content-Disposition': `attachment; filename="dysco-${safeName}"`, 'Cache-Control': 'private, no-store' });
       return createReadStream(file).pipe(res);
     }
+    const recTelegram = path.match(/^\/api\/recordings\/([\w-]+)\/telegram$/);
+    if (recTelegram && method === 'POST') {
+      if (!config.telegramBotToken) throw httpError('Telegram bot is not configured', 503);
+      const rec = await repo.getRecording(user, recTelegram[1]);
+      const dir = resolve(config.recordingsDir || '/var/lib/docker/volumes/freeswitch_recordings/_data');
+      const safeName = rec.filename.replace(/[^A-Za-z0-9._-]/g, '');
+      const file = resolve(dir, safeName);
+      if (!file.startsWith(dir + sep) || !existsSync(file)) throw httpError('Recording file not found', 404);
+      const stat = statSync(file);
+      if (stat.size > 45 * 1024 * 1024) throw httpError('Recording is too large for Telegram', 413);
+      const caption = `Dysco recording · ${rec.destination || 'call'} · ${rec.seconds || rec.call_seconds || 0}s`;
+      const form = new FormData();
+      form.append('chat_id', String(user.telegram_id));
+      form.append('caption', caption);
+      form.append('document', new Blob([readFileSync(file)], { type: 'audio/wav' }), `dysco-${safeName}`);
+      const upload = await fetch(`https://api.telegram.org/bot${config.telegramBotToken}/sendDocument`, { method: 'POST', body: form });
+      const payload = await upload.json().catch(() => null);
+      if (!upload.ok || payload?.ok === false) throw httpError(payload?.description || 'Telegram upload failed', 502);
+      return sendJson(res, 200, { ok: true, telegram: true });
+    }
     const recSave = path.match(/^\/api\/recordings\/([\w-]+)\/save$/);
     if (recSave && method === 'POST') {
       const body = await readBody(req);
