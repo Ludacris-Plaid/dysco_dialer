@@ -16,7 +16,7 @@ import {
 } from './core.mjs';
 import { publicCall, httpError } from './repository.mjs';
 import { createVastManager } from './vast.mjs';
-import { generateScriptVariants, maximizeScriptField } from './script-studio.mjs';
+import { generateScriptVariants, maximizeScriptField, generateThirdVariant } from './script-studio.mjs';
 
 const publicDir = resolve(fileURLToPath(new URL('../public', import.meta.url)));
 const MIME = {
@@ -646,6 +646,16 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (job.duplicate) return sendJson(res, 200, await repo.getScriptJob(user, job.id));
       enqueueScriptWork(job);
       return sendJson(res, 201, { ...job, versions: [] });
+    }
+    const scriptThird = path.match(/^\/api\/scripts\/([\w-]+)\/third$/);
+    if (scriptThird && method === 'POST') {
+      const job = await repo.getScriptJob(user, scriptThird[1]);
+      if (job.status !== 'ready') throw httpError('Script is not ready yet', 409);
+      if ((job.versions || []).length >= 3) return sendJson(res, 200, { versions: job.versions });
+      const body = await readBody(req).catch(() => ({}));
+      const variant = await generateThirdVariant(config.scriptStudio, job, job.versions || [], String(body.feedback || '').slice(0, 2000));
+      const versions = await repo.addThirdVariant(job.id, variant);
+      return sendJson(res, 200, { versions });
     }
     const scriptSelect = path.match(/^\/api\/scripts\/([\w-]+)\/select$/);
     if (scriptSelect && method === 'POST') {

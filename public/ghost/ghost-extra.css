@@ -823,3 +823,9 @@ body.ghost-ui .shell,body.dialer-page .shell,body.call-page .shell{min-height:0!
 .reader-body pre{font-size:var(--reader-font,24px)!important}
 .reader-font-size{font:10px var(--mono);color:#d8c4f2;min-width:32px;text-align:center}
 body.keyboard-open footer{display:none!important}
+
+/* Third variant feedback box */
+.script-third-box{display:grid;gap:6px;margin-top:8px;padding:9px;border:1px solid #44345c;border-radius:10px;background:#141624}
+.script-third-box label{font-size:9px;line-height:1.4;color:#b7a5cf}
+.script-third-box textarea{width:100%;resize:vertical;min-height:48px;font:11px/1.45 var(--body);background:#0d0f19;color:#eee4ff;border:1px solid #3a304e;border-radius:8px;padding:7px 8px}
+.script-third-box button{min-height:36px;font-size:10px}

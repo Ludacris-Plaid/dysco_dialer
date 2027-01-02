@@ -1977,8 +1977,8 @@ export function createRepository(pool, config) {
       if (!job) throw httpError('Script not found', 404);
       if (job.status === 'ready') return job;
       const clean = (Array.isArray(variants) ? variants : []).filter(v => v && String(v.body || '').trim()).slice(0, 3);
-      if (clean.length < 3) throw Error('Model returned fewer than three variants');
-      for (let i = 0; i < 3; i++) {
+      if (clean.length < 2) throw Error('Model returned fewer than two variants');
+      for (let i = 0; i < clean.length; i++) {
         const v = clean[i];
         await client.query(
           `insert into script_versions(job_id,variant,title,body) values($1,$2,$3,$4)
@@ -1987,6 +1987,23 @@ export function createRepository(pool, config) {
         );
       }
       return (await client.query(`update script_jobs set status='ready',error=null,raw_output=coalesce($2,raw_output),updated_at=now() where id=$1 returning *`, [jobId, rawOutput])).rows[0];
+    });
+  }
+
+  async function addThirdVariant(jobId, variant) {
+    return withTransaction(pool, async client => {
+      const job = (await client.query('select * from script_jobs where id=$1 for update', [jobId])).rows[0];
+      if (!job) throw httpError('Script not found', 404);
+      const existing = (await client.query('select * from script_versions where job_id=$1 order by variant', [jobId])).rows;
+      if (existing.length >= 3) return existing;
+      if (!variant || !String(variant.body || '').trim()) throw Error('Model returned no third variant');
+      await client.query(
+        `insert into script_versions(job_id,variant,title,body) values($1,3,$2,$3)
+         on conflict(job_id,variant) do update set title=excluded.title,body=excluded.body,updated_at=now()`,
+        [jobId, String(variant.title || 'Version 3').slice(0, 160), String(variant.body).trim()]
+      );
+      await client.query(`update script_jobs set updated_at=now() where id=$1`, [jobId]);
+      return (await client.query('select * from script_versions where job_id=$1 order by variant', [jobId])).rows;
     });
   }
 
@@ -2048,6 +2065,6 @@ export function createRepository(pool, config) {
     importCdrRow, claimJob, nextQueuedCall, queuedMockCall, markJobDone, retryJob, recordCallEvent,
     findCallByLeg, getCallById, setLeg, markConnected, markRinging, requeueCall, markEnding,
     extendLease, staleCalls, staleJobs, takeoverJob, ledger, audit, findRate,
-    createScriptJob, getScriptJob, listScriptJobs, markScriptGenerating, completeScriptJob, failScriptJob, selectScriptVersion, saveScriptVersion, getCallScript
+    createScriptJob, getScriptJob, listScriptJobs, markScriptGenerating, completeScriptJob, failScriptJob, addThirdVariant, selectScriptVersion, saveScriptVersion, getCallScript
   };
 }
