@@ -910,15 +910,6 @@ function updateHeader() {
   }
   const dot = $('active-call-dot'); if (dot) dot.hidden = !(current && !current.ended_at);
   const motion = $('motion'); if (motion && ambient) motion.textContent = ambient.enabled ? 'Pause motion' : 'Resume motion';
-  const right = document.querySelector('.top-right');
-  if (right) {
-    let badge = $('gpu-badge');
-    if (!badge) { badge = document.createElement('span'); badge.id = 'gpu-badge'; right.insertBefore(badge, right.firstChild); }
-    const st = gpuStatus?.state || 'off';
-    badge.outerHTML = gpuBadgeHtml(st).replace('class="gpu-badge"', 'id="gpu-badge" class="gpu-badge"');
-    const el = $('gpu-badge');
-    if (el) el.title = gpuStatus?.lastError || (gpuStatus?.enabled ? `GPU ${st} · auto-stop ${gpuStatus.autoStopMinutes || 10} min idle` : 'GPU off');
-  }
 }
 function updateNav() {
   const nav = $('nav'); if (!nav) return;
@@ -1216,7 +1207,7 @@ function callScreen() {
       <div class="overline">${active ? 'Active session' : c.state === 'ringing' ? 'Destination ringing' : 'Establishing connection'}</div>
       <h1 style="margin:8px 0">${esc(formatDestination(c.destination))}</h1>
       <div class="call-meta">
-        <div class="small muted">Showing as <strong class="violet">${esc(c.caller_id)}</strong></div>
+        <div class="small muted">Showing as <strong class="violet">${esc(callerDisplay(c.caller_id))}</strong></div>
         <div class="timer" id="timer">${clock(callElapsed(c))}</div>
         <div class="call-status-line"><span id="call-status" class="chip ${active ? 'green' : 'amber'}">${esc(stateLabel(c.state))}</span></div>
         <div class="call-charge-row"><span id="est-charge" class="mono violet">≈ ${fmtDtk(projectedMilli(c, callElapsed(c)))} DTK</span><span id="next-charge" class="muted small"></span></div>
@@ -1290,7 +1281,7 @@ function postCallScreen() {
       <div class="small muted" style="margin-top:6px">${connected ? `Call ended · ${fmtDtk(c.charge_milli || 0)} DTK charged` : 'Session ended · no charge'}</div>
     </div>
     <div class="panel">
-      <div class="listrow between"><span class="muted">Showing as</span><b class="mono">${esc(c.caller_id || '—')}</b></div>
+      <div class="listrow between"><span class="muted">Showing as</span><b class="mono">${esc(c.caller_id ? callerDisplay(c.caller_id) : '—')}</b></div>
       <div class="listrow between"><span class="muted">Destination</span><b class="mono">${esc(c.destination || '—')}</b></div>
       <div class="listrow between"><span class="muted">Connected duration</span><b class="mono">${clock(c.seconds || 0)}</b></div>
       <div class="listrow between"><span class="muted">Rate</span><b class="mono">${fmtDtk(c.rate_milli_per_min)} DTK/min</b></div>
@@ -2150,7 +2141,7 @@ function callTable(list) {
   return pagedTable('stats',
     ['Destination', 'Showing as', 'CNAM preview', 'Duration', 'Cost', 'Quality', 'Status', 'Date', ''],
     list.map(c => [
-      esc(c.destination), esc(c.caller_id), esc(c.cnam_preview || '—'), clock(c.seconds || 0), `${fmtDtk(c.charge_milli || 0)} DTK`,
+      esc(c.destination), esc(callerDisplay(c.caller_id)), esc(c.cnam_preview || '—'), clock(c.seconds || 0), `${fmtDtk(c.charge_milli || 0)} DTK`,
       `<span class="mono" style="font-size:10px">${esc(qualitySummary(c.signal_quality))}</span>`,
       chipFor(callStatusOf(c)), dateText(c.created_at),
       btn('Redial', 'redial', '', `data-id="${esc(c.id)}"`)
@@ -2499,7 +2490,7 @@ function adminContent() {
     const lineName = (device, i) => (device.description || `Line ${i + 1}`).replace(/sipup/ig, '').trim() || `Line ${i + 1}`;
     return `<div class="panel">
         <h2>Carrier lines</h2>
-        ${lines.map((device, i) => `<div class="listrow between"><div><strong><span class="dot ${device.healthy && device.registered ? 'green' : 'amber'}" style="margin-right:8px"></span>${esc(lineName(device, i))}</strong><small>${device.active_leases}/${device.max_concurrent} busy · ${device.provisioned_caller_id ? `fallback ${esc(device.provisioned_caller_id)}` : 'per-call spoofing'}</small></div>${chipFor(device.enabled ? (device.registered ? 'active' : 'offline') : 'banned')}</div>`).join('') || empty('No lines configured.')}
+        ${lines.map((device, i) => `<div class="listrow between"><div><strong><span class="dot ${device.healthy && device.registered ? 'green' : 'amber'}" style="margin-right:8px"></span>${esc(lineName(device, i))}</strong><small>${device.active_leases}/${device.max_concurrent} busy · ${device.provisioned_caller_id ? `fallback ${esc(callerDisplay(device.provisioned_caller_id))}` : 'per-call spoofing'}</small></div>${chipFor(device.enabled ? (device.registered ? 'active' : 'offline') : 'banned')}</div>`).join('') || empty('No lines configured.')}
         <div class="formrow" style="margin-top:10px"><button class="ghost small-btn" data-action="health-refresh">Refresh carrier health</button><button class="ghost small-btn" data-action="cdr-sync">Sync carrier CDR</button></div>
       </div>
       <div class="panel" style="margin-top:14px"><h2>Line provisioning</h2>
@@ -2551,7 +2542,7 @@ function adminContent() {
   }
   if (adminTab === 'calls') {
     return `<div class="panel"><div class="between"><h2>Active calls</h2><button class="ghost small-btn" data-action="admin-refresh">Refresh</button></div>
-      ${pagedTable('adminCalls', ['Caller ID', 'Destination', 'State', 'Line', 'Created', ''], d.activeCalls.map(c => [esc(c.caller_id), esc(c.destination), chipFor(c.state), esc(c.gateway_name || '—'), dateText(c.created_at), c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : btn('Terminate', 'terminate-call', 'danger', `data-id="${esc(c.id)}"`)]), 'No active calls.')}
+      ${pagedTable('adminCalls', ['Caller ID', 'Destination', 'State', 'Line', 'Created', ''], d.activeCalls.map(c => [esc(callerDisplay(c.caller_id)), esc(c.destination), chipFor(c.state), esc(c.gateway_name || '—'), dateText(c.created_at), c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : btn('Terminate', 'terminate-call', 'danger', `data-id="${esc(c.id)}"`)]), 'No active calls.')}
     </div>
     <div class="panel" style="margin-top:14px"><h2>Reconciliation attention</h2>
       ${pagedTable('adminMismatch', ['Caller ID', 'Destination', 'CDR', 'State', 'Seconds', 'Charge', ''], d.mismatches.map(c => [esc(c.caller_id), esc(c.destination), esc(c.reconciliation_status), chipFor(c.state), c.seconds ?? '—', `${fmtDtk(c.charge_milli || 0)} DTK`, c.state === 'review' ? btn('Resolve', 'resolve', '', `data-id="${esc(c.id)}"`) : '']), 'Nothing needs attention.')}
@@ -2760,7 +2751,7 @@ function openUserDetail(detail) {
       <button class="primary" data-action="adjust-user" data-id="${esc(u.id)}">Apply balance change</button>
     </div>
     ${detail.contacts.length ? `<div class="overline" style="margin-top:12px">Saved contacts / numbers</div><div class="small">${detail.contacts.slice(0, 10).map(c => `${esc(c.name)} · <span class="mono">${esc(c.number)}</span>`).join('<br>')}</div>` : ''}
-    ${detail.callerIds?.length ? `<div class="overline" style="margin-top:12px">Recent caller IDs</div><div class="small mono">${detail.callerIds.slice(0, 8).map(c => esc(c.caller_id)).join(' · ')}</div>` : ''}`);
+    ${detail.callerIds?.length ? `<div class="overline" style="margin-top:12px">Recent caller IDs</div><div class="small mono">${detail.callerIds.slice(0, 8).map(c => esc(callerDisplay(c.caller_id))).join(' · ')}</div>` : ''}`);
 }
 
 /* ---------------- profile ---------------- */
