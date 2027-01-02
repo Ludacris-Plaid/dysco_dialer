@@ -355,7 +355,7 @@ function onSessionEstablished(invite) {
       media.stopMonitor?.();
       media.stopMonitor = monitorCallAudio(pc, {
         mic: media.micStream, recoverInput: true,
-        play: () => { if (media.session === invite) attachRemoteAudio(invite); },
+        play: () => { if (media.session === invite) { attachRemoteAudio(invite); attachScopeStreams(); } },
         fail: reason => {
           if (media.session !== invite) return;
           media.ending = true; stopRingback();
@@ -486,10 +486,11 @@ async function attachScopeStreams() {
   if (!target || !media.session) return;
   const pc=media.session.sessionDescriptionHandler?.peerConnection;
   if(!pc)return;
-  const track=media.fx?.originalTrack || media.micStream?.getAudioTracks()[0] || localSender()?.track;
-  const local=track?new MediaStream([track]):null;
+  // IRIS follows the remote party, never the local microphone.
+  const remote=pc.getReceivers().map(r=>r.track).find(t=>t&&t.kind==='audio'&&t.readyState!=='ended');
+  const analyserStream=remote?new MediaStream([remote]):null;
   target.setAnalysisEnabled(voiceIndicators);
-  try{await target.attachStreams(local,null,media.toneContext?.state==='running'?media.toneContext:null);}
+  try{await target.attachStreams(analyserStream,null,media.toneContext?.state==='running'?media.toneContext:null);}
   catch{if(scope===target)target.detach();}
 }
 
@@ -1165,51 +1166,45 @@ function callScreen() {
       <div class="call-meta">
         <div class="small muted">Showing as <strong class="violet">${esc(c.caller_id)}</strong></div>
         <div class="timer" id="timer">${clock(callElapsed(c))}</div>
-        <div class="row wrap" style="justify-content:center">
-          <span id="call-status" class="chip ${active ? 'green' : 'amber'}">${esc(stateLabel(c.state))}</span>
-          <span id="est-charge" class="mono violet">≈ ${fmtDtk(projectedMilli(c, callElapsed(c)))} DTK</span>
-          <span id="next-charge" class="muted small"></span>
-        </div>
+        <div class="call-status-line"><span id="call-status" class="chip ${active ? 'green' : 'amber'}">${esc(stateLabel(c.state))}</span></div>
+        <div class="call-charge-row"><span id="est-charge" class="mono violet">≈ ${fmtDtk(projectedMilli(c, callElapsed(c)))} DTK</span><span id="next-charge" class="muted small"></span></div>
         <div class="small muted">Rate: ${fmtDtk(c.rate_milli_per_min)} DTK/min (${usd(c.rate_milli_per_min / 1000)}/min)</div>
         <div class="call-budget"><div class="between"><span>Estimated charge</span><b id="call-cost-usd">—</b></div><div class="between"><span>Authorized time remaining</span><b id="call-remaining">—</b></div><div class="call-budget-track"><i id="call-budget-bar"></i></div></div>
       </div>
     </div>
     <div class="panel">
-      <div class="between"><h2>IRIS · Voice stress analysis</h2><span class="chip cyan signal-live-chip">WAITING</span></div>
-      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live local microphone audio level and pitch variation"></canvas>
-      <div class="iris-readouts"><div><small>Mic level</small><b id="iris-level">—</b></div><div><small>Pitch</small><b class="iris-pitch">—</b></div><div><small>Pitch change</small><b class="iris-jitter">—</b></div></div>
-      <div class="between iris-control"><span id="iris-status" class="small muted">Waiting for local microphone</span><button class="subtle" data-action="toggle-voice-indicators" aria-pressed="${voiceIndicators}">${voiceIndicators?'Pause analysis':'Enable analysis'}</button></div>
-      <p class="iris-disclaimer">Acoustic indicators only. Microphone level and pitch changes do not establish stress, emotions or truthfulness.</p>
-      ${callClock ? '<details><summary>Call setup timing</summary><div class="small muted" id="setup-times"></div></details>' : ''}
+      <div class="between iris-head"><h2>IRIS · Remote voice analysis</h2><span class="chip cyan signal-live-chip">WAITING</span></div>
+      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live remote voice level and pitch variation"></canvas>
+      <div class="iris-readouts"><div><small>Remote level</small><b id="iris-level">—</b></div><div><small>Pitch</small><b class="iris-pitch">—</b></div><div><small>Pitch change</small><b class="iris-jitter">—</b></div></div>
+      <div class="iris-control"><span id="iris-status" class="small muted">Waiting for remote voice</span></div>
       <div class="between network-heading"><h2>Connection quality</h2><span id="network-quality" class="chip muted">Awaiting telemetry</span></div>
-      <div class="scope-metrics">
+      <div class="scope-metrics scope-metrics-six">
         <div class="panel metric"><div class="overline">Packets in</div><strong id="metric-energy">—</strong><small>Received audio</small></div>
+        <div class="panel metric"><div class="overline">Packets out</div><strong id="packets-out">—</strong><small>Sent audio</small></div>
         <div class="panel metric"><div class="overline">Latency</div><strong id="metric-rtt">—</strong><small>RTT ms</small></div>
         <div class="panel metric"><div class="overline">Packet loss</div><strong id="metric-loss">—</strong><small>Inbound %</small></div>
         <div class="panel metric"><div class="overline">Jitter</div><strong id="metric-jitter">—</strong><small>ms</small></div>
         <div class="panel metric"><div class="overline">Codec</div><strong id="metric-codec" style="font-size:16px">—</strong><small>Negotiated</small></div>
       </div>
-      <div class="between wrap">
-        <span class="small">Packets out <b id="packets-out">—</b></span>
-        <span class="small" id="audio-health" role="status">Checking audio…</span>
-        <button class="subtle" data-action="restore-mic" disabled>Restore mic</button>
-        <button class="subtle" data-action="enable-sound" id="enable-sound" ${media.remoteAudioBlocked?'':'hidden'}>Enable sound</button>
-      </div>
-      <div class="call-controls">
-        ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
-        ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || !config.live) ? 'disabled' : ''}`)}
-        ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!live) ? 'disabled' : ''}`)}
-        ${btn(fxActive() ? 'Voice FX ●' : 'Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!live) ? 'disabled' : ''}`)}
-        ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${(!live && !active) ? 'disabled' : ''}`)}
-        ${!config.live ? '' : btn('Media info', 'media-info', '', 'disabled title="Shown in the Signal Intelligence panel"')}
-      </div>
-      ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
-      <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
-      ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? keys('send-dtmf') : ''}${fxOpen ? `<div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
+      <div class="call-actions">
+        <div class="call-status-tools"><span class="small" id="audio-health" role="status">Checking audio…</span><button class="subtle" data-action="restore-mic" disabled>Restore mic</button><button class="subtle" data-action="enable-sound" id="enable-sound" ${media.remoteAudioBlocked?'':'hidden'}>Enable sound</button></div>
+        <div class="call-controls call-controls-main">
+          ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
+          ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || !config.live) ? 'disabled' : ''}`)}
+          ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${(!live && !active) ? 'disabled' : ''}`)}
+        </div>
+        <div class="call-controls call-controls-tools">
+          ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!live) ? 'disabled' : ''}`)}
+          ${btn(fxActive() ? 'Voice FX ●' : 'Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!live) ? 'disabled' : ''}`)}
+        </div>
+        ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? `<div class="overlay-head"><b>Keypad</b><button class="subtle" data-action="close-overlay">Done</button></div>${keys('send-dtmf')}` : ''}${fxOpen ? `<div class="overlay-head"><b>Voice FX</b><button class="subtle" data-action="close-overlay">Done</button></div><div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
         <label>Semitones <input id="fx-sem" type="range" min="-12" max="12" step="0.5" value="${fxSettings.semitones}"></label>
         <label>Gain <input id="fx-gain" type="range" min="0.2" max="3" step="0.05" value="${fxSettings.gain}"></label>
         <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
       </div>` : ''}</div>` : ''}
+        ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
+        <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
+      </div>
     </div>
   </div>`;
 }
@@ -1259,10 +1254,8 @@ function updateIrisReadouts() {
   show('#iris-level',reading?`${reading.dbfs.toFixed(1)} dBFS`:'—');
   show('.iris-pitch',reading?.pitch!=null?`${reading.pitch} Hz`:'—');
   show('.iris-jitter',reading&&scope.variation!=null?`${scope.variation.toFixed(1)}%`:'—');
-  show('#iris-status',!voiceIndicators?'Analysis paused':reading?(reading.clipping?'Mic clipping detected':'Local mic · acoustic data only'):'Waiting for local microphone');
-  const toggle=document.querySelector('[data-action="toggle-voice-indicators"]');
-  if(toggle){toggle.textContent=voiceIndicators?'Pause analysis':'Enable analysis';toggle.setAttribute('aria-pressed',String(voiceIndicators));}
-  show('.signal-live-chip',reading?'MIC LIVE':voiceIndicators?'WAITING':'PAUSED');
+  show('#iris-status',reading?(reading.clipping?'Remote voice clipping detected':'Remote voice · acoustic data only'):'Waiting for remote voice');
+  show('.signal-live-chip',reading?'REMOTE LIVE':'WAITING');
 }
 function updateReturnDock(){
   const el=$('call-return');if(!el)return;
@@ -1281,12 +1274,6 @@ function updateCallView() {
   if (awaiting && !media.earlyAudio) startRingback();
   else stopRingback();
   const timer = $('timer'); if (timer) timer.textContent = clock(callElapsed(current));
-  const times = $('setup-times');
-  if (times && callClock) {
-    if (current.state === 'ringing') callClock.mark('Ringing');
-    if (current.state === 'connected') callClock.mark('Connected');
-    times.textContent = callClock.summary();
-  }
   const status = $('call-status');
   if (status) { status.textContent = stateLabel(current.state); status.className = `chip ${active ? 'green' : 'amber'}`; }
   const est = $('est-charge');
@@ -2820,7 +2807,7 @@ document.addEventListener('click', async e => {
       case 'quick-destinations': openQuickDestinations(); break;
       case 'set-country': {const prefix=selectDialingPrefix(v);if(prefix){dialerDestination=prefix;activeField='destination';$('modal').close();updateDestinationDisplay();updateActiveField();syncStartButton();}break;}
       case 'select-destination': {if(validDestinationNumber(v)){dialerDestination=destinationDraft(v);activeField='destination';$('modal').close();if(videoMode){videoMode=false;render();}else{updateDestinationDisplay();updateActiveField();syncStartButton();}}break;}
-      case 'toggle-voice-indicators': voiceIndicators=!voiceIndicators;scope?.setAnalysisEnabled(voiceIndicators);updateIrisReadouts();break;
+      case 'close-overlay': dtmfOpen=false; fxOpen=false; render(); break;
       case 'key': pressKey(v); break;
       case 'backspace': backspaceKey(); break;
       case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); onCallerChanged(); } syncStartButton(); break;

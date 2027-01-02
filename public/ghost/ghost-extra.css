@@ -534,3 +534,40 @@ footer nav button{flex:0 0 auto}
 /* Mobile zoom / rotation hardening */
 html,body{touch-action:manipulation;overscroll-behavior:none;-webkit-text-size-adjust:100%;overflow-x:hidden}
 button,input,select,textarea,.key,.dial-input{touch-action:manipulation}
+
+/* Active call deck: status rhythm, six-up telemetry, inline tool trays */
+body.call-page .call-meta{gap:6px}
+body.call-page .call-status-line{display:flex;justify-content:center;width:100%;min-width:0}
+body.call-page .call-status-line .chip{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.call-page .call-charge-row{display:flex;align-items:baseline;justify-content:center;gap:10px;flex-wrap:nowrap;min-width:0}
+body.call-page .call-charge-row #est-charge{font-size:13px}
+body.call-page .call-charge-row #next-charge{font-size:9px;white-space:nowrap}
+body.call-page .iris-head h2{font-size:13px}
+body.call-page .iris-control{justify-content:center;text-align:center;margin:2px 0 6px}
+body.call-page .iris-readouts{margin-top:2px}
+body.call-page .scope-metrics-six{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+body.call-page .scope-metrics-six .metric{padding:6px 7px;min-width:0}
+body.call-page .scope-metrics-six .metric strong{font-size:13px}
+body.call-page .call-actions{display:grid;gap:8px;margin-top:8px}
+body.call-page .call-status-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:2px 2px 0}
+body.call-page .call-status-tools .small{flex:1 1 100%;text-align:center;font-size:9px;letter-spacing:.2px}
+body.call-page .call-status-tools .subtle{flex:1 1 auto;min-height:30px;font-size:10px}
+body.call-page .call-controls-main{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0}
+body.call-page .call-controls-tools{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0}
+body.call-page .call-controls-main button,body.call-page .call-controls-tools button{min-height:40px;border-radius:9px}
+body.call-page .call-controls-tools button[aria-pressed="true"]{border-color:var(--cyan);color:#d9fffb;background:rgba(20,64,66,.55);box-shadow:0 0 16px rgba(103,223,217,.18)}
+body.call-page .call-overlays{position:static;left:auto;right:auto;bottom:auto;z-index:auto;max-height:32dvh;overflow:auto;margin:0;padding:9px 10px;border:1px solid #4a3a5e;border-radius:11px;background:rgba(11,10,18,.94);box-shadow:inset 0 1px #ffffff0a}
+body.call-page .overlay-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
+body.call-page .overlay-head b{font:10px var(--mono);letter-spacing:1.1px;text-transform:uppercase;color:#dcd4ee}
+body.call-page .overlay-head .subtle{min-height:28px;font-size:9px;padding:3px 9px}
+body.call-page .call-overlays .keypad{margin:0}
+body.call-page .call-overlays .fx-presets{grid-template-columns:repeat(3,minmax(0,1fr))}
+body.call-page .call-actions .danger.wide{margin-top:0}
+@media (max-width:500px),(max-height:720px){
+  body.call-page .scope-metrics-six{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+  body.call-page .scope-metrics-six .metric{padding:5px 5px}
+  body.call-page .scope-metrics-six .metric strong{font-size:12px}
+  body.call-page .scope-metrics-six .metric .overline{font-size:7.5px;letter-spacing:.5px}
+  body.call-page .call-controls-main button,body.call-page .call-controls-tools button{min-height:38px;font-size:10.5px}
+  body.call-page .call-overlays{max-height:30dvh}
+}
