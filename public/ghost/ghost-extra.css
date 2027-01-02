@@ -571,3 +571,20 @@ body.call-page .call-actions .danger.wide{margin-top:0}
   body.call-page .call-controls-main button,body.call-page .call-controls-tools button{min-height:38px;font-size:10.5px}
   body.call-page .call-overlays{max-height:30dvh}
 }
+
+/* Keep END reachable at every scroll position */
+body.call-page #end{
+  position:fixed!important;
+  left:50%!important;
+  right:auto!important;
+  bottom:max(12px,env(safe-area-inset-bottom))!important;
+  transform:translateX(-50%)!important;
+  width:min(calc(100% - 24px),496px)!important;
+  z-index:40!important;
+  margin:0!important;
+  border-radius:14px!important;
+  box-shadow:0 12px 30px #000c,0 0 0 1px #ffffff12,0 0 26px #9d5dff33!important;
+}
+body.call-page main{padding-bottom:calc(82px + env(safe-area-inset-bottom))!important}
+body.call-page .active-call{padding-bottom:calc(70px + env(safe-area-inset-bottom))!important}
+body.call-page .call-overlays{margin-bottom:4px}
