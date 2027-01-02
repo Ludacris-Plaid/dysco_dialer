@@ -3515,6 +3515,8 @@ async function boot() {
     ambient.setEnabled(ambient.enabled);
     const refreshAmbient = () => {
       if (!ambient) return;
+      const canvas = $('ambient');
+      if (canvas) { canvas.style.width = '100%'; canvas.style.height = '100%'; canvas.width = Math.max(1, Math.round((window.visualViewport?.width || window.innerWidth || 1) * Math.min(devicePixelRatio || 1, 1.75))); canvas.height = Math.max(1, Math.round((window.visualViewport?.height || window.innerHeight || 1) * Math.min(devicePixelRatio || 1, 1.75))); }
       ambient.resize();
       if (ambient.enabled && !document.hidden) ambient.draw();
     };
