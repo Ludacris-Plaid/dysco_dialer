@@ -1952,7 +1952,7 @@ export function createRepository(pool, config) {
     return withTransaction(pool, async client => {
       const job = (await client.query('select id from script_jobs where id=$1 and user_id=$2 and tenant_id=$3', [jobId, user.id, user.tenant_id])).rows[0];
       if (!job) throw httpError('Script not found', 404);
-      await client.query('update script_versions set selected=(id=$3),updated_at=now() where job_id=$1 and (id=$3 or selected)', [jobId, versionId, versionId]);
+      await client.query('update script_versions set selected=(id=$2),updated_at=now() where job_id=$1 and (id=$2 or selected)', [jobId, versionId]);
       return (await client.query('select * from script_versions where job_id=$1 order by variant', [jobId])).rows;
     });
   }
