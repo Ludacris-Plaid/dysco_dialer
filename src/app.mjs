@@ -591,7 +591,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       if (provider.eventsReady && !provider.eventsReady()) throw httpError('Voice service reconnecting. Try again shortly.', 503);
       const body = await readBody(req);
       const call = await repo.reserveCall(user, {
-        callerId: body.callerId, destination: body.destination, voiceUsername: body.voiceUsername, idempotencyKey: body.idempotencyKey
+        callerId: body.callerId, destination: body.destination, voiceUsername: body.voiceUsername, idempotencyKey: body.idempotencyKey, maxSeconds: body.maxSeconds
       });
       if (!call.duplicate) onCallQueued?.();
       return sendJson(res, call.duplicate ? 200 : 201, { call: publicCall(call), duplicate: call.duplicate });

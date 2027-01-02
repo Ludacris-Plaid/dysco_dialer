@@ -4,7 +4,7 @@ import '/ghost/audio.js?v=20270102d';
 import { affordableTalkSeconds, callBudget, readCallNetwork, networkQuality } from '/call-insights.js';
 import { DIALING_REGIONS, dialingRegion, selectDialingPrefix } from '/dialing-regions.js';
 import { DEFAULT_DESTINATION, destinationDraft, formatDestination, appendDestinationDigit, deleteDestinationDigit, isDestinationEmpty, validDestinationNumber } from '/phone-number.js';
-import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102o';
+import { openUserGuide, closeUserGuide } from '/user-guide.js?v=20270102p';
 import { toPcm48k, pcmToFloat, playbackStart } from '/cloud-audio.js';
 import { bill as voiceBill } from '/voice-billing.js';
 import { resolveApiBase, requestJson } from '/api-client.js';
@@ -48,15 +48,16 @@ let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = nul
 let adminUsersQuery = { q: '', status: '', tier: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
 let cnamPreviewName = null;
-let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0, mix: 0.72 };
+let muted = false, held = false, dtmfOpen = false, fxOpen = false, volumeOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0, mix: 0.72 };
 const AUDIO_PREFS_KEY = 'dysco-audio-prefs-v1';
-let micVolume = 1, speakerVolume = 1, cnamEnabled = true;
+let micVolume = 1, speakerVolume = 1, cnamEnabled = true, callAuthMinutes = 10;
 try {
   const saved = JSON.parse(localStorage.getItem(AUDIO_PREFS_KEY) || 'null');
   if (saved && typeof saved === 'object') {
     micVolume = Math.max(0, Math.min(2, Number(saved.micVolume ?? 1)));
     speakerVolume = Math.max(0, Math.min(1, Number(saved.speakerVolume ?? 1)));
     cnamEnabled = saved.cnamEnabled !== false;
+    callAuthMinutes = Math.max(1, Math.min(60, Number(saved.callAuthMinutes ?? 10)));
   }
 } catch {}
 let audioOutputs = [], audioOutputId = '';
@@ -89,6 +90,8 @@ let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
 let signalSnapshot = null;
 let voiceIndicators = true;
+let irisMode = 'remote';
+try { if (localStorage.getItem('dysco-iris-mode') === 'fx') irisMode = 'fx'; } catch {}
 let avatarObjectUrl = null, avatarFor = null;
 const CNAM_STORE_KEY = 'dysco-cnam-v3';
 const CNAM_TTL_NAME = 7 * 24 * 3600e3, CNAM_TTL_UNLISTED = 24 * 3600e3;
@@ -115,7 +118,7 @@ function toast(message) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3400);
 }
 function saveAudioPrefs() {
-  try { localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify({ micVolume, speakerVolume, cnamEnabled })); } catch {}
+  try { localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify({ micVolume, speakerVolume, cnamEnabled, callAuthMinutes })); } catch {}
 }
 function applyAudioPrefs() {
   const audio = $('remote-audio');
@@ -503,9 +506,11 @@ async function attachScopeStreams() {
   if (!target || !media.session) return;
   const pc=media.session.sessionDescriptionHandler?.peerConnection;
   if(!pc)return;
-  // IRIS follows the remote party, never the local microphone.
+  // Remote mode follows the receiver; FX mode follows the processed sender.
+  const remote=pc.getReceivers().map(r=>r.track).find(t=>t&&t.kind==='audio'&&t.readyState!=='ended');
   const outgoing=media.fx?.processedTrack || pc.getSenders().map(s=>s.track).find(t=>t&&t.kind==='audio'&&t.readyState!=='ended') || media.micStream?.getAudioTracks()[0];
-  const analyserStream=outgoing?new MediaStream([outgoing]):null;
+  const chosen=irisMode==='fx'?outgoing:remote;
+  const analyserStream=chosen?new MediaStream([chosen]):null;
   target.setAnalysisEnabled(voiceIndicators);
   try{await target.attachStreams(analyserStream,null,media.toneContext?.state==='running'?media.toneContext:null);}
   catch{if(scope===target)target.detach();}
@@ -1200,10 +1205,11 @@ function callScreen() {
       </div>
     </div>
     <div class="panel">
-      <div class="between iris-head"><h2>IRIS · Outgoing FX monitor</h2><span class="chip cyan signal-live-chip">DRY</span></div>
-      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live outgoing voice and effect monitor"></canvas>
-      <div class="iris-readouts"><div><small>Input level</small><b id="iris-level">—</b></div><div><small>FX pitch</small><b class="iris-pitch">—</b></div><div><small>Wet mix</small><b class="iris-jitter">—</b></div></div>
-      <div class="iris-control"><span id="iris-status" class="small muted">Waiting for outgoing voice</span></div>
+      <div class="between iris-head"><h2 id="iris-title">IRIS · Remote voice</h2><span class="chip cyan signal-live-chip">WAITING</span></div>
+      <div class="iris-mode" role="group" aria-label="IRIS source"><button class="subtle" data-action="iris-mode" data-value="remote" aria-pressed="${irisMode==='remote'}">Remote</button><button class="subtle" data-action="iris-mode" data-value="fx" aria-pressed="${irisMode==='fx'}">My FX</button></div>
+      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live voice and pitch analysis"></canvas>
+      <div class="iris-readouts"><div><small id="iris-label-level">Remote level</small><b id="iris-level">—</b></div><div><small id="iris-label-pitch">Pitch</small><b class="iris-pitch">—</b></div><div><small id="iris-label-jitter">Pitch change</small><b class="iris-jitter">—</b></div></div>
+      <div class="iris-control"><span id="iris-status" class="small muted">Waiting for remote voice</span></div>
       <div class="between network-heading"><h2>Connection quality</h2><span id="network-quality" class="chip muted">Awaiting telemetry</span></div>
       <div class="scope-metrics scope-metrics-six">
         <div class="panel metric"><div class="overline">Packets in</div><strong id="metric-energy">—</strong><small>Received audio</small></div>
@@ -1218,13 +1224,13 @@ function callScreen() {
         <div class="call-controls call-controls-main">
           ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
           ${btn(held ? 'Resume' : 'Hold', 'hold', '', `aria-pressed="${held}" ${(!active || !config.live) ? 'disabled' : ''}`)}
-          ${btn('Speaker', 'speaker', '', `aria-pressed="false" ${(!live && !active) ? 'disabled' : ''}`)}
+          ${btn('Volume', 'volume', '', `aria-pressed="${volumeOpen}" ${(!live && !active) ? 'disabled' : ''}`)}
         </div>
         <div class="call-controls call-controls-tools">
           ${btn('Keypad', 'dtmf', '', `aria-pressed="${dtmfOpen}" ${(!live) ? 'disabled' : ''}`)}
           ${btn(fxActive() ? 'Voice FX ●' : 'Voice FX', 'fx', '', `aria-pressed="${fxOpen}" ${(!live) ? 'disabled' : ''}`)}
         </div>
-        ${dtmfOpen || fxOpen ? `<div class="call-overlays">${dtmfOpen ? `<div class="overlay-head"><b>Keypad</b><button class="subtle" data-action="close-overlay">Done</button></div>${keys('send-dtmf')}` : ''}${fxOpen ? `<div class="overlay-head"><b>Voice FX</b><button class="subtle" data-action="close-overlay">Done</button></div><div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="monster">Monster</button><button class="subtle" data-action="fx-preset" data-value="alien">Alien</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
+        ${dtmfOpen || fxOpen || volumeOpen ? `<div class="call-overlays">${dtmfOpen ? `<div class="overlay-head"><b>Keypad</b><button class="subtle" data-action="close-overlay">Done</button></div>${keys('send-dtmf')}` : ''}${volumeOpen ? `<div class="overlay-head"><b>Call volume</b><button class="subtle" data-action="close-overlay">Done</button></div><div class="volume-tray"><label for="call-mic">Microphone <output id="call-mic-out">${Math.round(micVolume*100)}%</output><input id="call-mic" type="range" min="0" max="2" step="0.05" value="${micVolume}"></label><label for="call-speaker">Speaker <output id="call-speaker-out">${Math.round(speakerVolume*100)}%</output><input id="call-speaker" type="range" min="0" max="1" step="0.05" value="${speakerVolume}"></label></div>` : ''}${fxOpen ? `<div class="overlay-head"><b>Voice FX</b><button class="subtle" data-action="close-overlay">Done</button></div><div class="fx-grid"><div class="fx-presets"><button class="subtle" data-action="fx-preset" data-value="clean">Clean</button><button class="subtle" data-action="fx-preset" data-value="deep">Deep</button><button class="subtle" data-action="fx-preset" data-value="bright">Bright</button><button class="subtle" data-action="fx-preset" data-value="robot">Robot</button><button class="subtle" data-action="fx-preset" data-value="monster">Monster</button><button class="subtle" data-action="fx-preset" data-value="alien">Alien</button><button class="subtle" data-action="fx-preset" data-value="reset">Reset</button></div>
         <label>Pitch <input id="fx-sem" type="range" min="-24" max="24" step="0.5" value="${fxSettings.semitones}"></label>
         <label>Gain <input id="fx-gain" type="range" min="0.1" max="5" step="0.05" value="${fxSettings.gain}"></label>
         <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
@@ -1281,12 +1287,24 @@ function postCallScreen() {
 function updateIrisReadouts() {
   const reading=scope?.canMeasure() ? scope.reading : null;
   const show=(selector,value)=>{const el=document.querySelector(selector);if(el)el.textContent=value;};
+  const fxView=irisMode==='fx';
+  show('#iris-title',fxView?'IRIS · Outgoing FX':'IRIS · Remote voice');
+  show('#iris-label-level',fxView?'Input level':'Remote level');
+  show('#iris-label-pitch',fxView?'FX pitch':'Pitch');
+  show('#iris-label-jitter',fxView?'Wet mix':'Pitch change');
   show('#iris-level',reading?`${reading.dbfs.toFixed(1)} dBFS`:'—');
-  const shift=Number(fxSettings.semitones||0);
-  show('.iris-pitch',`${shift>0?'+':''}${shift.toFixed(1)} st`);
-  show('.iris-jitter',`${Math.round(Math.max(0,Math.min(1,Number(fxSettings.mix??0.72)))*100)}% wet`);
-  show('#iris-status',!fxActive()?'Outgoing voice · dry':reading?'Outgoing voice · effect monitor':'Waiting for outgoing voice');
-  show('.signal-live-chip',fxActive()?'FX LIVE':'DRY');
+  if (fxView) {
+    const shift=Number(fxSettings.semitones||0);
+    show('.iris-pitch',`${shift>0?'+':''}${shift.toFixed(1)} st`);
+    show('.iris-jitter',`${Math.round(Math.max(0,Math.min(1,Number(fxSettings.mix??0.72)))*100)}% wet`);
+    show('#iris-status',!fxActive()?'Outgoing voice · dry':reading?'Outgoing voice · effect monitor':'Waiting for outgoing voice');
+    show('.signal-live-chip',fxActive()?'FX LIVE':'DRY');
+  } else {
+    show('.iris-pitch',reading?.pitch!=null?`${reading.pitch} Hz`:'—');
+    show('.iris-jitter',reading&&scope.variation!=null?`${scope.variation.toFixed(1)}%`:'—');
+    show('#iris-status',reading?'Remote voice · acoustic data only':'Waiting for remote voice');
+    show('.signal-live-chip',reading?'REMOTE LIVE':'WAITING');
+  }
 }
 function updateReturnDock(){
   const el=$('call-return');if(!el)return;
@@ -1326,7 +1344,7 @@ function updateCallView() {
   ctl('hold', active && !mock, held ? 'Resume' : 'Hold', held);
   ctl('dtmf', live, 'Keypad', dtmfOpen);
   ctl('fx', live, fxActive() ? 'Voice FX ●' : 'Voice FX', fxOpen);
-  ctl('speaker', live || active, audioOutputId && audioOutputs.length ? `Speaker · ${audioOutputs.find(d => d.deviceId === audioOutputId)?.label?.slice(0, 14) || 'out'}` : 'Speaker', false);
+  ctl('volume', live || active, 'Volume', volumeOpen);
   const budget=callBudget(current,callElapsed(current));
   const remaining=$('call-remaining');if(remaining)remaining.textContent=budget.remaining==null?'—':clock(budget.remaining);
   const charge=$('call-cost-usd');if(charge)charge.textContent=usd(budget.charge/1000);
@@ -1902,14 +1920,14 @@ async function startCall() {
     localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId));
     if (config.live && (!media.registered || !media.ua?.isConnected())) throw Error('SIP connection dropped before dialing');
     const pending = requestKey(caller, destination);
-    const result = await api('/calls', { callerId: caller, destination, voiceUsername: config.live ? media.voiceUsername : undefined, idempotencyKey: pending.key });
+    const result = await api('/calls', { callerId: caller, destination, voiceUsername: config.live ? media.voiceUsername : undefined, idempotencyKey: pending.key, maxSeconds: Math.round(callAuthMinutes * 60) });
     sessionStorage.removeItem('dysco-call-request');
     clearTimeout(postCallTimer); postCall = null; postCallTimer = null;
     signalSnapshot = null;
     callClock?.mark('Reserved');
     current = result.call;
     if (media.answerError && !current.ended_at) api(`/calls/${current.id}/end`, {}).catch(() => {});
-    summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
+    summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false; volumeOpen = false;
     ambient?.setMode('active');
     document.body.classList.add('call-enter');
     clearTimeout(callEnterTimer);
@@ -1975,7 +1993,7 @@ async function handleCallEnded(call) {
   clearInterval(pollTimer); pollTimer = null;
   await closeMediaSession();
   if (scope) { scope.destroy(); scope = null; }
-  summary = call; current = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
+  summary = call; current = null; muted = false; held = false; dtmfOpen = false; fxOpen = false; volumeOpen = false;
   const audio = $('remote-audio'); if (audio) audio.muted = false;
   ambient?.setMode('idle');
   await Promise.allSettled([refreshMe(), refreshCalls()]);
@@ -2750,6 +2768,7 @@ function profileView() {
         <h2>Calling options</h2>
         <div class="pref-row"><label for="pref-mic">Microphone volume</label><input id="pref-mic" type="range" min="0" max="2" step="0.05" value="${micVolume}"><output id="pref-mic-out">${Math.round(micVolume*100)}%</output></div>
         <div class="pref-row"><label for="pref-speaker">Speaker volume</label><input id="pref-speaker" type="range" min="0" max="1" step="0.05" value="${speakerVolume}"><output id="pref-speaker-out">${Math.round(speakerVolume*100)}%</output></div>
+        <div class="pref-row"><label for="pref-duration">Call authorization</label><select id="pref-duration">${[1,5,10,15,30,45,60].map(m=>`<option value="${m}" ${Number(callAuthMinutes)===m?'selected':''}>${m} min</option>`).join('')}</select><output id="pref-duration-out">${Number(callAuthMinutes)} min</output></div>
         <label class="listrow between pref-toggle"><span><b>CNAM caller lookup</b><small class="muted">Resolve names for destination numbers when available.</small></span><input id="pref-cnam" type="checkbox" ${cnamEnabled?'checked':''}></label>
         <p class="mini-note">These settings stay on this device. Volume changes apply to the next call; speaker volume also applies live.</p>
       </div>
@@ -2846,6 +2865,23 @@ document.addEventListener('input', e => {
     saveAudioPrefs();
     applyAudioPrefs();
   }
+  if (e.target.id === 'pref-duration') {
+    callAuthMinutes = Math.max(1, Math.min(60, Number(e.target.value) || 10));
+    const out = $('pref-duration-out'); if (out) out.textContent = Number(callAuthMinutes) + ' min';
+    saveAudioPrefs();
+  }
+  if (e.target.id === 'call-mic') {
+    micVolume = Math.max(0, Math.min(2, Number(e.target.value) || 0));
+    const out = $('call-mic-out'); if (out) out.textContent = Math.round(micVolume * 100) + '%';
+    saveAudioPrefs();
+    if (media.session) applyFxSettings().catch(() => {});
+  }
+  if (e.target.id === 'call-speaker') {
+    speakerVolume = Math.max(0, Math.min(1, Number(e.target.value) || 0));
+    const out = $('call-speaker-out'); if (out) out.textContent = Math.round(speakerVolume * 100) + '%';
+    saveAudioPrefs();
+    applyAudioPrefs();
+  }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'pref-cnam') {
@@ -2874,18 +2910,20 @@ document.addEventListener('click', async e => {
       case 'quick-destinations': openQuickDestinations(); break;
       case 'set-country': {const prefix=selectDialingPrefix(v);if(prefix){dialerDestination=prefix;activeField='destination';$('modal').close();updateDestinationDisplay();updateActiveField();syncStartButton();}break;}
       case 'select-destination': {if(validDestinationNumber(v)){dialerDestination=destinationDraft(v);activeField='destination';$('modal').close();if(videoMode){videoMode=false;render();}else{updateDestinationDisplay();updateActiveField();syncStartButton();}}break;}
-      case 'close-overlay': dtmfOpen=false; fxOpen=false; render(); break;
+      case 'close-overlay': dtmfOpen=false; fxOpen=false; volumeOpen=false; render(); break;
+      case 'iris-mode': irisMode = v === 'fx' ? 'fx' : 'remote'; try { localStorage.setItem('dysco-iris-mode', irisMode); } catch {} attachScopeStreams(); updateIrisReadouts(); render(); break;
       case 'key': pressKey(v); break;
       case 'backspace': backspaceKey(); break;
       case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); onCallerChanged(); } syncStartButton(); break;
       case 'call': await startCall(); break;
       case 'end': await endCall(); break;
+      case 'volume': volumeOpen = !volumeOpen; if (volumeOpen) { dtmfOpen = false; fxOpen = false; } render(); break;
       case 'restore-mic': await media.uplink?.tick(true); break;
       case 'enable-sound': retryRemoteAudio(); break;
       case 'mute': toggleMute(); break;
       case 'hold': toggleHold(); break;
-      case 'dtmf': dtmfOpen = !dtmfOpen; if (dtmfOpen) fxOpen = false; render(); break;
-      case 'fx': fxOpen = !fxOpen; if (fxOpen) dtmfOpen = false; render();  break;
+      case 'dtmf': dtmfOpen = !dtmfOpen; if (dtmfOpen) { fxOpen = false; volumeOpen = false; } render(); break;
+      case 'fx': fxOpen = !fxOpen; if (fxOpen) { dtmfOpen = false; volumeOpen = false; } render();  break;
       case 'fx-preset': applyFxPreset(v); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;

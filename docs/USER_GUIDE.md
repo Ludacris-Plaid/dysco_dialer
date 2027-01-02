@@ -58,6 +58,7 @@ Heavy drive or ring reduces intelligibility. Start around 50–70% wet.
 
 - **Microphone volume** `0–200%`, applied through the FX input gain.
 - **Speaker volume** `0–100%`, applied live to remote playback.
+- **Call authorization** `1–60 min`; credit is reserved against the selected limit, capped by balance and the server maximum.
 - **CNAM caller lookup** on/off.
 - Preferences persist on the device.
 

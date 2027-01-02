@@ -16,7 +16,7 @@ The product guide inside the app is the authoritative walkthrough. It includes a
 - **Wallet and crypto checkout** through NOWPayments with signed reconciliation.
 - **Call history, receipts, contacts and recordings** with save/export controls.
 - **KYC Studio** experimental cloud Android workspace, clearly labelled and warned.
-- **Profile calling options**: microphone volume, speaker volume and CNAM toggle.
+- **Profile calling options**: microphone volume, speaker volume, call authorization up to 60 minutes and CNAM toggle.
 - **Owner administration** for users, lines, rates, orders and service health.
 
 ## Current production topology

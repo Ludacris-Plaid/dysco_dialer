@@ -29,7 +29,7 @@ export function publicCall(call) {
 const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const USER_STATUSES = ['active', 'suspended', 'banned', 'deleted'];
 const TENANT_TIERS = ['customer', 'vip', 'tester'];
-const TIER_MAX_SECONDS = { tester: 180, customer: 600, vip: 1800 };
+const TIER_MAX_SECONDS = { tester: 1800, customer: 3600, vip: 3600 };
 const VIDEO_TIER_SECONDS = { tester: 900, customer: 3600, vip: 10800 };
 const VIDEO_TIERS = ['customer', 'vip', 'tester'];
 const VIDEO_APPS = ['telegram', 'whatsapp', 'signal', 'meet', 'zoom', 'discord', 'browser', 'other'];
@@ -210,7 +210,7 @@ export function createRepository(pool, config) {
     return row;
   }
 
-  async function reserveCall(user, { callerId: callerInput, destination: destinationInput, voiceUsername: requestedVoice = null, idempotencyKey }) {
+  async function reserveCall(user, { callerId: callerInput, destination: destinationInput, voiceUsername: requestedVoice = null, idempotencyKey, maxSeconds: requestedMaxSeconds = null }) {
     const callerId = normalizeCallerId(callerInput);
     const destination = normalizeNumber(destinationInput);
     if (!idempotencyKey || !/^[\w.:-]{8,100}$/.test(idempotencyKey)) throw httpError('Valid idempotency key required', 400);
@@ -245,7 +245,10 @@ export function createRepository(pool, config) {
       const rate = await findRate(destination, client);
       if (!rate) throw httpError('Destination unavailable', 400);
       const available = wallet.balance_milli - wallet.reserved_milli;
-      const seconds = tierMaxSeconds(user.tenant_tier, maxSeconds(rate.milli_per_min, available, config.maxCallSeconds));
+      const wanted = Number(requestedMaxSeconds);
+      const requested = Number.isInteger(wanted) && wanted >= 60 && wanted <= 3600 ? wanted : null;
+      const affordable = maxSeconds(rate.milli_per_min, available, config.maxCallSeconds);
+      const seconds = tierMaxSeconds(user.tenant_tier, requested ? Math.min(affordable, requested) : affordable);
       if (seconds < 1) throw httpError('Insufficient credits', 402);
       const hold = bill(rate.milli_per_min, seconds);
       if (hold > available) throw httpError('Insufficient credits', 402);

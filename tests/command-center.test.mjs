@@ -59,7 +59,7 @@ test('international picker keeps shared country codes accurate and permits manua
 test('frontend exposes acoustic controls, no simulated stress readouts or transmitted acoustic values',()=>{
   const app=readFileSync('public/ghost/app.js','utf8');
   const scope=readFileSync('public/ghost/audio.js','utf8');
-  assert.match(app,/IRIS · Outgoing FX monitor/);
+  assert.match(app,/IRIS · Remote voice/);
   assert.doesNotMatch(app,/do not establish stress, emotions or truthfulness/);
   assert.doesNotMatch(app,/toggle-voice-indicators/);
   assert.match(app,/signalSnapshot=Object.fromEntries\(Object.entries\(m\).filter/);

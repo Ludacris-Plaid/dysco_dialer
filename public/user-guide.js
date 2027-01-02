@@ -67,8 +67,8 @@ export function guideChapters({cloudEnabled=false,meterConfigured=false,admin=fa
     ],note:cloudNotice+' Loading, sign-in, ringing and idle time are not billable call time.'},
     {key:'profile',icon:'07',label:'Profile',title:'Calling options and account',intro:'Profile holds the device-level call settings and the destructive session action.',steps:[
       ['1','Volume','Microphone volume runs from 0–200% and is applied through the FX input gain. Speaker volume runs from 0–100% and applies live.'],
-      ['2','CNAM lookup','Toggle caller-name lookup on or off. When off, no lookup request is sent and the dialer reports cnam off.'],
-      ['3','Sign out','Sign out of this session sits at the very bottom of Profile, styled as destructive and protected by a confirmation dialog.']
+      ['2','Call authorization','Choose how long a call may run, from 1 to 60 minutes. Dysco reserves credit against that limit and the selected duration is capped by available balance and the server limit.'],
+      ['3','CNAM and sign-out','Toggle caller-name lookup on or off. Sign out of this session sits at the very bottom of Profile, styled as destructive and protected by a confirmation dialog.']
     ],note:'These preferences stay on this device. Signing out ends any active call but keeps your account, credits and history.'},
     {key:'wallet',icon:'08',label:'Wallet',title:'Credits and invoices',intro:'Calling credit is prepaid; calls reserve credit before connecting.',steps:[
       ['1','Choose a pack','Open Wallet, pick a credit pack and review the amount, currency and any advertised bonus.'],
