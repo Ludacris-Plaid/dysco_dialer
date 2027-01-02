@@ -848,3 +848,12 @@ body.keyboard-open footer{display:none!important}
 
 /* Edited-since-attachment indicator */
 .script-edited-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#ffd166;box-shadow:0 0 9px #ffd16688;display:inline-block}
+
+/* Script in Reader banner as a real button */
+.attached-script{padding:7px 8px;border-color:#604684;background:linear-gradient(145deg,#261b3b,#151724);box-shadow:0 6px 16px #0005,inset 0 1px #ffffff10}
+.attached-script:active{transform:scale(.99)}
+.attached-open-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 8px;border:1px solid #8f68c4;border-radius:7px;background:linear-gradient(145deg,#4b3170,#2c2044);color:#f1e3ff;box-shadow:0 0 12px #a56af52b,inset 0 1px #ffffff20;flex:0 0 auto}
+.attached-open-btn .overline{font-size:8px;letter-spacing:.7px;color:#f1e3ff}
+.attached-open-arrow{font-size:11px;color:#67dfd9;line-height:1}
+.attached-script b{font-size:11px}
+.attached-script .script-edited-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#ffd166;box-shadow:0 0 9px #ffd16688;display:inline-block}

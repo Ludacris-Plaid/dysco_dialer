@@ -85,7 +85,7 @@ let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
 let filter = '', range = 'all';
 let videoMode = false, videoSession = null, videoModels = [], videoVoices = [], videoPoll = null;
-let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '', pressure: 'normal' }, scriptAttachments = [], scriptJob = null, scriptVersions = [], scriptBusy = false, scriptThirdBusy = false, scriptThirdFeedback = '', scriptMaxBusy = '', scriptPoll = null, scriptEditBody = '', scriptRequestKey = '', scriptAutosaveTimer = null;
+let scriptMode = false, scriptDraft = { context: '', outcome: '', details: '', pressure: 'normal' }, scriptAttachments = [], scriptJob = null, scriptVersions = [], scriptBusy = false, scriptThirdBusy = false, scriptThirdFeedback = '', scriptMaxBusy = '', scriptPoll = null, scriptEditBody = '', scriptRequestKey = '', scriptAutosaveTimer = null, scriptAttachedAt = Number(localStorage.getItem('dysco-script-attached-at') || 0);
 let videoPresets = [], videoPresetKey = 'telegram';
 let videoSheet = '';
 let studioFaceId = '', studioVoiceId = '', studioFaceRef = '', studioVoiceRef = '';
@@ -1232,6 +1232,8 @@ async function selectScriptVersion(id) {
     const res = await api(`/scripts/${scriptJob.id}/select`, { versionId: id });
     pickScriptSelection(res.versions || []);
     scriptJob = { ...scriptJob, selected_version_id: id };
+    scriptAttachedAt = Date.now();
+    try { localStorage.setItem('dysco-script-attached-at', String(scriptAttachedAt)); } catch {}
     render();
   } catch (error) { toast(error.message); }
 }
@@ -1402,7 +1404,7 @@ function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
       <div class="dialer-top"><div class="dialer-tools"><button class="quick-dial-btn" data-action="quick-destinations" aria-label="Saved and recent destinations" title="Saved and recent destinations">${icon('contacts')}<span>Recents</span></button></div><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      ${!scriptMode && activeScriptVersion() ? `<div class="attached-script" data-action="open-reader" role="button" tabindex="0" title="Open script in Reader"><span class="overline">Script in Reader</span><b>${esc(activeScriptVersion().title || 'Version ' + activeScriptVersion().variant)}</b><button class="subtle" data-action="clear-script" aria-label="Remove attached script">✕</button></div>` : ''}
+      ${!scriptMode && activeScriptVersion() ? `<div class="attached-script" data-action="open-reader" role="button" tabindex="0" title="Open script in Reader"><span class="attached-open-btn"><span class="overline">Script in Reader</span><span class="attached-open-arrow">▸</span></span><b>${esc(activeScriptVersion().title || 'Version ' + activeScriptVersion().variant)}</b>${(() => { const av = activeScriptVersion(); const edited = av && ((scriptAttachedAt && Date.parse(av.updated_at || '') > scriptAttachedAt) || (scriptEditBody && scriptEditBody !== av.body)); return edited ? '<span class="script-edited-dot" title="Edited since attachment" aria-label="Edited since attachment"></span>' : ''; })()}<button class="subtle" data-action="clear-script" aria-label="Remove attached script">✕</button></div>` : ''}
       ${scriptMode ? scriptStudioView() : videoMode ? `${presetPanel()}` : `<div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
@@ -3271,7 +3273,7 @@ document.addEventListener('click', async e => {
       case 'save-script': await saveScriptEdits(); break;
       case 'download-script': await downloadSelectedScript(); break;
       case 'open-reader': await openScriptReader(); break;
-      case 'use-script-call': scriptMode = false; toast('Script attached — choose destination and call'); render(); break;
+      case 'use-script-call': scriptAttachedAt = Date.now(); try { localStorage.setItem('dysco-script-attached-at', String(scriptAttachedAt)); } catch {} scriptMode = false; toast('Script attached — choose destination and call'); render(); break;
       case 'clear-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; render(); break;
       case 'remove-script-attachment': scriptAttachments.splice(Number(id), 1); render(); break;
       case 'new-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptBusy = false; scriptThirdBusy = false; scriptThirdFeedback = ''; scriptRequestKey = ''; clearTimeout(scriptPoll); render(); break;
