@@ -1321,7 +1321,7 @@ async function openScriptReader() {
     <div class="reader-tools"><button data-reader="font-down">A−</button><button data-reader="font-up">A+</button><span class="reader-font-size" data-reader="font-size">24px</span><button data-reader="pause">Pause</button><label class="reader-speed">Speed <input type="range" min="2" max="160" step="2" value="36" data-reader="speed"></label><span class="reader-progress" data-reader="progress">0%</span></div>
     ${sections.length > 1 ? `<div class="reader-sections">${sections.map((sec, i) => `<button data-reader="jump" data-index="${i}">${esc(sec.title)}</button>`).join('')}</div>` : ''}
     <div class="reader-text" tabindex="0"><div class="reader-body">${sections.map((sec, i) => `<section class="reader-section" data-sec="${i}">${sections.length > 1 && sec.title ? `<h4>${esc(sec.title)}</h4>` : ''}<pre>${formatScriptText(sec.text)}</pre></section>`).join('')}</div></div>
-    <div class="reader-foot"><div class="reader-call-controls"><button class="reader-btn-mute" data-reader="mute">${muted ? 'Unmute' : 'Mute'}</button><button class="reader-btn-hold" data-reader="hold">${held ? 'Resume' : 'Hold'}</button><button class="reader-btn-dialer" data-reader="dialer">Dialer</button><button class="primary reader-btn-pause" data-reader="pause">Start / Pause</button><button class="danger reader-btn-end" data-reader="end">END</button></div></div>`;
+    <div class="reader-foot"><div class="reader-call-controls"><button class="reader-btn-dialer" data-reader="dialer">Dialer</button><button class="primary reader-btn-pause" data-reader="pause">Pause</button><button class="reader-btn-mute" data-reader="mute">${muted ? 'Unmute' : 'Mute'}</button><button class="reader-btn-hold" data-reader="hold">${held ? 'Resume' : 'Hold'}</button><button class="danger reader-btn-end" data-reader="end">END</button></div></div>`;
   document.body.appendChild(el);
   const content = el.querySelector('.reader-text');
   const st = { el, content, raf: 0, paused: false, speed: 36, font: 24, last: performance.now(), position: content.scrollTop || 0, keyHandler: null };
@@ -1331,7 +1331,7 @@ async function openScriptReader() {
     content.querySelectorAll('pre').forEach(p => p.style.setProperty('font-size', st.font + 'px', 'important'));
     const fs = el.querySelector('[data-reader="font-size"]'); if (fs) fs.textContent = st.font + 'px';
   };
-  const setPaused = p => { st.paused = p; const b = el.querySelector('.reader-foot [data-reader="pause"]'); if (b) b.textContent = p ? 'Resume' : 'Pause'; const t = el.querySelector('.reader-tools [data-reader="pause"]'); if (t) t.textContent = p ? '▶ Resume' : 'Ⅱ Pause'; };
+  const setPaused = p => { st.paused = p; const b = el.querySelector('.reader-foot [data-reader="pause"]'); if (b) b.textContent = p ? 'Resume' : 'Pause'; const t = el.querySelector('.reader-tools [data-reader="pause"]'); if (t) t.textContent = p ? 'Resume' : 'Pause'; };
   setFont(24);
   el.addEventListener('click', e => {
     const hit = e.target.closest('[data-reader]'); const action = hit?.dataset.reader; if (!action) return;
