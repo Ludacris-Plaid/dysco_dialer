@@ -3219,6 +3219,8 @@ document.addEventListener('click', async e => {
     haptic();
     return;
   }
+  const scriptBanner = e.target.closest('[data-action="open-reader"]');
+  if (scriptBanner && !e.target.closest('[data-action="clear-script"]')) { await openScriptReader(); return; }
   const b = e.target.closest('button');
   if (!b) return;
   const a = b.dataset.action, id = b.dataset.id, v = b.dataset.value;
