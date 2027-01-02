@@ -39,6 +39,7 @@ function contactNumber(raw) {
   if (d.length === 11 && d.startsWith('1')) return `+${d}`;
   return `+${d}`;
 }
+function callerDisplay(value) { return formatDestination(toE164(value)); }
 function displayDigits(value) {
   const d = digitsOf(value);
   if (d.length === 11 && d.startsWith('1')) return d.slice(1);
@@ -1121,7 +1122,7 @@ function dialer() {
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
           <div class="input-wrap">
-            <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(dialerCallerId)}" data-field="caller" aria-label="Caller ID to display">
+            <input id="caller-id" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" value="${esc(callerDisplay(dialerCallerId))}" data-field="caller" aria-label="Caller ID to display">
             <div class="cnam-stage" id="cnam-stage" aria-hidden="true" hidden></div>
           </div>
           <button class="lock-btn ${lockedCallerId ? 'locked' : ''}" data-action="toggle-lock" aria-label="${lockedCallerId ? 'Unlock caller ID' : 'Lock caller ID'}" title="${lockedCallerId ? 'Caller ID locked — tap to unlock' : 'Lock this caller ID for future calls'}">${lockedCallerId ? '🔒' : '🔓'}</button>
@@ -1179,7 +1180,7 @@ function pressKey(v) {
     dialerDestination = appendDestinationDigit(dialerDestination, v);
   }
   const callerInput = $('caller-id'), destInput = $('number');
-  if (callerInput) callerInput.value = dialerCallerId;
+  if (callerInput) callerInput.value = callerDisplay(dialerCallerId);
   if (destInput) updateDestinationDisplay();
   if (activeField === 'caller') onCallerChanged();
   haptic(); syncStartButton();
@@ -1189,7 +1190,7 @@ function backspaceKey() {
   if (activeField === 'caller') dialerCallerId = digitsOf(dialerCallerId).replace(/.$/, '');
   else dialerDestination = deleteDestinationDigit(dialerDestination);
   const callerInput = $('caller-id'), destInput = $('number');
-  if (callerInput) callerInput.value = dialerCallerId;
+  if (callerInput) callerInput.value = callerDisplay(dialerCallerId);
   if (destInput) updateDestinationDisplay();
   if (activeField === 'caller') onCallerChanged();
   syncStartButton();
@@ -2018,7 +2019,7 @@ async function handleCallEnded(call) {
     dialerDestination = DEFAULT_DESTINATION;
   }
   const callerInput = $('caller-id'), destInput = $('number');
-  if (callerInput) callerInput.value = dialerCallerId;
+  if (callerInput) callerInput.value = callerDisplay(dialerCallerId);
   if (destInput) updateDestinationDisplay();
   postCall = call;
   clearTimeout(postCallTimer);
@@ -2636,7 +2637,7 @@ async function toggleCallerLock() {
     } else {
       if (!validCaller()) throw Error('Enter a caller ID first');
       const res = await api('/me/locked-caller-id', { callerId: toE164(dialerCallerId) });
-      lockedCallerId = res.locked_caller_id; toast(`Caller ID locked: ${displayDigits(lockedCallerId)}`);
+      lockedCallerId = res.locked_caller_id; toast(`Caller ID locked: ${formatDestination(lockedCallerId)}`);
     }
     render();
   } catch (error) { toast(error.message); }
@@ -2924,7 +2925,7 @@ document.addEventListener('click', async e => {
       case 'iris-mode': irisMode = v === 'fx' ? 'fx' : 'remote'; try { localStorage.setItem('dysco-iris-mode', irisMode); } catch {} attachScopeStreams(); updateIrisReadouts(); render(); break;
       case 'key': pressKey(v); break;
       case 'backspace': backspaceKey(); break;
-      case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); onCallerChanged(); } syncStartButton(); break;
+      case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = callerDisplay(v); localStorage.setItem('dysco-last-caller-id', v); onCallerChanged(); } syncStartButton(); break;
       case 'call': await startCall(); break;
       case 'end': await endCall(); break;
       case 'volume': volumeOpen = !volumeOpen; if (volumeOpen) { dtmfOpen = false; fxOpen = false; } render(); break;
@@ -2947,7 +2948,7 @@ document.addEventListener('click', async e => {
       case 'toggle-save-recording': await api(`/recordings/${id}/save`, { saved: v === '1' }); toast(v === '1' ? 'Recording saved' : 'Recording unsaved'); await refreshRecordings(); render(); break;
       case 'delete-recording': await api(`/recordings/${id}`, undefined, { method: 'DELETE' }); toast('Recording deleted'); await refreshRecordings(); render(); break;
       case 'toggle-dest-lock': await toggleDestinationLock(); break;
-      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = destinationDraft(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
+      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = destinationDraft(c.destination); dialerCallerId = c.caller_id; localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId)); await go('dialer'); syncStartButton(); } break; }
       case 'dial-contact': dialerDestination = destinationDraft(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'dial-mode': videoMode = v === 'video'; if (videoMode) await refreshVideoModels(); render(); break;
