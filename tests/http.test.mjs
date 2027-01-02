@@ -12,6 +12,9 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
     const config = await client.request('/config');
     assert.equal(config.status, 200);
     assert.equal(config.data.live, false);
+    assert.equal(config.data.standardVoiceRateMilli, 50000);
+    assert.equal(config.data.voiceBillingIncrementSeconds, 1);
+    assert.equal(config.data.voiceMinimumBillableSeconds, 0);
     assert.deepEqual(Object.keys(config.data.coins).sort(), ['btc', 'eth', 'ltc', 'sol', 'trx', 'usdttrc20']);
     const auth = await client.request('/auth', { body: {} });
     assert.equal(auth.status, 200);
@@ -23,7 +26,7 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
 
     const quote = await client.request('/quote', { body: { destination: '+12125550148', callerId: '+99912345678' } });
     assert.equal(quote.status, 200);
-    assert.equal(quote.data.rate_milli_per_min, 100000);
+    assert.equal(quote.data.rate_milli_per_min, 50000);
     assert.equal(quote.data.unlimited, true);
     const packages = await client.request('/packages');
     assert.equal(packages.data.length, 6);
@@ -102,7 +105,7 @@ test('single Telegram Mini App API completes crypto purchase, spoofed call, cont
 
 function fakePayment(orderId, overrides = {}) {
   return {
-    providerId: `pay-${orderId}`, status: 'waiting', address: 'TAddressForTesting',
+    providerId: `pay-${orderId}`, status: 'waiting', address: null,
     payAmount: '5.000000', actuallyPaid: '0', priceAmount: '5.00', priceCurrency: 'usd',
     payCurrency: 'usdttrc20', orderId, paymentUri: null, network: 'tron', expiresAt: null,
     ...overrides

@@ -1,0 +1,61 @@
+/* User guide uses the same purple identity in either existing skin. */
+.guide-entry {
+  width:100%; margin:0 0 14px; display:flex; align-items:center; gap:12px;
+  text-align:left; padding:13px 15px; min-height:70px; color:#eee7ff;
+  background:linear-gradient(145deg,#2b223c,#171a27); border:1px solid #55416d;
+  border-radius:12px; box-shadow:inset 0 1px #ffffff12,0 7px 24px #0003;
+}
+.guide-entry-icon{display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:11px;background:#51346f;color:#e5cfff;font:700 25px system-ui;box-shadow:0 0 18px #a56af52b}
+.guide-entry>span:nth-child(2){min-width:0;flex:1}
+.guide-entry strong,.guide-entry small{display:block}
+.guide-entry strong{font-size:14px;letter-spacing:.15px}
+.guide-entry small{font-size:11px;color:#b9abc9;line-height:1.4;margin-top:3px}
+.guide-chevron{font-size:25px;color:#cfa6ff}
+dialog.dysco-guide{
+  color:#eee9f8; width:min(470px,calc(100% - 20px)); max-width:none;
+  max-height:min(760px,calc(var(--dysco-viewport,100dvh) - var(--dysco-safe-top,0px) - var(--dysco-safe-bottom,0px) - 20px));
+  padding:0;border:1px solid #6a5087;border-radius:20px;background:#10121b;
+  box-shadow:0 24px 80px #000a,0 0 32px #a46ee91f; overflow:hidden;
+  font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+}
+dialog.dysco-guide[open]{display:flex;flex-direction:column;animation:guide-in .24s ease-out both}
+dialog.dysco-guide::backdrop{background:#05060aca;backdrop-filter:blur(6px)}
+.dysco-guide .guide-header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 9px;gap:10px;background:radial-gradient(ellipse at 0 0,#32234c88,transparent 80%)}
+.guide-header-brand{display:flex;align-items:center;gap:9px;color:#efe7ff}
+.guide-header-brand img{width:34px;height:40px;object-fit:contain;filter:hue-rotate(53deg) saturate(1.12) brightness(1.2);mix-blend-mode:screen}
+.guide-header-brand strong{letter-spacing:2px;font-size:13px;display:block}
+.guide-header-brand small{display:block;color:#b6a5cb;font-size:11px}
+.dysco-guide button{font:600 12px/1.2 system-ui;color:#eae4f5;min-height:44px;cursor:pointer;border:1px solid #443652;background:#1b1a28;border-radius:10px;padding:8px 10px;touch-action:manipulation}
+.dysco-guide button:focus-visible{outline:2px solid #c9a4ff;outline-offset:2px}
+.dysco-guide button:active{transform:scale(.98)}
+.dysco-guide .guide-close{width:44px;height:44px;font-size:23px;padding:0}
+.guide-progress-meta{display:flex;justify-content:space-between;color:#b7a6cd;padding:0 16px;font-size:11px;font-variant-numeric:tabular-nums}
+.guide-progress{height:4px;background:#292334;margin:6px 16px 12px;border-radius:8px;overflow:hidden;flex-shrink:0}
+.guide-progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,#8559c7,#c091ff 74%,#78d7da);border-radius:8px;transition:width .3s ease;box-shadow:0 0 12px #b98aff80}
+.guide-tabs{position:relative;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:0 14px 10px;flex-shrink:0;overscroll-behavior-inline:contain}
+.guide-tabs::-webkit-scrollbar{display:none}
+.dysco-guide .guide-tabs button{white-space:nowrap;font-size:11px;padding:6px 10px;min-height:36px;flex-shrink:0}
+.dysco-guide .guide-tabs button[aria-current=step]{background:#51346f;border-color:#a678dc;color:#fff;box-shadow:0 0 12px #b98aff22}
+.guide-content{min-height:0;overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;padding:0 15px 14px;flex:1}
+.guide-page{animation:guide-slide .26s ease-out both}
+.guide-hero{display:flex;align-items:flex-start;gap:13px;padding:17px 15px;margin:0 0 12px;border:1px solid #4f3b67;border-radius:14px;background:radial-gradient(ellipse at 0 0,#4c2f70aa,transparent 68%),linear-gradient(150deg,#272135,#191c2a)}
+.guide-number{flex:0 0 48px;width:48px;height:48px;display:grid;place-items:center;border:1px solid #ac82eb80;border-radius:14px;color:#e4c9ff;font-size:20px;font-weight:700;letter-spacing:-1px;background:#7d4bb633;box-shadow:0 0 24px #ac72f431,inset 0 1px #ffffff24}
+.guide-hero>div{min-width:0}
+.dysco-guide .guide-hero .guide-kicker{margin:0 0 3px;font-size:11px;font-weight:700;color:#c59cf4;letter-spacing:.8px;text-transform:uppercase}
+.dysco-guide .guide-hero h2{font-size:clamp(19px,5vw,25px);line-height:1.17;margin:0 0 7px;color:#f7f1ff;letter-spacing:-.5px}
+.dysco-guide p{margin:0;color:#bfb6cd;line-height:1.52;font-size:12.5px}
+.guide-steps{display:grid;gap:8px}
+.guide-step{display:flex;gap:10px;padding:12px;border-radius:12px;border:1px solid #343143;background:#191a26;align-items:flex-start}
+.guide-step-icon{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;background:#2b2340;color:#d4afff;border:1px solid #594074;border-radius:10px;font:600 14px system-ui}
+.dysco-guide .guide-step h3{font-size:13px;line-height:1.35;margin:0 0 4px;color:#f1eafc}
+.guide-step>div{min-width:0;overflow-wrap:anywhere}
+.guide-note{padding:12px 13px;margin-top:12px;background:#231d31;border-left:3px solid #b98aff;border-radius:8px}
+.guide-note strong{font-size:12px;color:#d9bcff}
+.guide-note p{margin-top:4px}
+.guide-controls{display:grid;grid-template-columns:1fr 1.35fr;gap:9px;padding:12px 15px;background:#11131f;border-top:1px solid #30273b;flex-shrink:0}
+.dysco-guide .guide-next{background:linear-gradient(135deg,#7447b8,#a66aef);color:#fff;border-color:#b98aff;box-shadow:0 5px 16px #8951c738}
+.dysco-guide .guide-back:disabled{opacity:.38}
+@keyframes guide-in{from{opacity:0;transform:translateY(9px) scale(.99)}to{opacity:1;transform:none}}
+@keyframes guide-slide{from{opacity:0;transform:translateX(7px)}to{opacity:1;transform:none}}
+@media(max-height:600px){.dysco-guide .guide-header{padding-top:8px;padding-bottom:6px}.guide-header-brand img{height:34px}.guide-content{padding-bottom:8px}.guide-hero{padding:12px}.guide-controls{padding-block:8px}}
+@media(prefers-reduced-motion:reduce){.dysco-guide,.dysco-guide *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

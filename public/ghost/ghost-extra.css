@@ -30,7 +30,6 @@
 .chip.violet{color:var(--violet);border-color:var(--violet)}
 .chip.cyan{color:var(--cyan);border-color:var(--cyan)}
 .call-dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);display:inline-block;margin-left:4px}
-.classic-link{text-decoration:none;display:inline-flex;align-items:center}
 .login-screen{max-width:420px;margin:16vh auto;padding:22px}
 .mini-note{font-size:11px;color:var(--muted);margin-top:8px}
 @media(max-width:500px){.field-stack input{font-size:15px}.scope-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

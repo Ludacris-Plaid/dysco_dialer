@@ -1,3 +1,6 @@
+import { scheduleMaintenance } from './maintenance.mjs';
+import { cloudAppAllowed, secureHostUrl, CLOUD_APP_KEYS } from './cloud-android.mjs';
+import { validatePaymentSnapshot } from './payment-validation.mjs';
 import http from 'node:http';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, createReadStream, writeFileSync } from 'node:fs';
 import { writeFile, unlink, mkdtemp, rm } from 'node:fs/promises';
@@ -8,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  COINS, COIN_META, centsToDecimal, compareDecimal, normalizeNumber, safeEqual, telegramIdentity,
+  COINS, COIN_META, STANDARD_VOICE_RATE_MILLI, normalizeNumber, safeEqual, telegramIdentity,
   verifyIpn, verifySessionToken, sessionToken, uuid, bill
 } from './core.mjs';
 import { publicCall, httpError } from './repository.mjs';
@@ -18,7 +21,7 @@ const publicDir = resolve(fileURLToPath(new URL('../public', import.meta.url)));
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.ico': 'image/x-icon', '.map': 'application/json'
+  '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon', '.map': 'application/json'
 };
 
 function sendJson(res, status, body) {
@@ -50,7 +53,7 @@ async function readBody(req, maxBytes = 65536) {
   if (!raw) return {};
   const type = req.headers['content-type'] || '';
   if (type.includes('application/json')) {
-    try { return JSON.parse(raw); } catch { throw httpError('Invalid JSON body', 400); }
+    try { const body=JSON.parse(raw);if(!body||typeof body!=='object'||Array.isArray(body))throw new Error('Object required');return body; } catch { throw httpError('Invalid JSON object body', 400); }
   }
   if (type.includes('application/x-www-form-urlencoded')) {
     const params = new URLSearchParams(raw);
@@ -77,10 +80,10 @@ function xmlParams(body) {
   return out;
 }
 
-export function createApp({ config, repo, provider, paymentProvider, sipupClient = null, logger = console }) {
+export function createApp({ config, repo, provider, paymentProvider, sipupClient = null, onCallQueued, logger = console }) {
   const isAdmin = user => Boolean(config.ownerTelegramId)
     ? String(user.telegram_id) === String(config.ownerTelegramId)
-    : Boolean(config.dev && config.devAuth);
+    : Boolean(config.dev && config.devAuth && String(user.telegram_id) === String(config.devTelegramId));
   const publicUser = user => ({
     id: user.id, name: user.name, telegram_id: user.telegram_id, locked_caller_id: user.locked_caller_id || null, locked_destination: user.locked_destination || null,
     admin: isAdmin(user), tenant_id: user.tenant_id, tenant_name: user.tenant_name, role: user.role, tier: user.tenant_tier || 'customer'
@@ -342,7 +345,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
   });
 
   async function authenticate(req, url = null) {
-    const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || (url?.searchParams?.get('token') || '');
+    const raw = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i)?.[1] || '';
     if (!raw) throw httpError('Unauthorized', 401);
     let session;
     try { session = verifySessionToken(raw, config.sessionSecret); } catch (error) { throw httpError(error.message || 'Unauthorized', 401); }
@@ -353,30 +356,21 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     return user;
   }
 
-  async function validatePayment(order, payment) {
-    if (!payment.providerId || String(payment.providerId) !== String(order.provider_id)) throw httpError('Payment ID mismatch', 409);
-    if (String(payment.orderId || '') !== String(order.id)) throw httpError('Payment order mismatch', 409);
-    if (String(payment.payCurrency || '').toLowerCase() !== order.coin) throw httpError('Payment asset mismatch', 409);
-    if (String(payment.priceCurrency || '').toLowerCase() !== 'usd') throw httpError('Payment fiat currency mismatch', 409);
-    if (!payment.priceAmount || compareDecimal(payment.priceAmount, centsToDecimal(order.usd_cents)) !== 0) throw httpError('Payment price mismatch', 409);
-    if (payment.status === 'finished') {
-      if (!payment.payAmount || !payment.actuallyPaid) throw httpError('Payment amount missing', 409);
-      if (compareDecimal(payment.actuallyPaid, payment.payAmount) < 0) {
-        return { ...payment, status: 'partially_paid' };
-      }
-    }
-    return payment;
-  }
-
+  const paymentChecks = new Map();
   async function syncOrderById(orderId, { force = false } = {}) {
     const order = await repo.getOrderById(orderId);
     if (order.credited_at) return order;
     if (!order.provider_id) throw httpError('Payment provider has not created this order yet', 409);
     if (!force && order.last_checked_at && Date.now() - new Date(order.last_checked_at).getTime() < config.paymentPollMinMs) return order;
-    const payment = await paymentProvider.getPayment(order.provider_id);
-    const validated = await validatePayment(order, payment);
-    if (validated.status === 'finished') return repo.creditOrder(order.id, validated);
-    return repo.updateOrderStatus(order.id, validated);
+    if (paymentChecks.has(order.id)) return paymentChecks.get(order.id);
+    const check = (async () => {
+      const payment = await paymentProvider.getPayment(order.provider_id);
+      const validated = validatePaymentSnapshot(order, payment);
+      if (validated.status === 'finished') return repo.creditOrder(order.id, validated);
+      return repo.updateOrderStatus(order.id, validated);
+    })();
+    paymentChecks.set(order.id, check);
+    try { return await check; } finally { paymentChecks.delete(order.id); }
   }
 
   async function syncCdr(days = 1) {
@@ -410,7 +404,7 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     const requestOrigin = req.headers.origin;
     const originAllowed = !requestOrigin || config.allowedOrigins.includes(requestOrigin);
-    if (path.startsWith('/api/') && requestOrigin && originAllowed) {
+    if ((path.startsWith('/api/') || path === '/health') && requestOrigin && originAllowed) {
       res.setHeader('Access-Control-Allow-Origin', requestOrigin);
       res.setHeader('Vary', 'Origin');
     }
@@ -427,15 +421,12 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     if (path === '/health' && method === 'GET') {
       const dbOk = await repo.pool.query('select 1').then(() => true).catch(() => false);
-      return sendJson(res, 200, { ok: dbOk, billingProbe: bill(100000, 2) });
+      return sendJson(res, dbOk ? 200 : 503, { ok: dbOk, billingProbe: bill(STANDARD_VOICE_RATE_MILLI, 2) });
     }
 
     if (path.startsWith('/hooks/') === false && path !== '/freeswitch/xml' && !path.startsWith('/api/')) {
-      let relative;
-      if (path === '/') relative = config.uiVariant === 'classic' ? 'index.html' : 'ghost/index.html';
-      else if (path === '/ghost' || path === '/ghost/') relative = 'ghost/index.html';
-      else if (path === '/classic' || path === '/classic/') relative = 'index.html';
-      else relative = decodeURIComponent(path.slice(1));
+      const relative = ['/','/classic','/classic/','/ghost','/ghost/','/ghost/index.html'].includes(path)
+        ? 'index.html' : decodeURIComponent(path.slice(1));
       const file = resolve(publicDir, relative);
       if (!file.startsWith(publicDir + sep) || !existsSync(file) || !statSync(file).isFile()) throw httpError('Not found', 404);
       return sendText(res, 200, readFileSync(file), MIME[extname(file)] || 'application/octet-stream');
@@ -448,8 +439,12 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         live: config.callProvider === 'freeswitch',
         coins: COIN_META,
         maxCallSeconds: config.maxCallSeconds,
+        standardVoiceRateMilli: STANDARD_VOICE_RATE_MILLI,
+        voiceBillingIncrementSeconds: 1,
+        voiceMinimumBillableSeconds: 0,
         videoEnabled: Boolean(config.videoEnabled),
         videoHostUrl: config.videoHostUrl || null,
+        videoCallMeterConfigured: Boolean(config.videoCallMeterToken && config.videoCallMeterToken !== config.videoAgentToken),
         currency: 'NXT'
       });
     }
@@ -504,80 +499,46 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       return sendJson(res, 200, { ok: true, status: updated.status });
     }
 
-    if (path.startsWith('/api/video/agent/') && config.videoAgentToken) {
+    if (path === '/api/video/meter/connected-seconds' && method === 'POST') {
+      const meterToken = config.videoCallMeterToken;
+      if (!config.videoEnabled || !meterToken || meterToken === config.videoAgentToken ||
+          !safeEqual((req.headers.authorization || '').replace(/^Bearer\s+/i,''), meterToken)) throw httpError('Forbidden', 403);
+      const body = await readBody(req);
+      if (!/^[a-f0-9-]{36}$/i.test(String(body.sessionId || ''))) throw httpError('Invalid session ID',400);
+      return sendJson(res,200,repo.videoPublic(await repo.reportVideoCallSeconds(body.sessionId,body.connectedSeconds)));
+    }
+
+    if (path.startsWith('/api/video/agent/')) {
       const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-      if (!safeEqual(token, config.videoAgentToken)) throw httpError('Forbidden', 403);
+      if (!config.videoEnabled || !config.videoAgentToken || !safeEqual(token, config.videoAgentToken)) throw httpError('Forbidden', 403);
       if (path === '/api/video/agent/claim' && method === 'POST') {
         const body = await readBody(req);
-        const slot = String(body.slot || '').slice(0, 40);
-        const host = String(body.host || '').slice(0, 80);
-        const candidate = (await repo.pool.query(
-          `select * from video_sessions where state='allocating' and host is null order by created_at limit 1`
-        )).rows[0];
-        if (!candidate) return sendJson(res, 200, { session: null });
-        const updated = (await repo.pool.query(
-          `update video_sessions set state='booting', host=$2, slot=$3, started_at=coalesce(started_at,now()), updated_at=now()
-           where id=$1 returning *`, [candidate.id, host, slot]
-        )).rows[0];
-        const voice = updated.voice_model_id
-          ? (await repo.pool.query('select ref,engine,normalized_path,storage_path,duration_ms,meta from voice_models where id=$1', [updated.voice_model_id])).rows[0]
-          : null;
-        const face = updated.face_model_id
-          ? (await repo.pool.query('select id,label,ref,storage_path,mime,source_kind from video_face_models where id=$1', [updated.face_model_id])).rows[0]
-          : null;
-        let preset = null;
-        if (updated.preset_id) {
-          preset = (await repo.pool.query(
-            'select key,label,category,mode,package,alt_packages,activity,url,camera,kyc_steps from video_app_presets where id=$1',
-            [updated.preset_id]
-          )).rows[0] || null;
-        }
-        if (!preset) {
-          preset = (await repo.pool.query(
-            'select key,label,category,mode,package,alt_packages,activity,url,camera,kyc_steps from video_app_presets where key=$1',
-            [updated.app]
-          )).rows[0] || null;
-        }
-        return sendJson(res, 200, { session: {
-          ...repo.videoPublic(updated), tenant_id: updated.tenant_id,
-          voice_ref: voice?.normalized_path || voice?.ref || null,
-          voice_engine: voice?.engine || null,
-          voice_pitch_hz: Number(voice?.meta?.pitch_hz) || null,
-          face_asset: face?.storage_path ? { id: face.id, label: face.label, path: face.storage_path, mime: face.mime || 'image/jpeg' } : null,
-          face_ref: face && !face.storage_path ? (face.ref || null) : null,
-          preset: preset || null
-        } });
+        const slot = String(body.slot || '').slice(0,40), host = String(body.host || '').slice(0,80);
+        if (slot!=='slot-1' || host!==config.videoHostName || body.protocol!=='android-remote-v1') throw httpError('Updated Android agent required', 400);
+        await repo.reapCloudSessions();
+        const updated = (await repo.pool.query(`with candidate as (
+          select id from video_sessions where state='allocating' and host is null and app=any($3::text[])
+          order by created_at limit 1 for update skip locked
+        ) update video_sessions v set state='booting',host=$1,slot=$2,claimed_at=now(),last_heartbeat_at=now(),updated_at=now()
+        from candidate where v.id=candidate.id returning v.*`,[host,slot,CLOUD_APP_KEYS])).rows[0];
+        if (!updated) return sendJson(res,200,{session:null});
+        return sendJson(res,200,{session:{ id:updated.id, app:updated.app, stream_token:updated.stream_token, max_seconds:updated.max_seconds }});
       }
       if (path === '/api/video/agent/heartbeat' && method === 'POST') {
         const body = await readBody(req);
-        const session = (await repo.pool.query('select * from video_sessions where id=$1', [body.sessionId])).rows[0];
-        if (!session) return sendJson(res, 200, { ok: true, ignored: true });
-        if (['ended', 'failed'].includes(session.state)) return sendJson(res, 200, { session: repo.videoPublic(session) });
-        if (body.state === 'ended' || body.state === 'failed') {
-          const ended = await repo.settleVideoSessionById(session.id, body.state, body.reason || 'agent released');
-          return sendJson(res, 200, { session: repo.videoPublic(ended) });
-        }
-        // enforce max duration server-side; agent sees ended state and wipes the slot
-        if (session.started_at && !['ending'].includes(session.state)) {
-          const elapsed = (Date.now() - new Date(session.started_at).getTime()) / 1000;
-          if (elapsed >= Number(session.max_seconds || 0)) {
-            const ended = await repo.settleVideoSessionById(session.id, 'ended', 'Session limit reached');
-            return sendJson(res, 200, { session: repo.videoPublic(ended) });
-          }
-        }
-        const nextState = ['booting', 'pairing', 'ready', 'ending'].includes(body.state) ? body.state : session.state;
-        const updated = (await repo.pool.query(
-          `update video_sessions set state=$2, paired_account=coalesce($3,paired_account), last_heartbeat_at=now(), updated_at=now()
-           where id=$1 and state not in ('ended','failed') returning *`,
-          [session.id, nextState, body.pairedAccount || null]
-        )).rows[0];
-        if (!updated) {
-          const current = (await repo.pool.query('select * from video_sessions where id=$1', [session.id])).rows[0];
-          return sendJson(res, 200, { session: repo.videoPublic(current) });
-        }
-        return sendJson(res, 200, { session: repo.videoPublic(updated) });
+        if (!/^[a-f0-9-]{36}$/i.test(String(body.sessionId || '')) || body.host!==config.videoHostName || body.slot!=='slot-1') throw httpError('Invalid Android lease identity',400);
+        await repo.reapCloudSessions();
+        const session = (await repo.pool.query('select * from video_sessions where id=$1 and host=$2 and slot=$3',[body.sessionId,body.host,body.slot])).rows[0];
+        if (!session) return sendJson(res,200,{session:{state:'failed',end_reason:'Lease not found'}});
+        if (['ended','failed'].includes(session.state)) return sendJson(res,200,{session:repo.videoPublic(session)});
+        if (['ended','failed'].includes(body.state)) return sendJson(res,200,{session:repo.videoPublic(await repo.settleVideoSessionById(session.id,body.state,String(body.reason || 'Android disconnected').slice(0,200)))});
+        const nextState = session.state === 'ready' || body.state === 'ready' ? 'ready' : 'booting';
+        const row = (await repo.pool.query(`update video_sessions set state=$2,
+          started_at=case when $2='ready' then coalesce(started_at,now()) else started_at end,
+          last_heartbeat_at=now(),updated_at=now() where id=$1 and state not in ('ended','failed') returning *`,[session.id,nextState])).rows[0];
+        return sendJson(res,200,{session:repo.videoPublic(row || (await repo.pool.query('select * from video_sessions where id=$1',[session.id])).rows[0])});
       }
-      throw httpError('Not found', 404);
+      throw httpError('Not found',404);
     }
 
     const user = await authenticate(req, url);
@@ -627,10 +588,12 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
       return sendJson(res, 200, await repo.listCalls(user));
     }
     if (path === '/api/calls' && method === 'POST') {
+      if (provider.eventsReady && !provider.eventsReady()) throw httpError('Voice service reconnecting. Try again shortly.', 503);
       const body = await readBody(req);
       const call = await repo.reserveCall(user, {
-        callerId: body.callerId, destination: body.destination, idempotencyKey: body.idempotencyKey
+        callerId: body.callerId, destination: body.destination, voiceUsername: body.voiceUsername, idempotencyKey: body.idempotencyKey
       });
+      if (!call.duplicate) onCallQueued?.();
       return sendJson(res, call.duplicate ? 200 : 201, { call: publicCall(call), duplicate: call.duplicate });
     }
     const callReceipt = path.match(/^\/api\/calls\/([\w-]+)\/receipt$/);
@@ -678,17 +641,23 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
           amountUsd: order.usd_cents / 100, coin: order.coin, orderId: order.id,
           ipnUrl: config.nowpayments.ipnUrl, description: `Dysco Dialer ${order.package_id} calling credits`
         });
-        if (!payment.providerId || !payment.address || !payment.payAmount) throw httpError('Payment provider returned incomplete instructions', 502);
-        return sendJson(res, 201, publicOrder(await repo.attachOrderProvider(order.id, payment)));
+        // Never store/display mismatched or unverified deposit instructions.
+        const validated = validatePaymentSnapshot(order, payment, { initial: true });
+        payment = validated;
+        const attached = await repo.attachOrderProvider(order.id, validated);
+        if (validated.status === 'finished') {
+          return sendJson(res, 201, publicOrder(await repo.creditOrder(order.id, validated)));
+        }
+        return sendJson(res, 201, publicOrder(attached));
       } catch (error) {
-        await repo.failOrder(order.id, error.message, payment);
+        await repo.failOrder(order.id, error.message, error.status === 409 ? null : payment);
         throw httpError(error.message, error.status || 502);
       }
     }
     const orderSync = path.match(/^\/api\/orders\/([\w-]+)\/sync$/);
     if (orderSync && method === 'POST') {
       await repo.getOrder(user, orderSync[1]);
-      return sendJson(res, 200, publicOrder(await syncOrderById(orderSync[1], { force: true })));
+      return sendJson(res, 200, publicOrder(await syncOrderById(orderSync[1])));
     }
     const orderGet = path.match(/^\/api\/orders\/([\w-]+)$/);
     if (orderGet && method === 'GET') return sendJson(res, 200, publicOrder(await repo.getOrder(user, orderGet[1])));
@@ -737,173 +706,24 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
 
     if (path.startsWith('/api/video') && config.videoEnabled) {
       if (path === '/api/video/presets' && method === 'GET') return sendJson(res, 200, await repo.listVideoPresets());
-      if (path === '/api/video/preview' && method === 'POST') {
-        const body = await readBody(req);
-        if (!config.faceEngineUrl) throw httpError('Face engine is not configured', 503);
-        if (vast.isOn() && vast.remainingSeconds(user.id) < 10) throw httpError(`Daily GPU trial limit reached (${vast.publicStatus(user.id).userLimitMinutes} min). Try again tomorrow.`, 429);
-        const row = (await repo.pool.query(
-          'select id,label,storage_path,mime from video_face_models where id=$1 and enabled and (tenant_id is null or tenant_id=$2)',
-          [String(body.faceModelId || ''), user.tenant_id]
-        )).rows[0];
-        if (!row) throw httpError('Face model not found', 404);
-        if (!row.storage_path || !existsSync(row.storage_path)) throw httpError('Face image file not available; upload an image in Video Studio first', 400);
-        const imageBase64 = readFileSync(row.storage_path).toString('base64');
-        let engineRes;
-        try {
-          engineRes = await fetch(`${config.faceEngineUrl}/preview`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageBase64, mime: row.mime || 'image/jpeg' })
-          });
-        } catch { throw httpError('Face engine offline', 503); }
-        const data = await engineRes.json().catch(() => ({}));
-        if (!engineRes.ok || !data.previewId) throw httpError(data.error || 'Face preview failed', 502);
-        if (vast.isOn()) { vast.touch(); vast.addUsage(user.id, 20); }
-        return sendJson(res, 200, { previewId: data.previewId, size: data.size || [480, 640], gpu: vast.publicStatus(user.id) });
-      }
-      const previewStream = path.match(/^\/api\/video\/preview\/([\w]+)\/stream$/);
-      if (previewStream && method === 'GET') {
-        if (!config.faceEngineUrl) throw httpError('Face engine is not configured', 503);
-        const ac = new AbortController();
-        req.on('close', () => ac.abort());
-        let upstream;
-        try { upstream = await fetch(`${config.faceEngineUrl}/preview/${previewStream[1]}/stream`, { signal: ac.signal }); }
-        catch { throw httpError('Face engine offline', 503); }
-        if (!upstream.ok || !upstream.body) throw httpError('Preview not found', 404);
-        res.writeHead(200, {
-          'Content-Type': upstream.headers.get('content-type') || 'multipart/x-mixed-replace; boundary=frame',
-          'Cache-Control': 'no-store, no-cache', 'Connection': 'keep-alive'
-        });
-        Readable.fromWeb(upstream.body).on('error', () => { try { res.end(); } catch {} }).pipe(res);
-        return;
-      }
-      const previewStop = path.match(/^\/api\/video\/preview\/([\w]+)\/stop$/);
-      if (previewStop && method === 'POST') {
-        if (config.faceEngineUrl) {
-          await fetch(`${config.faceEngineUrl}/preview/stop`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ previewId: previewStop[1] })
-          }).catch(() => {});
-        }
-        return sendJson(res, 200, { ok: true });
-      }
-      if (path === '/api/video/models/upload' && method === 'POST') {
-        const up = await readUpload(req, url, MAX_IMAGE_BYTES);
-        const sniff = sniffImage(up.buf);
-        if (!sniff) throw httpError('Upload a JPEG, PNG or WebP image (max 8 MB)', 400);
-        const dir = tenantMediaDir(user.tenant_id, 'faces');
-        const fileId = uuid();
-        const filePath = join(dir, `${fileId}${sniff.ext}`);
-        writeFileSync(filePath, up.buf);
-        try {
-          const label = (up.label && up.label !== 'upload' ? up.label : up.filename || 'Face upload').replace(/\.[^.]+$/, '').slice(0, 80) || 'Face upload';
-          const model = await repo.createFaceUpload(user, {
-            label, filename: up.filename || `${fileId}${sniff.ext}`, mime: sniff.mime, bytes: up.buf.length,
-            storagePath: filePath, meta: { source: 'upload' }
-          });
-          return sendJson(res, 201, model);
-        } catch (error) { try { unlinkSync(filePath); } catch {} throw error; }
-      }
-      if (path === '/api/video/voices/upload' && method === 'POST') {
-        const up = await readUpload(req, url, MAX_AUDIO_BYTES);
-        if (!up.buf || up.buf.length < 64) throw httpError('Upload an audio sample (wav, mp3, m4a, ogg, webm; max 40 MB)', 400);
-        const tmpDir = await mkdtemp(join(tmpdir(), 'dysco-voice-'));
-        const dir = tenantMediaDir(user.tenant_id, 'voices');
-        const fileId = uuid();
-        const outPath = join(dir, `${fileId}.wav`);
-        try {
-          const rawExt = extname(up.filename || '').toLowerCase().replace(/[^.a-z0-9]/g, '') || '.bin';
-          const rawPath = join(tmpDir, `input${rawExt}`);
-          await writeFile(rawPath, up.buf);
-          const info = await normalizeAudio(rawPath, outPath).catch(error => {
-            logger.error?.('voice normalize failed', error.message);
-            throw httpError('Audio normalize failed; upload a valid audio sample', 400);
-          });
-          const size = existsSync(outPath) ? statSync(outPath).size : 0;
-          if (size < 200) throw httpError('Audio normalize produced an empty file', 400);
-          const label = (up.label && up.label !== 'upload' ? up.label : up.filename || 'Voice upload').replace(/\.[^.]+$/, '').slice(0, 80) || 'Voice upload';
-          const model = await repo.createVoiceUpload(user, {
-            label, filename: up.filename || `${fileId}.wav`, mime: 'audio/wav', bytes: size,
-            storagePath: outPath, normalizedPath: outPath, durationMs: info.durationMs, ref: outPath,
-            meta: { source_mime: up.mime || '', source_bytes: up.buf.length, pitch_hz: info.pitchHz || null }
-          });
-          return sendJson(res, 201, model);
-        } catch (error) {
-          try { unlinkSync(outPath); } catch {}
-          throw error;
-        } finally { rm(tmpDir, { recursive: true, force: true }).catch(() => {}); }
-      }
-      const videoModelFile = path.match(/^\/api\/video\/models\/([\w-]+)\/file$/);
-      if (videoModelFile && method === 'GET') {
-        const row = (await repo.pool.query(
-          'select storage_path,mime from video_face_models where id=$1 and (tenant_id is null or tenant_id=$2)',
-          [videoModelFile[1], user.tenant_id]
-        )).rows[0];
-        if (!row?.storage_path || !existsSync(row.storage_path)) throw httpError('Image not found', 404);
-        const stat = statSync(row.storage_path);
-        res.writeHead(200, { 'Content-Type': row.mime || 'image/jpeg', 'Content-Length': stat.size, 'Cache-Control': 'private, max-age=300' });
-        return createReadStream(row.storage_path).pipe(res);
-      }
-      const videoModelOne = path.match(/^\/api\/video\/models\/([\w-]+)$/);
-      if (videoModelOne && method === 'DELETE') {
-        const row = await repo.deleteFaceModel(user, videoModelOne[1]);
-        if (row.storage_path) { try { unlinkSync(row.storage_path); } catch {} }
-        return sendJson(res, 200, { deleted: true });
-      }
-      const voiceFile = path.match(/^\/api\/video\/voices\/([\w-]+)\/file$/);
-      if (voiceFile && method === 'GET') {
-        const row = (await repo.pool.query(
-          'select storage_path,normalized_path,mime from voice_models where id=$1 and (tenant_id is null or tenant_id=$2)',
-          [voiceFile[1], user.tenant_id]
-        )).rows[0];
-        const file = row?.normalized_path || row?.storage_path;
-        if (!file || !existsSync(file)) throw httpError('Voice sample not found', 404);
-        const stat = statSync(file);
-        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': stat.size, 'Cache-Control': 'private, max-age=300' });
-        return createReadStream(file).pipe(res);
-      }
-      const voiceOne = path.match(/^\/api\/video\/voices\/([\w-]+)$/);
-      if (voiceOne && method === 'DELETE') {
-        const row = await repo.deleteVoiceModel(user, voiceOne[1]);
-        for (const p of new Set([row.storage_path, row.normalized_path].filter(Boolean))) { try { unlinkSync(p); } catch {} }
-        return sendJson(res, 200, { deleted: true });
-      }
-      if (path === '/api/video/models' && method === 'GET') {
-        return sendJson(res, 200, await repo.listFaceModels(user));
-      }
-      if (path === '/api/video/models' && method === 'POST') {
-        const body = await readBody(req);
-        const model = await repo.createFaceModel(user, { label: body.label, sourceKind: body.sourceKind, ref: body.ref });
-        return sendJson(res, 201, model);
-      }
-      if (path === '/api/video/voices' && method === 'GET') return sendJson(res, 200, await repo.listVoiceModels(user));
-      if (path === '/api/video/voices' && method === 'POST') {
-        const body = await readBody(req);
-        return sendJson(res, 201, await repo.createVoiceModel(user, { label: body.label, engine: body.engine, ref: body.ref }));
-      }
       if (path === '/api/video/sessions' && method === 'GET') {
+        await repo.reapCloudSessions();
         return sendJson(res, 200, await repo.listVideoSessions(user));
       }
       if (path === '/api/video/sessions' && method === 'POST') {
         const body = await readBody(req);
-        if (vast.isOn() && vast.remainingSeconds(user.id) < 60) throw httpError(`Daily GPU trial limit reached (${vast.publicStatus(user.id).userLimitMinutes} min). Try again tomorrow.`, 429);
-        const session = await repo.allocateVideoSession(user, { app: body.app || 'telegram', preset: body.preset || null, faceModelId: body.faceModelId || null, voiceModelId: body.voiceModelId || null });
-        if (vast.isOn()) { vast.touch(); vast.addUsage(user.id, 60); }
-        return sendJson(res, 201, { ...repo.videoPublic(session), host_url: config.videoHostUrl || null });
+        if (!config.videoAgentToken || !secureHostUrl(config.videoHostUrl,config.dev)) throw httpError('Cloud Android host is not configured with a secure URL and agent token',503);
+        if (!cloudAppAllowed(body.preset || body.app || 'telegram')) throw httpError('Unsupported cloud Android app',400);
+        if (body.faceModelId || body.voiceModelId) throw httpError('Cloud Android uses authentic accounts and media only',400);
+        await repo.reapCloudSessions();
+        const session = await repo.allocateVideoSession(user,{ app:body.app || 'telegram',preset:body.preset || null });
+        return sendJson(res,201,{...repo.videoPublic(session),host_url:config.videoHostUrl});
       }
       const videoSession = path.match(/^\/api\/video\/sessions\/([\w-]+)$/);
       if (videoSession && method === 'GET') {
-        const row = await repo.getVideoSession(user, videoSession[1]);
-        return sendJson(res, 200, { ...repo.videoPublic(row), host_url: config.videoHostUrl || null });
-      }
-      if (videoSession && method === 'POST') {
-        const body = await readBody(req);
-        const row = await repo.updateVideoSession(user, videoSession[1], {
-          state: body.state, faceLabel: body.faceLabel, faceModelId: body.faceModelId || null,
-          voiceModelId: body.voiceModelId || null, voiceLabel: body.voiceLabel || null,
-          pairedAccount: body.pairedAccount, host: body.host, slot: body.slot,
-          endReason: body.endReason, error: body.error
-        });
-        return sendJson(res, 200, repo.videoPublic(row));
+        await repo.reapCloudSessions();
+        const row=await repo.getVideoSession(user,videoSession[1]);
+        return sendJson(res,200,{...repo.videoPublic(row),host_url:config.videoHostUrl || null});
       }
       const videoEnd = path.match(/^\/api\/video\/sessions\/([\w-]+)\/end$/);
       if (videoEnd && method === 'POST') {
@@ -1006,7 +826,10 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
         const body = await readBody(req);
         const action = String(body.action || '');
         if (action === 'on' || action === 'warmup') return sendJson(res, 200, await vast.start());
-        if (action === 'off') return sendJson(res, 200, await vast.stop());
+        if (action === 'off') {
+          if(config.videoEnabled){await repo.reapCloudSessions();const active=(await repo.pool.query("select id from video_sessions where state in ('allocating','booting','pairing','ready','ending') limit 1")).rows[0];if(active)throw httpError('End active Android sessions before stopping the GPU',409);}
+          return sendJson(res, 200, await vast.stop());
+        }
         if (action === 'refresh') return sendJson(res, 200, await vast.status());
         if (action === 'send-code') return sendJson(res, 200, await vast.sendEmailCode());
         if (action === 'verify') return sendJson(res, 200, await vast.verifyCode({ code: body.code, methodType: body.methodType || 'email' }));
@@ -1121,7 +944,15 @@ export function createApp({ config, repo, provider, paymentProvider, sipupClient
     }
   });
 
-  const vastIdleTimer = setInterval(() => { vast.checkIdle().catch(() => {}); }, 30000);
-  vastIdleTimer.unref?.();
-  return { server, syncOrderById, syncCdr, isAdmin, publicUser, publicOrder };
+  const vastIdleTask = scheduleMaintenance(30000, async () => {
+    if (config.videoEnabled) {
+      await repo.reapCloudSessions();
+      const active = (await repo.pool.query("select id from video_sessions where state in ('allocating','booting','pairing','ready','ending') limit 1")).rows[0];
+      if (active) { vast.touch(); return; }
+    }
+    await vast.checkIdle();
+  }, error => logger.error?.('Android maintenance:',error.message));
+  const stopMaintenance = () => vastIdleTask.stop();
+  server.once('close', stopMaintenance);
+  return { server, syncOrderById, syncCdr, isAdmin, publicUser, publicOrder, stopMaintenance };
 }

@@ -8,3 +8,8 @@ scripts
 supabase
 tests
 Dockerfile
+
+.env.*
+node_modules
+uploads
+data

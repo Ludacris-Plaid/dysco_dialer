@@ -1,0 +1,7 @@
+# On the Android host. Replace with your dedicated DNS name.
+# Do not enable request access logs containing stream-token query strings.
+android.example.com {
+  reverse_proxy 127.0.0.1:8800 {
+    flush_interval -1
+  }
+}

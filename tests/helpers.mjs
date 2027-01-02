@@ -1,3 +1,4 @@
+import { assertDisposableDatabase } from './test-db-safety.mjs';
 import { createPool, migrate, withTransaction } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createRepository } from '../src/repository.mjs';
@@ -10,11 +11,16 @@ import { randomUUID } from 'node:crypto';
 export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgresql://dysco:dysco@127.0.0.1:55432/dysco_test';
 
 export async function freshDb() {
-  const pool = createPool(TEST_DATABASE_URL, { max: 6 });
-  await pool.query('drop schema if exists public cascade');
-  await pool.query('create schema public');
-  await migrate(pool);
-  return pool;
+  const pool = createPool(assertDisposableDatabase(TEST_DATABASE_URL), { max: 6 });
+  try {
+    await pool.query('drop schema if exists public cascade');
+    await pool.query('create schema public');
+    await migrate(pool);
+    return pool;
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
 }
 
 export function testConfig(overrides = {}) {

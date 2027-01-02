@@ -9,14 +9,29 @@ export class PaymentProviderError extends Error {
   }
 }
 
+// Convert numbers serialized in exponent notation to decimal strings without
+// performing additional floating-point arithmetic. Provider strings are preserved.
+function decimalText(value) {
+  if (value == null) return null;
+  const text = String(value);
+  if (typeof value !== 'number' || !/e/i.test(text)) return text;
+  const match = /^(\d+)(?:\.(\d+))?e([+-]?\d+)$/i.exec(text);
+  if (!match) return text;
+  const digits = match[1] + (match[2] || '');
+  const point = match[1].length + Number(match[3]);
+  if (point <= 0) return '0.' + '0'.repeat(-point) + digits;
+  if (point >= digits.length) return digits + '0'.repeat(point - digits.length);
+  return digits.slice(0, point) + '.' + digits.slice(point);
+}
+
 function normalize(raw) {
   return {
     providerId: raw.payment_id == null ? null : String(raw.payment_id),
     status: String(raw.payment_status || 'waiting').toLowerCase(),
     address: raw.pay_address || null,
-    payAmount: raw.pay_amount == null ? null : String(raw.pay_amount),
-    actuallyPaid: raw.actually_paid == null ? null : String(raw.actually_paid),
-    priceAmount: raw.price_amount == null ? null : String(raw.price_amount),
+    payAmount: decimalText(raw.pay_amount),
+    actuallyPaid: decimalText(raw.actually_paid),
+    priceAmount: decimalText(raw.price_amount),
     priceCurrency: raw.price_currency ? String(raw.price_currency).toLowerCase() : null,
     payCurrency: raw.pay_currency ? String(raw.pay_currency).toLowerCase() : null,
     orderId: raw.order_id == null ? null : String(raw.order_id),
@@ -37,7 +52,7 @@ export class NowPaymentsClient {
   }
 
   async request(path, { method = 'GET', body } = {}) {
-    let response;
+    let response, text;
     try {
       response = await this.fetch(`${this.baseUrl}${path}`, {
         method,
@@ -45,13 +60,19 @@ export class NowPaymentsClient {
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(this.timeoutMs)
       });
+      text = await response.text();
     } catch (error) {
       throw new PaymentProviderError(`NOWPayments unavailable: ${error.message}`);
     }
-    const text = await response.text();
     let data;
-    try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text.slice(0, 500) }; }
+    try { data = JSON.parse(text); } catch {
+      if (response.ok) throw new PaymentProviderError('NOWPayments returned invalid JSON');
+      data = { raw: text.slice(0, 500) };
+    }
     if (!response.ok) throw new PaymentProviderError(`NOWPayments API ${response.status}`, 502, data);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new PaymentProviderError('NOWPayments returned an invalid payment response');
+    }
     return data;
   }
 

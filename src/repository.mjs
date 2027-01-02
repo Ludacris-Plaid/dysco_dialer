@@ -1,3 +1,5 @@
+import { callIce } from './voice/network.mjs';
+import { cloudAppAllowed, meterSeconds, verifiedCallCharge } from './cloud-android.mjs';
 import { randomBytes } from 'node:crypto';
 import {
   uuid, normalizeNumber, normalizeCallerId, bill, maxSeconds, providerCostMicros,
@@ -208,7 +210,7 @@ export function createRepository(pool, config) {
     return row;
   }
 
-  async function reserveCall(user, { callerId: callerInput, destination: destinationInput, idempotencyKey }) {
+  async function reserveCall(user, { callerId: callerInput, destination: destinationInput, voiceUsername: requestedVoice = null, idempotencyKey }) {
     const callerId = normalizeCallerId(callerInput);
     const destination = normalizeNumber(destinationInput);
     if (!idempotencyKey || !/^[\w.:-]{8,100}$/.test(idempotencyKey)) throw httpError('Valid idempotency key required', 400);
@@ -274,8 +276,9 @@ export function createRepository(pool, config) {
       let voiceUsername = null;
       if (config.callProvider === 'freeswitch') {
         voiceUsername = (await client.query(
-          `select username from sip_credentials where user_id=$1 and expires_at>now() order by created_at desc limit 1`,
-          [user.id]
+          `select username from sip_credentials where user_id=$1 and expires_at>now()
+           and ($2::text is null or username=$2) order by created_at desc limit 1`,
+          [user.id, requestedVoice]
         )).rows[0]?.username || null;
         if (!voiceUsername) throw httpError('Voice registration required before calling', 409);
       }
@@ -313,7 +316,7 @@ export function createRepository(pool, config) {
     );
     return {
       provider: 'freeswitch', username, password, domain: config.sipDomain,
-      wss_url: config.sipWssUrl, ice_servers: config.iceServers
+      wss_url: config.sipWssUrl, ice_servers: callIce(config, username, ttlSeconds), ttl_seconds: ttlSeconds
     };
   }
 
@@ -367,6 +370,16 @@ export function createRepository(pool, config) {
       if (call.ended_at) return call;
       if (call.state === 'review' && !allowExceed) return call;
       return settleInTransaction(client, call, seconds, reason, allowExceed);
+    });
+  }
+
+  async function rejectOrigination(callId, legId, reason) {
+    return withTransaction(pool, async client => {
+      const call = (await client.query('select * from calls where id=$1 for update', [callId])).rows[0];
+      if (!call || call.a_leg_uuid !== legId || call.b_leg_uuid || call.started_at ||
+          call.ended_at || !['connecting','ending'].includes(call.state)) return false;
+      await settleInTransaction(client, call, 0, reason);
+      return true;
     });
   }
 
@@ -538,7 +551,8 @@ export function createRepository(pool, config) {
     return withTransaction(pool, async client => {
       const order = (await client.query('select * from orders where id=$1 for update', [orderId])).rows[0];
       if (!order) throw httpError('Order not found', 404);
-      const status = payment.status === 'finished' && order.credited_at ? 'finished' : payment.status;
+      if (order.credited_at) return order;
+      const status = payment.status;
       const updated = (await client.query(
         `update orders set status=$2,actually_paid=coalesce($3,actually_paid),pay_amount=coalesce($4,pay_amount),
            address=coalesce($5,address),network=coalesce($6,network),payment_uri=coalesce($7,payment_uri),
@@ -575,7 +589,7 @@ export function createRepository(pool, config) {
   async function pendingOrders(limit = 25) {
     return (await pool.query(
       `select * from orders where credited_at is null and provider_id is not null
-         and status in ('waiting','confirming','confirmed','sending','partially_paid')
+         and status in ('waiting','confirming','confirmed','sending','partially_paid','finished')
          and (last_checked_at is null or last_checked_at < now()-make_interval(secs=>$2))
        order by created_at limit $1`,
       [limit, config.paymentPollMinMs / 1000]
@@ -757,11 +771,12 @@ export function createRepository(pool, config) {
     });
   }
 
-  async function nextQueuedCall() {
+  async function nextQueuedCall(busyDevices = []) {
     return (await pool.query(
       `select c.* from calls c join call_jobs j on j.call_id=c.id
        where j.state='queued' and j.available_at<=now() and c.state='queued'
-       order by j.available_at limit 1`
+       and not (coalesce(c.carrier_device_id::text,'') = any($1::text[]))
+       order by j.available_at limit 1`, [busyDevices.map(id => String(id ?? ''))]
     )).rows[0] || null;
   }
 
@@ -816,7 +831,7 @@ export function createRepository(pool, config) {
   async function markConnected(callId) {
     return withTransaction(pool, async client => {
       const call = (await client.query('select * from calls where id=$1 for update', [callId])).rows[0];
-      if (!call || call.ended_at || ['connected', 'ending', 'review'].includes(call.state)) return call;
+      if (!call || call.ended_at || ['connected', 'ending', 'review'].includes(call.state)) return null;
       return (await client.query(
         `update calls set state='connected',started_at=coalesce(started_at,now()),updated_at=now()
          where id=$1 returning *`, [callId]
@@ -878,9 +893,9 @@ export function createRepository(pool, config) {
     return {
       id: row.id, app: row.app, app_label: row.app_label || null, category: row.category || 'call',
       mode: row.mode || 'call', camera: row.camera || 'front', kyc_steps: row.kyc_steps || [],
-      state: row.state, stream_token: row.stream_token,
+      state: row.state, stream_token: ['ended','failed'].includes(row.state)?null:row.stream_token,
       face_model_id: row.face_model_id, face_label: row.face_label, paired_account: row.paired_account,
-      max_seconds: row.max_seconds, rate_milli_per_min: Number(row.rate_milli_per_min || 0), charge_milli: Number(row.charge_milli || 0),
+      verified_call_seconds: Number(row.verified_call_seconds || 0), max_seconds: row.max_seconds, rate_milli_per_min: Number(row.rate_milli_per_min || 0), charge_milli: Number(row.charge_milli || 0),
       voice_model_id: row.voice_model_id || null, voice_model_label: row.voice_model_label || null,
       started_at: row.started_at, last_heartbeat_at: row.last_heartbeat_at,
       ended_at: row.ended_at, end_reason: row.end_reason, error: row.error, created_at: row.created_at
@@ -901,7 +916,7 @@ export function createRepository(pool, config) {
     const rows = (await pool.query(
       `select * from video_app_presets where enabled order by sort asc, label asc`
     )).rows;
-    return rows.map(presetPublic);
+    return rows.filter(row => cloudAppAllowed(row.key) && row.mode === 'call').map(row => ({ ...presetPublic(row), requires_face: false, requires_voice: false }));
   }
 
   async function findVideoPreset(key) {
@@ -1104,12 +1119,15 @@ export function createRepository(pool, config) {
     if (user.status && user.status !== 'active') throw httpError('Account suspended by operator', 403);
     if (!VIDEO_TIERS.includes(user.tenant_tier || 'customer')) throw httpError('Video calls not available on this tier', 403);
     return withTransaction(pool, async client => {
+      // Serialize admission decisions across tenants (global queue capacity).
+      await client.query('select pg_advisory_xact_lock(28176349)');
       const settings = await getSettings(client);
       if (settings.maintenance) throw httpError('Maintenance mode: new sessions are paused', 503);
       if (settings.gateway_state === 'offline') throw httpError('Service offline', 503);
       const wantedKey = String(preset || app || 'telegram').trim().toLowerCase();
-      let appPreset = (await client.query('select * from video_app_presets where key=$1 and enabled', [wantedKey])).rows[0] || null;
-      if (!appPreset && !VIDEO_APPS.includes(wantedKey)) throw httpError('Unsupported app', 400);
+      let appPreset = (await client.query('select * from video_app_presets where key=$1', [wantedKey])).rows[0] || null;
+      if (!cloudAppAllowed(wantedKey) || !appPreset || !appPreset.enabled || appPreset.mode !== 'call') throw httpError('Unsupported cloud Android app', 400);
+      if (faceModelId || voiceModelId) throw httpError('Cloud Android uses authentic accounts and media only', 400);
       const appKey = appPreset?.key || wantedKey;
       const category = appPreset?.category || 'call';
       const mode = appPreset?.mode || 'call';
@@ -1121,34 +1139,15 @@ export function createRepository(pool, config) {
         [user.tenant_id]
       )).rows[0];
       if (active) throw httpError('An active video session already exists for this account', 409);
-      let model = null;
-      if (faceModelId) {
-        model = (await client.query(
-          `select * from video_face_models where id=$1 and enabled and (tenant_id is null or tenant_id=$2)`,
-          [faceModelId, user.tenant_id]
-        )).rows[0];
-        if (!model) throw httpError('Face model not found', 404);
-      }
-      let voice = null;
-      if (voiceModelId) {
-        voice = (await client.query(
-          `select * from voice_models where id=$1 and enabled and (tenant_id is null or tenant_id=$2)`,
-          [voiceModelId, user.tenant_id]
-        )).rows[0];
-        if (!voice) throw httpError('Voice model not found', 404);
-      }
+      const model = null, voice = null;
       const running = (await client.query(
         `select count(*)::int n from video_sessions where state in ('allocating','booting','pairing','ready')`
       )).rows[0].n;
       const capacity = Math.max(1, Number(settings.capacity_limit || 4));
       if (running >= capacity) throw httpError('All cloud video slots busy', 409);
       const rate = Number(config.videoMilliPerMin || 0);
-      const wallet = (await client.query('select balance_milli,reserved_milli from wallets where tenant_id=$1', [user.tenant_id])).rows[0];
-      const available = user.unlimited_calls ? Infinity : Math.max(0, Number(wallet?.balance_milli || 0) - Number(wallet?.reserved_milli || 0));
-      if (rate > 0 && available < rate) throw httpError('Insufficient DTK for a video call (1 minute minimum)', 402);
-      const tierCap = VIDEO_TIER_SECONDS[user.tenant_tier || 'customer'] || 900;
-      const affordable = rate > 0 && Number.isFinite(available) ? Math.floor(available / rate) * 60 : tierCap;
-      const maxSeconds = Math.max(60, Math.min(tierCap, affordable || tierCap));
+      // The lease is independent from call billing. Never hold or charge at boot.
+      const maxSeconds = VIDEO_TIER_SECONDS[user.tenant_tier || 'customer'] || 900;
       const token = randomBytes(24).toString('hex');
       const session = (await client.query(
         `insert into video_sessions(tenant_id,user_id,app,app_label,preset_id,category,mode,camera,kyc_steps,state,stream_token,face_model_id,face_label,voice_model_id,voice_model_label,max_seconds,rate_milli_per_min)
@@ -1181,14 +1180,12 @@ export function createRepository(pool, config) {
   }
 
   async function finalizeVideoSession(client, session, state, reason) {
-    const seconds = session.started_at ? Math.max(0, Math.floor((Date.now() - new Date(session.started_at).getTime()) / 1000)) : 0;
-    const capped = Math.min(Number(session.max_seconds || 0), seconds);
-    const rate = Number(session.rate_milli_per_min || 0);
-    const charge = session.started_at && rate > 0 ? Math.max(1, Math.ceil(capped / 60)) * rate : 0;
+    const capped = Math.min(Number(session.max_seconds || 0), Number(session.verified_call_seconds || 0));
+    const charge = verifiedCallCharge(capped, session.rate_milli_per_min, session.max_seconds);
     let charged = 0;
     if (charge > 0) {
-      const wallet = (await client.query('select balance_milli from wallets where tenant_id=$1 for update', [session.tenant_id])).rows[0];
-      charged = Math.min(charge, Math.max(0, Number(wallet?.balance_milli || 0)));
+      const wallet = (await client.query('select balance_milli,reserved_milli from wallets where tenant_id=$1 for update', [session.tenant_id])).rows[0];
+      charged = Math.min(charge, Math.max(0, Number(wallet?.balance_milli || 0) - Number(wallet?.reserved_milli || 0)));
       if (charged > 0) {
         const reference = `video:${session.id}`;
         const existing = (await client.query('select id from ledger_entries where reference=$1', [reference])).rows[0];
@@ -1208,6 +1205,38 @@ export function createRepository(pool, config) {
       detail: { state, reason: reason || null, seconds: capped, charge_milli: charged }
     });
     return updated;
+  }
+
+  // Only an independently authenticated provider adapter may report connected VIDEO seconds.
+  async function reportVideoCallSeconds(id, seconds) {
+    return withTransaction(pool, async client => {
+      const row = (await client.query('select * from video_sessions where id=$1 for update', [id])).rows[0];
+      if (!row) throw httpError('Video session not found', 404);
+      if (row.state !== 'ready' || !row.started_at) throw httpError('Android session is not ready', 409);
+      const elapsed = Math.max(0, Math.floor((Date.now() - new Date(row.started_at).getTime()) / 1000));
+      let value;
+      try { value = meterSeconds(Number(row.verified_call_seconds || 0), seconds, elapsed, Number(row.max_seconds)); }
+      catch (error) { throw httpError(error.message, 400); }
+      const updated = (await client.query('update video_sessions set verified_call_seconds=$2,updated_at=now() where id=$1 returning *', [id,value])).rows[0];
+      return updated;
+    });
+  }
+  async function reapCloudSessions() {
+    const rows = (await pool.query(`select id from video_sessions where
+      (state='allocating' and created_at < now()-interval '5 minutes') or
+      (state in ('booting','pairing','ready','ending') and coalesce(last_heartbeat_at,claimed_at,created_at) < now()-interval '45 seconds') or
+      (state='booting' and claimed_at < now()-interval '8 minutes') or
+      (state='ready' and started_at < now() - (max_seconds * interval '1 second'))`)).rows;
+    for (const {id} of rows) {
+      await withTransaction(pool, async client => {
+        const row = (await client.query(`select * from video_sessions where id=$1 and (
+          (state='allocating' and created_at < now()-interval '5 minutes') or
+          (state in ('booting','pairing','ready','ending') and coalesce(last_heartbeat_at,claimed_at,created_at) < now()-interval '45 seconds') or
+          (state='booting' and claimed_at < now()-interval '8 minutes') or
+          (state='ready' and started_at < now() - (max_seconds * interval '1 second'))) for update`,[id])).rows[0];
+        if (row) await finalizeVideoSession(client,row,'failed','Android lease expired or host disconnected');
+      });
+    }
   }
 
   async function settleVideoSessionById(sessionId, state, reason) {
@@ -1261,7 +1290,7 @@ export function createRepository(pool, config) {
 
   async function adminVideoSessions(limit = 50) {
     return (await pool.query(
-      `select s.*, u.name user_name, u.telegram_id, t.name tenant_name
+      `select s.id,s.tenant_id,s.user_id,s.app,s.app_label,s.state,s.host,s.slot,s.created_at,s.started_at,s.ended_at,s.end_reason,s.max_seconds,s.verified_call_seconds,s.rate_milli_per_min,s.charge_milli, u.name user_name, u.telegram_id, t.name tenant_name
        from video_sessions s join users u on u.id=s.user_id join tenants t on t.id=s.tenant_id
        order by s.created_at desc limit 100`
     )).rows;
@@ -1846,14 +1875,14 @@ export function createRepository(pool, config) {
 
   return {
     pool, config, bootstrapUser, getSessionUser, authReplay, me, quote, reserveCall, listCalls, getCall,
-    voiceCredentials, getSipCredential, settleCall, resolveReview, markReview, requestEnd, updateCallReceipt,
+    voiceCredentials, getSipCredential, rejectOrigination, settleCall, resolveReview, markReview, requestEnd, updateCallReceipt,
     getSettings, adminListUsers, adminUserDetail, adminCreateUser, adminUpdateUser, adminAdjustBalance,
     adminListVouchers, adminCreateVoucher, adminRevokeVoucher, redeemVoucher,
     adminArchiveOrders, adminSetOrderArchived, adminRequestEnd, adminUpdateSettings,
     adminAudit, adminFinance, adminHealth, createRecording, finishRecording, listRecordings, getRecording, setRecordingSaved, deleteRecording, pruneUnsavedRecordings, pruneUnsavedForCall,
     videoPublic, presetPublic, listVideoPresets, adminListVideoPresets, adminUpsertVideoPreset, adminDeleteVideoPreset,
     listFaceModels, createFaceModel, createFaceUpload, deleteFaceModel, listVoiceModels, createVoiceModel, createVoiceUpload, deleteVoiceModel, adminListVoiceModels, adminCreateVoiceModel, setLockedCallerId, setLockedDestination, allocateVideoSession, getVideoSession, listVideoSessions,
-    updateVideoSession, endVideoSession, settleVideoSessionById, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
+    updateVideoSession, endVideoSession, settleVideoSessionById, reportVideoCallSeconds, reapCloudSessions, adminVideoSessions, adminVideoModels, adminCreateVideoModel,
     createOrder, attachOrderProvider, failOrder, listOrders, getOrder, cancelOrder, getOrderById, updateOrderStatus,
     creditOrder, pendingOrders, wallet, listContacts, saveContact, listSavedCallerIds, syncDevices,
     setDeviceHealth, listDevices, adminOverview, adminSetRate, updateDevice, provisionDevice,

@@ -1,0 +1,52 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 check:local
+> node --check src/server.mjs && node --check src/app.mjs && node --check public/app.js && node --check public/ghost/app.js && npm run build:client && npm run test:local
+
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 build:client
+> esbuild src/browser-entry.mjs --bundle --format=esm --minify --outfile=public/vendor.js
+
+
+  public/vendor.js  276.8kb
+
+⚡ Done in 85ms
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 test:local
+> node --test tests/core.test.mjs tests/carrier.test.mjs tests/regressions.test.mjs
+
+FreeSWITCH hangup failed 11111111-1111-4111-8111-111111111111 ESL timeout
+✔ SIPUP client authenticates and reads documented resources (6.721511ms)
+✔ SIPUP device operations use documented number/name and SRTP payloads (1.712802ms)
+✔ SIPUP retries honor Retry-After exactly instead of capping at five seconds (1.273737ms)
+✔ NOWPayments client creates and reads a normalized payment (1.442152ms)
+✔ mock payment provider retains exact order amount and can settle (1.160065ms)
+✔ ESL parser handles FreeSWITCH LF headers and reply-text frames (0.431973ms)
+✔ FreeSWITCH originate sets requested caller ID on outbound SIP headers (0.827382ms)
+✔ FreeSWITCH hangup treats an already-gone leg as terminated and reports real command failures (1.964383ms)
+✔ FreeSWITCH originate rejects channel-variable and SIP header injection (0.396119ms)
+✔ Telegram Mini App signature, freshness, and user extraction (2.666785ms)
+✔ NOWPayments canonical IPN verification (0.546016ms)
+✔ integer billing and destination validation (0.431523ms)
+✔ caller ID is arbitrary and safe for carrier channel variables (0.423401ms)
+✔ exact decimal comparisons prevent float payment errors (0.441669ms)
+✔ signed session round trip and tamper rejection (0.966122ms)
+✔ standard half-dollar voice rate preserves prepaid minimum and prorated seconds (0.300916ms)
+✔ cent conversion rejects hidden fractional cents and overflow (1.042979ms)
+✔ API endpoint is same-origin by default and configured remote endpoints require HTTPS (0.287164ms)
+✔ JSON client reports HTML misrouting and retains 401 status for login recovery (3.251971ms)
+✔ development auth is opt-in; rejects public bind and remote database (1.211703ms)
+✔ destructive integration tests refuse non-local or non-test databases (0.259353ms)
+✔ payment snapshot checks price, denomination, address and original quote, not only actual paid (0.513998ms)
+✔ tiny numeric provider payment values normalize without scientific notation (0.742304ms)
+✔ local health and static routes with fake database; only explicit dev owner is admin (3.671356ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 234.72989

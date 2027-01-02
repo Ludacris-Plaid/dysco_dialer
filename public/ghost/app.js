@@ -1,14 +1,25 @@
+import { cloneInput, fallbackAudio } from '/audio-v8.js?v=20270102d';
+import { monitorUplink, reconnectMic, watchPackets, prepareVoice, setupClock, detachPlayback, allowCallInvite, monitorCallAudio, acquireMic, releaseMic, updateRemoteStream, waitForRegistration } from '/media-lifecycle.js?v=20270102d';
+import '/ghost/audio.js?v=20270102d';
+import { affordableTalkSeconds, callBudget, readCallNetwork, networkQuality } from '/call-insights.js';
+import { DIALING_REGIONS, dialingRegion, selectDialingPrefix } from '/dialing-regions.js';
+import { DEFAULT_DESTINATION, destinationDraft, formatDestination, appendDestinationDigit, deleteDestinationDigit, isDestinationEmpty, validDestinationNumber } from '/phone-number.js';
+import { openUserGuide, closeUserGuide } from '/user-guide.js';
+import { toPcm48k, pcmToFloat, playbackStart } from '/cloud-audio.js';
+import { bill as voiceBill } from '/voice-billing.js';
+import { resolveApiBase, requestJson } from '/api-client.js';
 /* Dysco Dialer — Ghost Protocol (live backend integration)
    Presentation layer only: all calls, billing, orders, ledger and admin
    mutations are verified by the existing Node API. */
 
 const $ = id => document.getElementById(id);
 const tg = window.Telegram?.WebApp;
-const SAME_ORIGIN_BACKENDS = new Set(['148.116.71.38.nip.io', '127.0.0.1', 'localhost']);
-const API_BASE = window.DYSCO_API_BASE || `${SAME_ORIGIN_BACKENDS.has(location.hostname) ? '' : 'https://148.116.71.38.nip.io'}/api`;
+let API_BASE;
+try { API_BASE = resolveApiBase(window.DYSCO_API_BASE, location.origin); }
+catch (error) { console.error(error.message); API_BASE = null; }
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => (Number(n || 0) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
-const fmtDtk = milli => (Number(milli || 0) / 100000).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const fmtDtk = milli => (Number(milli || 0) / 100000).toLocaleString(undefined, { maximumFractionDigits: 5 });
 const usd = cents => `$${(Number(cents || 0) / 100).toFixed(2)}`;
 const clock = s => { s = Math.max(0, Math.floor(Number(s) || 0)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 const dateText = t => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
@@ -30,7 +41,7 @@ function displayDigits(value) {
 let config = null, token = sessionStorage.getItem('dysco-session'), me = null;
 let tab = 'dialer', adminTab = 'overview';
 let calls = [], current = null, summary = null, postCall = null, postCallTimer = null, quote = null, quoteSeq = 0, quoteTimer = null, busy = false, pollTimer = null;
-let recentCallerIds = [], dialerDestination = '', dialerCallerId = '';
+let recentCallerIds = [], dialerDestination = DEFAULT_DESTINATION, dialerCallerId = '';
 let walletData = null, packages = [], orders = [], selectedPackage = null, selectedCoin = 'ltc', activeOrder = null, orderPoll = null, walletLoading = false;
 let contacts = [], adminData = null, health = null, healthTimer = null;
 let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = null, adminHealth = null;
@@ -58,14 +69,16 @@ async function refreshGpuStatus() {
   try { gpuStatus = await api('/video/gpu-status'); } catch { gpuStatus = null; }
   updateHeader();
 }
+let videoFxSettings = { ...fxSettings };
 const VIDEO_FX_KEY = 'dysco-video-fx';
-try { const saved = JSON.parse(localStorage.getItem(VIDEO_FX_KEY) || 'null'); if (saved && typeof saved === 'object') fxSettings = { ...fxSettings, ...saved }; } catch {}
+try { const saved = JSON.parse(localStorage.getItem(VIDEO_FX_KEY) || 'null'); if (saved && typeof saved === 'object') videoFxSettings = { ...videoFxSettings, ...saved }; } catch {}
 let videoAudio = null;
 const pageState = { stats: 1, ledger: 1 };
 const PAGE_SIZE = 25;
 let toastTimer = null, modalAction = null, lastHealthCheck = null;
 let ambient = null, scope = null, timerLoop = null, rtcBusy = false;
 let signalSnapshot = null;
+let voiceIndicators = true;
 let avatarObjectUrl = null, avatarFor = null;
 const CNAM_STORE_KEY = 'dysco-cnam-v3';
 const CNAM_TTL_NAME = 7 * 24 * 3600e3, CNAM_TTL_UNLISTED = 24 * 3600e3;
@@ -98,32 +111,33 @@ async function api(path, body, options = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   const init = { method, headers };
   if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-  const response = await fetch(`${API_BASE}${path}`, init);
-  let data = {};
-  try { data = await response.json(); } catch {}
-  if (response.status === 401 && path !== '/auth') {
-    token = null; sessionStorage.removeItem('dysco-session');
-    throw Error('Session expired. Reopen the Mini App.');
+  if (!API_BASE) throw Error('Invalid API configuration; check runtime-config.js.');
+  // A slow request from an old session must not clear a newer login.
+  const requestToken = token;
+  try {
+    return await requestJson(API_BASE, path, init, fetch, options.timeoutMs ?? 120000);
+  } catch (error) {
+    if (error.status === 401 && path !== '/auth' && token === requestToken) {
+      token = null; sessionStorage.removeItem('dysco-session');
+    }
+    throw error;
   }
-  if (!response.ok) throw Error(data.error || `Request failed (${response.status})`);
-  return data;
 }
 
 async function refreshHealth() {
   try {
-    const response = await fetch(`${API_BASE.replace(/\/api$/, '')}/health`, { cache: 'no-store' });
-    health = response.ok ? await response.json() : null;
+    health = await requestJson(API_BASE.replace(/\/api$/, ''), '/health', { cache: 'no-store' }, fetch, 10000);
   } catch { health = null; }
   lastHealthCheck = new Date();
 }
 
 /* ---------------- ringback + media ---------------- */
 function startRingback() {
-  if (media.ringback) return;
+  if (media.ending || media.ringback) return;
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return;
   try {
-    const ctx = new Ctx();
+    const ctx = media.toneContext ||= new Ctx();
     const gain = ctx.createGain(); gain.gain.value = 0; gain.connect(ctx.destination);
     const o1 = ctx.createOscillator(); o1.frequency.value = 440;
     const o2 = ctx.createOscillator(); o2.frequency.value = 480;
@@ -138,70 +152,69 @@ function startRingback() {
       gain.gain.linearRampToValueAtTime(0, t + 2.05);
     };
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-    cycle();
     media.ringback = { ctx, gain, o1, o2, timer: setInterval(cycle, 6000) };
+    cycle();
   } catch {}
 }
 function stopRingback() {
   const rb = media.ringback; if (!rb) return;
   media.ringback = null;
   clearInterval(rb.timer);
-  try { rb.gain.gain.value = 0; rb.o1.stop(); rb.o2.stop(); rb.ctx.close(); } catch {}
+  try { rb.gain.gain.value = 0; rb.o1.stop(); rb.o2.stop(); rb.o1.disconnect(); rb.o2.disconnect(); rb.gain.disconnect(); } catch {}
+}
+function disposeCallAudio() {
+  stopRingback();
+  media.toneContext?.close().catch(() => {});
+  media.toneContext = null;
+  closeWebAudioPlayback();
+  media.uplink?.stop();
+  media.uplink = media.repair = media.fxLoading = null;
 }
 function attachRemoteAudio(session) {
   const audio = $('remote-audio');
   const pc = session?.sessionDescriptionHandler?.peerConnection;
-  if (!audio || !pc) return false;
+  if (!audio || !pc || media.session !== session) return false;
   const tracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio' && t.readyState !== 'ended');
+  const changed = updateRemoteStream(audio, tracks);
+  if (changed) closeWebAudioPlayback();
   if (!tracks.length) return false;
-  const stream = new MediaStream(tracks);
-  if (audio.srcObject !== stream) audio.srcObject = stream;
-  audio.autoplay = true;
-  audio.playsInline = true;
-  audio.muted = held;
-  media.remoteAudioBlocked = false;
-  const played = audio.play();
-  if (played?.catch) played.catch(() => {
-    if (media.session !== session) return;
-    media.remoteAudioBlocked = true;
-    if (attachWebAudioPlayback(session) && media.remotePlayback?.ctx?.state === 'running') { media.remoteAudioBlocked = false; return; }
-    if (!held) toast('Tap screen to enable call audio');
+  const stream = audio.srcObject;
+  const valid = () => media.session === session && !media.ending && audio.srcObject === stream;
+  const blocked = value => {
+    if (!valid()) return;
+    media.remoteAudioBlocked = value;
+    if ($('enable-sound')) $('enable-sound').hidden = !value;
+  };
+  const fallback = media.remotePlayback;
+  if (fallback) {
+    audio.muted = true;
+    if (!held) fallback.resume();
+    return true;
+  }
+  audio.autoplay = true; audio.playsInline = true; audio.muted = held;
+  if (!changed && !audio.paused && !media.remoteAudioBlocked) return true;
+  const attempt = media.playAttempt = {};
+  audio.play().then(() => {
+    if (media.playAttempt === attempt) blocked(false);
+  }).catch(() => {
+    if (!valid() || media.playAttempt !== attempt || held) return;
+    blocked(true);
+    const output = fallbackAudio(audio, stream, audioOutputId, blocked);
+    if (output) { media.remotePlayback = output; output.resume(); }
+    else toast('Tap Enable sound to retry call audio');
   });
   return true;
 }
-function attachWebAudioPlayback(session) {
-  const pc = session?.sessionDescriptionHandler?.peerConnection;
-  if (!pc || media.session !== session) return false;
-  const tracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio' && t.readyState !== 'ended');
-  if (!tracks.length) return false;
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) return false;
-  try {
-    let ctx, gain;
-    const existing = media.remotePlayback;
-    if (existing && existing.ctx && existing.ctx.state !== 'closed') {
-      ctx = existing.ctx; gain = existing.gain || ctx.createGain();
-      try { existing.source?.disconnect(); } catch {}
-    } else {
-      ctx = new Ctx(); gain = ctx.createGain(); gain.gain.value = 1; gain.connect(ctx.destination);
-    }
-    const source = ctx.createMediaStreamSource(new MediaStream(tracks));
-    source.connect(gain);
-    media.remotePlayback = { ctx, source, gain, session };
-    media.remoteAudioBlocked = false;
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-    return true;
-  } catch { return false; }
-}
 function closeWebAudioPlayback() {
-  const p = media.remotePlayback; media.remotePlayback = null;
-  if (!p) return;
-  try { p.source?.disconnect(); p.gain?.disconnect(); p.ctx?.close(); } catch {}
+  media.playAttempt = null;
+  media.remotePlayback?.close();
+  media.remotePlayback = null;
 }
 function unlockRemoteAudio() {
   scope?.resume?.();
   const audio = $('remote-audio');
-  if (!audio || media.session || audio.dataset.unlocked) return;
+  if (!audio || media.session || audio.dataset.unlocked || media.unlocking) return;
+  media.unlocking = true;
   try {
     audio.muted = true;
     audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=';
@@ -212,52 +225,71 @@ function unlockRemoteAudio() {
       audio.load();
       audio.muted = false;
       audio.dataset.unlocked = '1';
-    }).catch(() => { audio.muted = false; audio.removeAttribute('src'); });
-  } catch { audio.muted = false; }
+    }).catch(() => { if (!media.session) { audio.muted = false; audio.removeAttribute('src'); } }).finally(() => { media.unlocking = false; });
+  } catch { media.unlocking = false; audio.muted = false; }
 }
 function retryRemoteAudio() {
+  if (media.fx?.ctx?.state === 'suspended' || media.fx?.ctx?.state === 'interrupted') media.fx.ctx.resume().catch(() => {});
   const audio = $('remote-audio');
   if (!audio || !media.session || held) return;
-  const rp = media.remotePlayback;
-  if (rp?.ctx && rp.ctx.state === 'suspended') rp.ctx.resume().catch(() => {});
-  if (media.remoteAudioBlocked || !audio.srcObject || audio.paused) {
+  if (media.remoteAudioBlocked || !audio.srcObject || audio.paused || (media.remotePlayback && media.remotePlayback.ctx.state !== 'running')) {
     attachRemoteAudio(media.session);
-    attachWebAudioPlayback(media.session);
   }
 }
-function ensureMic() {
-  if (media.micStream && media.micStream.getAudioTracks().some(track => track.readyState === 'live')) return Promise.resolve(media.micStream);
-  if (media.micPromise) return media.micPromise;
-  const preferred = {
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      channelCount: 1,
-      sampleRate: 48000,
-      sampleSize: 16,
-      latency: { ideal: 0.02 }
-    }
-  };
-  const fallback = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
-  media.micPromise = navigator.mediaDevices.getUserMedia(preferred)
-    .catch(() => navigator.mediaDevices.getUserMedia(fallback))
-    .then(stream => { media.micStream = stream; return stream; })
-    .finally(() => { media.micPromise = null; });
-  return media.micPromise;
-}
+function ensureMic() { return acquireMic(media); }
 async function persistentMediaStreamFactory() {
+  const session = media.session;
+  if (!session) throw Error('No active call media session');
   const base = await ensureMic();
-  return new MediaStream(base.getAudioTracks().map(track => track.clone()));
+  if (media.session !== session) throw Error('Call media cancelled');
+  const source = base.getAudioTracks().find(t => t.readyState === 'live');
+  if (source?.muted) await new Promise(resolve => {
+    const done = () => { clearTimeout(timer); source.removeEventListener?.('unmute', done); resolve(); };
+    const timer = setTimeout(done, 1500);
+    source.addEventListener?.('unmute', done, { once: true });
+  });
+  return new MediaStream(source ? [source] : []);
+}
+async function refreshMicAtAnswer(invite) {
+  const pc = invite.sessionDescriptionHandler?.peerConnection;
+  const sender = pc?.getSenders().find(s => s.track?.kind === 'audio')
+    || pc?.getTransceivers?.().find(t => t.receiver?.track?.kind === 'audio')?.sender;
+  if (!sender) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const track = stream.getAudioTracks().find(t => t.readyState === 'live');
+    if (!track || media.session !== invite) { stream.getTracks().forEach(t => t.stop()); return; }
+    await sender.replaceTrack(track);
+    if (media.session !== invite) { stream.getTracks().forEach(t => t.stop()); return; }
+    media.micStream?.getTracks().forEach(t => t.stop());
+    media.micStream = stream;
+    track.enabled = !held && !muted;
+    attachScopeStreams();
+  } catch {}
 }
 
+let warmAfter = 0, callClock = null;
+function warmVoice() {
+  if (!config?.live || busy || current || videoMode || videoSession || media.session ||
+      media.registerPromise || Date.now() < warmAfter) return;
+  warmAfter = Date.now() + 30000;
+  // No microphone request or call reservation until the user presses Call.
+  void ensureRegistered().catch(() => {});
+}
 async function ensureRegistered() {
   if (!config.live) return true;
-  if (media.ua && media.registered) return true;
   if (media.registerPromise) return media.registerPromise;
+  if (media.ua && media.registered && media.ua.isConnected() && Date.now() < media.renewAt) return true;
   media.registerPromise = (async () => {
-    const sip = await import('/vendor.js');
-    const credentials = await api('/voice/credentials', {});
+    if (media.ua) {
+      if (media.session) throw Error('Cannot replace SIP transport during an active call');
+      const stale = media.ua;
+      media.ua = null; media.registerer = null; media.registered = false;
+      await stale.stop().catch(() => {});
+    }
+    const [sip, credentials] = await Promise.all([
+      import('/vendor.js'), api('/voice/credentials', {}, {timeoutMs:15000})
+    ]);
     const uri = sip.UserAgent.makeURI(`sip:${credentials.username}@${credentials.domain}`);
     if (!uri) throw Error('Invalid SIP identity');
     const ua = new sip.UserAgent({
@@ -268,30 +300,26 @@ async function ensureRegistered() {
       transportOptions: { server: credentials.wss_url },
       sessionDescriptionHandlerFactory: sip.Web.defaultSessionDescriptionHandlerFactory(persistentMediaStreamFactory),
       sessionDescriptionHandlerFactoryOptions: { peerConnectionConfiguration: { iceServers: credentials.ice_servers || [] } },
-      delegate: { onInvite: invite => receiveInvite(invite, sip) }
+      delegate: { onInvite: invite => receiveInvite(invite, sip),
+        onDisconnect: () => { if (media.ua === ua) media.registered = false; } }
     });
     try {
+      media.ua = ua;
       await ua.start();
       const registerer = new sip.Registerer(ua);
+      media.registerer = registerer;
       registerer.stateChange.addListener(state => {
-        if (state === sip.RegistererState.Registered) media.registered = true;
-        if (state === sip.RegistererState.Unregistered || state === sip.RegistererState.Terminated) media.registered = false;
+        if (media.ua !== ua) return;
+        media.registered = state === sip.RegistererState.Registered && ua.isConnected();
       });
-      await new Promise((resolve, reject) => {
-        let settled = false;
-        const timer = setTimeout(() => { if (!settled) { settled = true; reject(Error('SIP registration timed out')); } }, 12000);
-        const listener = state => {
-          if (settled) return;
-          if (state === sip.RegistererState.Registered) { settled = true; clearTimeout(timer); resolve(); }
-          if (state === sip.RegistererState.Terminated) { settled = true; clearTimeout(timer); reject(Error('SIP registration rejected')); }
-        };
-        registerer.stateChange.addListener(listener);
-        registerer.register().catch(error => { if (!settled) { settled = true; clearTimeout(timer); reject(error); } });
-      });
-      media.ua = ua; media.registerer = registerer; media.registered = true;
+      await waitForRegistration(registerer, sip.RegistererState);
+      if (!ua.isConnected() || media.ua !== ua) throw Error('SIP transport disconnected during registration');
+      media.voiceUsername = credentials.username;
+      media.renewAt = Date.now() + Math.max(0, (credentials.ttl_seconds ?? 43200) - 120) * 1000;
+      media.registered = true;
       return true;
     } catch (error) {
-      media.registered = false;
+      if (media.ua === ua) { media.ua = null; media.registerer = null; media.registered = false; }
       try { await ua.stop(); } catch {}
       throw error;
     }
@@ -300,7 +328,8 @@ async function ensureRegistered() {
 }
 
 function receiveInvite(invite, sip) {
-  if (media.session) { try { invite.reject(); } catch {} return; }
+  if (!allowCallInvite(media, current)) { invite.reject().catch(() => {}); return; }
+  callClock?.mark('Invite');
   media.session = invite;
   invite.stateChange.addListener(state => {
     if (state === sip.SessionState.Established) onSessionEstablished(invite);
@@ -308,57 +337,77 @@ function receiveInvite(invite, sip) {
   });
   invite.accept({ sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } } })
     .catch(error => {
+      if (media.session !== invite) return;
+      media.ending = true; stopRingback();
+      media.answerError = error;
       toast(`Could not answer call media: ${error.message}`);
+      closeMediaSession().catch(() => {});
       if (current && !current.ended_at) api(`/calls/${current.id}/end`, {}).catch(() => {});
     });
 }
 function onSessionEstablished(invite) {
+  if (media.session !== invite) return;
+  callClock?.mark('Browser answered');
   try {
     const pc = invite.sessionDescriptionHandler?.peerConnection;
     if (pc && !invite.__dyscoTrackBound) {
       invite.__dyscoTrackBound = true;
-      pc.addEventListener('track', () => { if (media.session === invite) attachRemoteAudio(invite); });
-    }
-    try {
-      const pc0 = invite.sessionDescriptionHandler?.peerConnection;
-      if (pc0) {
-        // low-latency playout with adaptive jitter buffer where supported
-        for (const receiver of pc0.getReceivers()) {
-          if (receiver.jitterBufferTarget !== undefined) receiver.jitterBufferTarget = 200;
+      media.stopMonitor?.();
+      media.stopMonitor = monitorCallAudio(pc, {
+        mic: media.micStream, recoverInput: true,
+        play: () => { if (media.session === invite) attachRemoteAudio(invite); },
+        fail: reason => {
+          if (media.session !== invite) return;
+          media.ending = true; stopRingback();
+          media.answerError = Error(reason);
+          toast(reason + '. Ending call.');
+          closeMediaSession().catch(() => {});
+          if (current && !current.ended_at) api(`/calls/${current.id}/end`, {}).catch(() => {});
         }
-      }
-    } catch {}
-    attachRemoteAudio(invite);
-    attachWebAudioPlayback(invite);
-    setTimeout(() => { if (media.session === invite) { attachRemoteAudio(invite); attachWebAudioPlayback(invite); } }, 250);
-    if (fxActive() || fxOpen) applyFxSettings().catch(() => {});
+      });
+    }
+    if (media.session !== invite) return;
+    setTimeout(() => { if (media.session === invite) { attachRemoteAudio(invite); } }, 250);
+    setTimeout(() => { if (media.session === invite) refreshMicAtAnswer(invite); }, 300);
+    media.uplink = createUplink(invite);
     attachScopeStreams();
     updateCallView();
   } catch (error) { toast(`Audio attachment failed: ${error.message}`); }
 }
 function onSessionTerminated(invite) {
   if (media.session !== invite) return;
+  media.ending = true;
+  stopRingback();
+  disposeCallAudio();
+  media.stopMonitor?.(); media.stopMonitor = null;
+  releaseMic(media);
+  for (const sender of invite.sessionDescriptionHandler?.peerConnection?.getSenders() || []) sender.track?.stop();
   cleanupFx();
   closeWebAudioPlayback();
   media.session = null;
   media.remoteAudioBlocked = false;
   const audio = $('remote-audio');
-  if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
+  detachPlayback(audio);
   updateCallView();
 }
 async function closeMediaSession() {
   const session = media.session; media.session = null;
-  if (!session) return;
+  disposeCallAudio();
+  media.stopMonitor?.(); media.stopMonitor = null;
+  releaseMic(media);
+  for (const sender of session?.sessionDescriptionHandler?.peerConnection?.getSenders() || []) sender.track?.stop();
+  cleanupFx();
+  closeWebAudioPlayback();
+  media.remoteAudioBlocked = false;
+  const audio = $('remote-audio');
+  detachPlayback(audio);
+  if (session) {
   try {
     const sip = await import('/vendor.js');
     if (session.state === sip.SessionState.Established) await session.bye();
     else if (session.state === sip.SessionState.Initial || session.state === sip.SessionState.Establishing) await session.reject?.();
   } catch {}
-  cleanupFx();
-  closeWebAudioPlayback();
-  media.remoteAudioBlocked = false;
-  const audio = $('remote-audio');
-  if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
+  }
 }
 async function stopMedia() {
   stopRingback();
@@ -366,13 +415,56 @@ async function stopMedia() {
   await closeMediaSession();
   try { await media.registerer?.unregister(); } catch {}
   try { await media.ua?.stop(); } catch {}
-  try { media.micStream?.getTracks().forEach(track => track.stop()); } catch {}
-  media.micStream = null;
+  releaseMic(media);
   media.ua = null; media.registerer = null; media.registered = false;
 }
 function localSender() {
   const pc = media.session?.sessionDescriptionHandler?.peerConnection;
-  return pc?.getSenders().find(sender => sender.track?.kind === 'audio') || null;
+  return pc?.getSenders().find(sender => sender.track?.kind === 'audio')
+    || pc?.getTransceivers?.().find(t => t.receiver?.track?.kind === 'audio' && !t.stopped)?.sender || null;
+}
+
+function createUplink(session) {
+  const active = () => media.session === session && !media.ending && current?.state === 'connected';
+  const allowed = () => active() && !held && !muted && !document.hidden && !media.fxLoading;
+  return monitorUplink({
+    inspect() {
+      const track = localSender()?.track;
+      const input = media.fx?.originalTrack || track;
+      const broken = t => !t || t.readyState !== 'live' || !t.enabled;
+      return {allowed: allowed(), problem: broken(input) || broken(track) ||
+        (media.fx && (track !== media.fx.processedTrack || media.fx.ctx.state !== 'running'))};
+    },
+    async repair() {
+      const sender = localSender(), fx = media.fx;
+      if (!sender) throw Error('No outbound audio sender');
+      const previous = sender.track, old = media.micStream;
+      // Android WebView returns NotReadableError when a second capture starts
+      // while the old track is still live. Release it before re-capturing.
+      releaseMic(media);
+      const task = reconnectMic({
+        sender, fx, valid: () => active() && fx === media.fx,
+        enabled: () => !held && !muted,
+        profile: {audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,sampleRate:48000,sampleSize:16}},
+        commit(stream, track, source) {
+          media.micStream = stream;
+          if (fx) {
+            fx.source.disconnect();
+            fx.originalTrack.stop();
+            fx.originalTrack = track;
+            fx.source = source;
+            fx.processedTrack.enabled = !held && !muted;
+          }
+          if (previous !== sender.track) previous?.stop();
+          old?.getTracks().forEach(t => t.stop());
+          attachScopeStreams();
+        }
+      });
+      media.repair = task;
+      try { await task; } finally { if (media.repair === task) media.repair = null; }
+    },
+    report: toast
+  });
 }
 
 function ensureScope() {
@@ -382,6 +474,7 @@ function ensureScope() {
   if (scope) scope.destroy();
   scope = new AudioScope(canvas);
   scope.enabled = ambient?.enabled !== false;
+  scope.setAnalysisEnabled(voiceIndicators);
   scope.active = current?.state === 'connected';
   scope.muted = muted; scope.held = held;
   attachScopeStreams();
@@ -389,14 +482,15 @@ function ensureScope() {
   return scope;
 }
 async function attachScopeStreams() {
-  if (!scope || !media.session) return;
-  const pc = media.session.sessionDescriptionHandler?.peerConnection;
-  if (!pc) return;
-  const localTracks = pc.getSenders().map(s => s.track).filter(t => t && t.kind === 'audio');
-  const remoteTracks = pc.getReceivers().map(r => r.track).filter(t => t && t.kind === 'audio');
-  const local = localTracks.length ? new MediaStream(localTracks) : null;
-  const remote = remoteTracks.length ? new MediaStream(remoteTracks) : null;
-  try { await scope.attachStreams(local, remote, media.remotePlayback?.ctx || null); } catch { scope.mode = 'live'; }
+  const target=scope;
+  if (!target || !media.session) return;
+  const pc=media.session.sessionDescriptionHandler?.peerConnection;
+  if(!pc)return;
+  const track=media.fx?.originalTrack || media.micStream?.getAudioTracks()[0] || localSender()?.track;
+  const local=track?new MediaStream([track]):null;
+  target.setAnalysisEnabled(voiceIndicators);
+  try{await target.attachStreams(local,null,media.toneContext?.state==='running'?media.toneContext:null);}
+  catch{if(scope===target)target.detach();}
 }
 
 /* ---------------- voice FX ---------------- */
@@ -404,28 +498,38 @@ function fxActive() {
   return Math.abs(Number(fxSettings.semitones || 0)) > 0.01 || Number(fxSettings.clarity || 0) > 0.01 || Math.abs(Number(fxSettings.gain || 1) - 1) > 0.01;
 }
 async function ensureFx() {
+  if (media.repair) throw Error('Wait for microphone recovery');
   if (media.fx) return media.fx;
   if (!config.live) throw Error('Voice FX needs live browser media');
   if (media.fxLoading) return media.fxLoading;
-  media.fxLoading = (async () => {
+  const loading = (async () => {
     if (!media.session) throw Error('Wait for the browser media session to connect');
+    const session = media.session;
     const sender = localSender();
     if (!sender?.track) throw Error('Microphone track is not attached');
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass || !window.AudioWorkletNode) throw Error('AudioWorklet is not supported by this WebView');
     const ctx = new AudioContextClass();
+    let processedTrack;
+    try {
     await ctx.resume();
     await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
+    if (!fxActive() || media.session !== session || sender.track?.readyState !== 'live') throw Error('Call media changed');
     const node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
     const originalTrack = sender.track;
     const source = ctx.createMediaStreamSource(new MediaStream([originalTrack]));
     const destination = ctx.createMediaStreamDestination();
     source.connect(node); node.connect(destination);
-    const processedTrack = destination.stream.getAudioTracks()[0];
+    processedTrack = destination.stream.getAudioTracks()[0];
+    processedTrack.enabled = false;
     await sender.replaceTrack(processedTrack);
+    if (media.session !== session) throw Error('Call media changed');
+    processedTrack.enabled = !muted && !held;
     media.fx = { ctx, node, source, destination, sender, originalTrack, processedTrack };
     return media.fx;
-  })().finally(() => { media.fxLoading = null; });
+    } catch (error) { processedTrack?.stop(); await ctx.close().catch(() => {}); throw error; }
+  })().finally(() => { if (media.fxLoading === loading) media.fxLoading = null; });
+  media.fxLoading = loading;
   return media.fxLoading;
 }
 function applyFxPreset(name) {
@@ -447,7 +551,20 @@ function applyFxPreset(name) {
 async function applyFxSettings() {
   if (!media.session) { updateCallView(); return; }
   try {
+    if (media.repair) throw Error('Wait for microphone recovery');
+    if (!fxActive() && !media.fx && !media.fxLoading) return;
     const fx = await ensureFx();
+    if (fx !== media.fx) return;
+    if (!fxActive()) {
+      const original = fx.originalTrack;
+      original.enabled = !muted && !held;
+      await fx.sender.replaceTrack(original);
+      if (media.fx !== fx) return;
+      original.enabled = !muted && !held;
+      fx.originalTrack = null;
+      cleanupFx();
+      return;
+    }
     fx.node.parameters.get('semitones').value = fxSettings.semitones;
     fx.node.parameters.get('gain').value = fxSettings.gain;
     fx.node.parameters.get('clarity').value = fxSettings.clarity;
@@ -461,7 +578,7 @@ function cleanupFx() {
   const fx = media.fx; media.fx = null;
   if (!fx) return;
   try {
-    fx.sender?.replaceTrack(fx.originalTrack).catch(() => {});
+    fx.originalTrack?.stop();
     fx.source.disconnect(); fx.node.disconnect(); fx.destination?.disconnect?.();
     fx.processedTrack?.stop(); fx.ctx.close();
   } catch {}
@@ -473,14 +590,14 @@ function stateLabel(state) {
 }
 function callElapsed(call) {
   if (!call?.started_at) return 0;
-  return Math.min(call.max_seconds, Math.floor((Date.now() - new Date(call.started_at).getTime()) / 1000));
+  return Math.max(0, Math.min(call.max_seconds, Math.floor((Date.now() - new Date(call.started_at).getTime()) / 1000)));
 }
 function projectedMilli(call, seconds) {
   if (!call) return 0;
   const rate = Number(call.rate_milli_per_min || 0);
   const connected = Boolean(call.started_at);
   if (!connected) return 0;
-  return Math.ceil(rate * Math.max(60, seconds) / 60);
+  return voiceBill(rate, Math.max(0, Math.floor(seconds)));
 }
 function callStatusOf(c) {
   if (!c.ended_at) return c.state === 'connected' ? 'connected' : c.state === 'ringing' ? 'ringing' : 'connecting';
@@ -521,6 +638,7 @@ function setupTelegram() {
     tg.ready(); tg.expand(); tg.setHeaderColor?.('#090b10'); tg.setBackgroundColor?.('#090b10');
     try { tg.lockOrientation?.(); } catch {}
     tg.onEvent?.('backButtonClicked', async () => {
+      if (closeUserGuide()) return;
       if (tab !== 'dialer') { go('dialer'); return; }
       if (current && !current.ended_at) {
         if (window.confirm('End the active call?')) await endCall();
@@ -786,6 +904,7 @@ function updateMotionButton() {
 }
 function render() {
   stopCnamCycle();
+  for(const audio of document.querySelectorAll('audio[id^="rec-audio-"]')){if(audio.src.startsWith('blob:'))URL.revokeObjectURL(audio.src);}
   const navEl = $('nav'); const navLeft = navEl?.scrollLeft || 0;
   const oldTabs = document.querySelector('.tabs'); const tabsLeft = oldTabs?.scrollLeft || 0;
   updateHeader(); updateNav();
@@ -797,6 +916,9 @@ function render() {
   if (!studioActive && tab !== 'preview' && studioMic) stopStudioMic();
   if (!studioActive && tab !== 'preview' && previewStreamId) stopPreviewVideo();
   const main = $('main'); if (!main) return;
+  const previousScreen=$('video-stream');
+  // Keep the live MJPEG connection when only controls/status rerender.
+  if(previousScreen&&tab==='dialer'&&videoSession?.state==='ready'&&previousScreen.getAttribute('src')===videoStreamUrl(videoSession))previousScreen.remove();
   if (tab === 'dialer') main.innerHTML = current ? callScreen() : videoSession ? videoScreen() : postCall ? postCallScreen() : dialer();
   else if (tab === 'stats') main.innerHTML = statsView();
   else if (tab === 'wallet') main.innerHTML = walletView();
@@ -804,6 +926,8 @@ function render() {
   else if (tab === 'profile') main.innerHTML = profileView();
   else if (tab === 'admin') main.innerHTML = adminView();
   else main.innerHTML = '';
+  const nextScreen=$('video-stream');
+  if(previousScreen&&nextScreen&&previousScreen.getAttribute('src')===nextScreen.getAttribute('src'))nextScreen.replaceWith(previousScreen);
   if (navEl) {
     navEl.scrollLeft = navLeft;
     const cur = navEl.querySelector('[aria-current="page"]');
@@ -819,6 +943,7 @@ function render() {
   if (tab === 'dialer' && current) ensureScope();
   else if (scope) { scope.destroy(); scope = null; }
   updateCallView();
+  updateReturnDock();
   ensureTimerLoop();
   bindRendered();
   syncBackButton();
@@ -835,32 +960,21 @@ function dialKeys() {
   return `<div class="keypad dial-pad">${['1','2','3','4','5','6','7','8','9'].map(x => digit(x)).join('')}${digit('0', '0', 'key-zero')}<button class="key" data-action="backspace" aria-label="Delete digit">⌫</button></div>`;
 }
 function presetPanel() {
-  const selected = videoPresets.find(p => p.key === videoPresetKey) || videoPresets.find(p => p.category === 'call') || videoPresets[0] || null;
-  const cards = (videoPresets.length ? videoPresets : [{ key: 'telegram', label: 'Telegram', category: 'call', camera: 'front', requires_face: true, requires_voice: true }]).map(p => `
-    <button class="preset-card ${p.key === selected?.key ? 'selected' : ''}" data-action="video-preset" data-value="${esc(p.key)}">
-      <strong>${esc(p.label)}</strong>
-      <small>${p.category === 'kyc' ? 'KYC' : 'CALL'}${p.camera === 'back' ? ' · REAR' : ''}</small>
-    </button>`).join('');
-  const caps = selected ? [
-    selected.requires_face ? 'Deepfake face' : null,
-    selected.requires_voice ? 'Cloned voice' : null,
-    selected.mode === 'kyc' ? 'KYC mode' : 'Live app',
-    '2 DTK / min'
-  ].filter(Boolean).join(' · ') : '';
-  return `<div class="video-preset-panel">
-    <div class="panel-head between"><span class="overline">Target app</span>${selected ? `<span class="chip ${selected.category === 'kyc' ? 'amber' : 'cyan'}">${selected.category === 'kyc' ? 'KYC' : 'CALL'}</span>` : ''}</div>
-    <div class="preset-scroll">${cards}</div>
-    <div class="preset-meta small muted">${esc(caps)}</div>
-  </div>`;
+  const selected=videoPresets.find(p=>p.key===videoPresetKey);
+  return `<div class="video-preset-panel"><div class="panel-head between"><span class="overline">Cloud Android apps</span><span class="chip cyan">REMOTE DEVICE</span></div>
+    <div class="preset-scroll">${videoPresets.map(p=>`<button class="preset-card ${p.key===selected?.key?'selected':''}" data-action="video-preset" data-value="${esc(p.key)}"><span class="app-sym">${esc(appSymbol(p))}</span><strong>${esc(p.label)}</strong></button>`).join('')}</div>
+    <div class="cloud-launch-status"><div><small>Cloud host</small><b>${esc((gpuStatus?.state||'unknown').toUpperCase())}</b></div><div><small>Warm-up &amp; idle</small><b class="green">Not billed</b></div></div>
+    <p class="small muted">Use your own account in the Android app. Loading, sign-in and idle time are not billed.</p>
+    ${config?.videoCallMeterConfigured?'':'<p class="small muted">Call metering unavailable — cloud access is unmetered until a verified call provider is connected.</p>'}</div>`;
 }
 function selectedVideoPreset() {
   return videoPresets.find(p => p.key === videoPresetKey) || videoPresets[0] || null;
 }
 function videoFxControls() {
   return `<div class="studio-fx">
-    <label>Pitch <input id="video-sem" type="range" min="-12" max="12" step="0.5" value="${fxSettings.semitones}"><output>${Number(fxSettings.semitones).toFixed(1)}</output></label>
-    <label>Gain <input id="video-gain" type="range" min="0.2" max="3" step="0.05" value="${fxSettings.gain}"><output>${Number(fxSettings.gain).toFixed(2)}</output></label>
-    <label>Clarity <input id="video-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"><output>${Number(fxSettings.clarity).toFixed(2)}</output></label>
+    <label>Pitch <input id="video-sem" type="range" min="-12" max="12" step="0.5" value="${videoFxSettings.semitones}"><output>${Number(videoFxSettings.semitones).toFixed(1)}</output></label>
+    <label>Gain <input id="video-gain" type="range" min="0.2" max="3" step="0.05" value="${videoFxSettings.gain}"><output>${Number(videoFxSettings.gain).toFixed(2)}</output></label>
+    <label>Clarity <input id="video-clarity" type="range" min="0" max="1" step="0.05" value="${videoFxSettings.clarity}"><output>${Number(videoFxSettings.clarity).toFixed(2)}</output></label>
   </div>`;
 }
 function studioFaceSelection() {
@@ -961,8 +1075,8 @@ function studioControls() {
 function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
-      <div class="dialer-top"><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      ${videoMode ? `<div class="experimental-banner">EXPERIMENTAL · Deepfake video and voice. Use at your own risk.</div>${studioPreviewPane()}${presetPanel()}${studioControls()}` : `<div class="field-stack" data-field-wrap="caller">
+      <div class="dialer-top"><div class="dialer-tools"><button class="quick-dial-btn" data-action="quick-destinations" aria-label="Saved and recent destinations" title="Saved and recent destinations">${icon('contacts')}<span>Recents</span></button></div><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
+      ${videoMode ? `${presetPanel()}` : `<div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
           <div class="input-wrap">
@@ -973,22 +1087,41 @@ function dialer() {
         </div>
       </div>
       <div class="field-stack" data-field-wrap="destination">
-        <label for="number">Destination number</label>
+        <div class="field-label-row"><label for="number">Destination number</label><button class="country-picker" id="country-picker" data-action="choose-country" aria-label="Choose international dialing code">${esc(dialingRegion(dialerDestination)?.code||'International')} ▾</button></div>
         <div class="caller-row">
-          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" value="${esc(dialerDestination)}" data-field="destination">
+          <input id="number" class="dial-input" type="text" readonly inputmode="none" autocomplete="off" maxlength="25" aria-label="Destination number" value="${esc(formatDestination(dialerDestination))}" data-field="destination">
           <button class="lock-btn ${lockedDestination ? 'locked' : ''}" data-action="toggle-dest-lock" aria-label="${lockedDestination ? 'Unlock destination' : 'Lock destination'}" title="${lockedDestination ? 'Destination locked — tap to unlock' : 'Lock this destination for future calls'}">${lockedDestination ? '🔒' : '🔓'}</button>
         </div>
       </div>
+      <p class="mini-note" style="text-align:center">Standard voice rate: ${usd((config?.standardVoiceRateMilli ?? 50000) / 1000)}/min · Destination pricing may vary</p>
       ${dialKeys()}`}
       <div class="dial-mode-row">
         <button class="mode-btn ${videoMode ? '' : 'selected'}" data-action="dial-mode" data-value="voice">Voice</button>
-        <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>Video</button>
+        <button class="mode-btn ${videoMode ? 'selected' : ''}" data-action="dial-mode" data-value="video" ${config?.videoEnabled ? '' : 'disabled title="Video calls are not enabled yet"'}>Cloud Android</button>
       </div>
       <button class="primary wide" data-action="call" id="start" disabled>${icon('call')} &nbsp; ${videoMode ? `LAUNCH ${esc((videoPresets.find(p => p.key === videoPresetKey)?.label || 'CLOUD VIDEO').toUpperCase())}` : 'INITIATE CALL'}</button>
     </div>
   </div>`;
 }
 
+function updateDestinationDisplay() {
+  const input=$('number');
+  if(input)input.value=formatDestination(dialerDestination);
+  const country=$('country-picker');
+  if(country){const region=dialingRegion(dialerDestination);country.textContent=(region?.code||'International')+' ▾';country.title=region?.label||'Enter country code manually';}
+}
+function openCountryPicker() {
+  info('International dialing code', `<p class="muted">Selecting a country code starts a new destination. You can also remove +1 with backspace and enter any supported code.</p>
+  <input id="country-search" type="search" placeholder="Search country or +code" aria-label="Search dialing regions">
+  <div class="country-list" id="country-options">${DIALING_REGIONS.map(r=>`<button class="country-option" data-action="set-country" data-value="${esc(r.code)}"><span>${esc(r.label)}</span><b class="mono">${esc(r.code)}</b></button>`).join('')}<button class="country-option" data-action="set-country" data-value="+"><span>Other / manual code</span><b>+</b></button></div>`);
+  $('country-search')?.addEventListener('input',e=>{const q=e.target.value.toLowerCase().trim();document.querySelectorAll('#country-options button').forEach(b=>{b.hidden=!b.textContent.toLowerCase().includes(q);});});
+}
+function openQuickDestinations() {
+  const saved=contacts.filter(c=>validDestinationNumber(c.number)).slice(0,30);
+  const recent=[...new Set(calls.map(c=>c.destination).filter(validDestinationNumber))].slice(0,12);
+  const item=(label,n)=>`<button class="country-option" data-action="select-destination" data-value="${esc(destinationDraft(n))}"><span>${esc(label)}</span><b class="mono">${esc(formatDestination(n))}</b></button>`;
+  info('Quick destinations',`<p class="muted">Choose a saved contact or previous destination. No call starts automatically.</p><h3>Saved contacts</h3><div class="country-list">${saved.map(c=>item(c.name,c.number)).join('')||empty('No saved contacts')}</div><h3>Recent destinations</h3><div class="country-list">${recent.map(n=>item('Recent call',n)).join('')||empty('No recent destinations')}</div>`);
+}
 function updateActiveField() {
   document.querySelectorAll('.dial-input').forEach(input => {
     input.classList.toggle('active', input.dataset.field === activeField);
@@ -1003,33 +1136,32 @@ function pressKey(v) {
   if (activeField === 'caller') {
     if (digitsOf(dialerCallerId).length < 32) dialerCallerId = digitsOf(dialerCallerId) + v;
   } else {
-    if (digitsOf(dialerDestination).length < 15) dialerDestination = digitsOf(dialerDestination) + v;
+    dialerDestination = appendDestinationDigit(dialerDestination, v);
   }
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
-  if (destInput) destInput.value = dialerDestination;
+  if (destInput) updateDestinationDisplay();
   if (activeField === 'caller') onCallerChanged();
   haptic(); syncStartButton();
 }
 
 function backspaceKey() {
   if (activeField === 'caller') dialerCallerId = digitsOf(dialerCallerId).replace(/.$/, '');
-  else dialerDestination = digitsOf(dialerDestination).replace(/.$/, '');
+  else dialerDestination = deleteDestinationDigit(dialerDestination);
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
-  if (destInput) destInput.value = dialerDestination;
+  if (destInput) updateDestinationDisplay();
   if (activeField === 'caller') onCallerChanged();
   syncStartButton();
 }
 function callScreen() {
   const c = current, active = c.state === 'connected';
   const live = Boolean(media.session) && config.live;
-  const callMinute = c.started_at ? c.rate_milli_per_min / 100000 : 0;
   return head('Live communications', 'Dysco Signal Intelligence · live media') + `
   <div class="active-call stack">
-    <div class="panel center">
+    <div class="panel center call-command-hero">
       <div class="overline">${active ? 'Active session' : c.state === 'ringing' ? 'Destination ringing' : 'Establishing connection'}</div>
-      <h1 style="margin:8px 0">${esc(c.destination)}</h1>
+      <h1 style="margin:8px 0">${esc(formatDestination(c.destination))}</h1>
       <div class="call-meta">
         <div class="small muted">Showing as <strong class="violet">${esc(c.caller_id)}</strong></div>
         <div class="timer" id="timer">${clock(callElapsed(c))}</div>
@@ -1038,19 +1170,30 @@ function callScreen() {
           <span id="est-charge" class="mono violet">≈ ${fmtDtk(projectedMilli(c, callElapsed(c)))} DTK</span>
           <span id="next-charge" class="muted small"></span>
         </div>
-        <div class="small muted">Available ${availableDtkText()} DTK · ${clock(c.max_seconds)} cap</div>
+        <div class="small muted">Rate: ${fmtDtk(c.rate_milli_per_min)} DTK/min (${usd(c.rate_milli_per_min / 1000)}/min)</div>
+        <div class="call-budget"><div class="between"><span>Estimated charge</span><b id="call-cost-usd">—</b></div><div class="between"><span>Authorized time remaining</span><b id="call-remaining">—</b></div><div class="call-budget-track"><i id="call-budget-bar"></i></div></div>
       </div>
     </div>
     <div class="panel">
-      <div class="between"><h2>Dysco Signal Intelligence</h2><span class="chip cyan signal-live-chip">${media.session ? 'LIVE' : 'WAITING'}</span></div>
-      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Iris voice scan: stress, pitch and jitter"></canvas>
-      <div class="between"><span class="violet overline">● Outbound</span><span class="cyan overline">● Inbound</span></div>
+      <div class="between"><h2>IRIS · Voice stress analysis</h2><span class="chip cyan signal-live-chip">WAITING</span></div>
+      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live local microphone audio level and pitch variation"></canvas>
+      <div class="iris-readouts"><div><small>Mic level</small><b id="iris-level">—</b></div><div><small>Pitch</small><b class="iris-pitch">—</b></div><div><small>Pitch change</small><b class="iris-jitter">—</b></div></div>
+      <div class="between iris-control"><span id="iris-status" class="small muted">Waiting for local microphone</span><button class="subtle" data-action="toggle-voice-indicators" aria-pressed="${voiceIndicators}">${voiceIndicators?'Pause analysis':'Enable analysis'}</button></div>
+      <p class="iris-disclaimer">Acoustic indicators only. Microphone level and pitch changes do not establish stress, emotions or truthfulness.</p>
+      ${callClock ? '<details><summary>Call setup timing</summary><div class="small muted" id="setup-times"></div></details>' : ''}
+      <div class="between network-heading"><h2>Connection quality</h2><span id="network-quality" class="chip muted">Awaiting telemetry</span></div>
       <div class="scope-metrics">
-        <div class="panel metric"><div class="overline">Voice energy</div><strong id="metric-energy">—</strong><small>RMS outbound</small></div>
+        <div class="panel metric"><div class="overline">Packets in</div><strong id="metric-energy">—</strong><small>Received audio</small></div>
         <div class="panel metric"><div class="overline">Latency</div><strong id="metric-rtt">—</strong><small>RTT ms</small></div>
         <div class="panel metric"><div class="overline">Packet loss</div><strong id="metric-loss">—</strong><small>Inbound %</small></div>
         <div class="panel metric"><div class="overline">Jitter</div><strong id="metric-jitter">—</strong><small>ms</small></div>
         <div class="panel metric"><div class="overline">Codec</div><strong id="metric-codec" style="font-size:16px">—</strong><small>Negotiated</small></div>
+      </div>
+      <div class="between wrap">
+        <span class="small">Packets out <b id="packets-out">—</b></span>
+        <span class="small" id="audio-health" role="status">Checking audio…</span>
+        <button class="subtle" data-action="restore-mic" disabled>Restore mic</button>
+        <button class="subtle" data-action="enable-sound" id="enable-sound" ${media.remoteAudioBlocked?'':'hidden'}>Enable sound</button>
       </div>
       <div class="call-controls">
         ${btn(muted ? 'Unmute' : 'Mute', 'mute', '', `aria-pressed="${muted}" ${(!live) ? 'disabled' : ''}`)}
@@ -1099,6 +1242,7 @@ function postCallScreen() {
       <div class="listrow between"><span class="muted">Showing as</span><b class="mono">${esc(c.caller_id || '—')}</b></div>
       <div class="listrow between"><span class="muted">Destination</span><b class="mono">${esc(c.destination || '—')}</b></div>
       <div class="listrow between"><span class="muted">Connected duration</span><b class="mono">${clock(c.seconds || 0)}</b></div>
+      <div class="listrow between"><span class="muted">Rate</span><b class="mono">${fmtDtk(c.rate_milli_per_min)} DTK/min</b></div>
       <div class="listrow between"><span class="muted">Billed</span><b class="mono">${fmtDtk(c.charge_milli || 0)} DTK</b></div>
       <div class="listrow between"><span class="muted">CNAM preview</span><b class="mono">${esc(c.cnam_preview || '—')}</b></div>
       <div class="listrow between"><span class="muted">Reason</span><b>${esc(c.reason || '—')}</b></div>
@@ -1110,43 +1254,67 @@ function postCallScreen() {
   </div>`;
 }
 function updateIrisReadouts() {
-  if (!scope) return;
-  const pitchEl = document.querySelector('.iris-pitch');
-  if (pitchEl) pitchEl.textContent = scope.mode === 'live' ? (scope.pitch ? `${scope.pitch} Hz` : '— Hz') : `${90 + (scope.score || 0)} Hz`;
-  const jitterEl = document.querySelector('.iris-jitter');
-  if (jitterEl) jitterEl.textContent = `${(scope.jitter || 0).toFixed(2)} %`;
+  const reading=scope?.canMeasure() ? scope.reading : null;
+  const show=(selector,value)=>{const el=document.querySelector(selector);if(el)el.textContent=value;};
+  show('#iris-level',reading?`${reading.dbfs.toFixed(1)} dBFS`:'—');
+  show('.iris-pitch',reading?.pitch!=null?`${reading.pitch} Hz`:'—');
+  show('.iris-jitter',reading&&scope.variation!=null?`${scope.variation.toFixed(1)}%`:'—');
+  show('#iris-status',!voiceIndicators?'Analysis paused':reading?(reading.clipping?'Mic clipping detected':'Local mic · acoustic data only'):'Waiting for local microphone');
+  const toggle=document.querySelector('[data-action="toggle-voice-indicators"]');
+  if(toggle){toggle.textContent=voiceIndicators?'Pause analysis':'Enable analysis';toggle.setAttribute('aria-pressed',String(voiceIndicators));}
+  show('.signal-live-chip',reading?'MIC LIVE':voiceIndicators?'WAITING':'PAUSED');
+}
+function updateReturnDock(){
+  const el=$('call-return');if(!el)return;
+  const show=Boolean(current&&!current.ended_at&&tab!=='dialer');
+  el.hidden=!show;
+  if(show){
+    if(!el.firstElementChild)el.innerHTML='<button data-tab="dialer"><span class="dot"></span><span>Return to active call</span><b id="dock-timer" class="mono"></b><span>›</span></button>';
+    const timer=$('dock-timer');if(timer)timer.textContent=clock(callElapsed(current));
+  }else el.replaceChildren();
 }
 function updateCallView() {
+  updateReturnDock();
   if (!current) return;
   const active = current.state === 'connected';
   const awaiting = current.state === 'ringing' || current.state === 'connecting' || current.state === 'queued' || current.state === 'reserved';
-  if (awaiting && !current.__earlyMedia) startRingback();
+  if (awaiting && !media.earlyAudio) startRingback();
   else stopRingback();
   const timer = $('timer'); if (timer) timer.textContent = clock(callElapsed(current));
+  const times = $('setup-times');
+  if (times && callClock) {
+    if (current.state === 'ringing') callClock.mark('Ringing');
+    if (current.state === 'connected') callClock.mark('Connected');
+    times.textContent = callClock.summary();
+  }
   const status = $('call-status');
   if (status) { status.textContent = stateLabel(current.state); status.className = `chip ${active ? 'green' : 'amber'}`; }
   const est = $('est-charge');
   if (est) est.textContent = `≈ ${fmtDtk(projectedMilli(current, callElapsed(current)))} DTK`;
   const next = $('next-charge');
-  if (next) next.textContent = active ? `Next minute in ${Math.max(0, Math.ceil((callElapsed(current) + 1) / 60) * 60 - callElapsed(current))}s` : '';
+  if (next) next.textContent = active ? 'Per-second billing' : '';
   const end = $('end'); if (end) end.disabled = busy || current.state === 'ending' || current.state === 'review';
   const mock = !config?.live;
   const live = Boolean(media.session) && !mock;
   const ctl = (action, enabled, label, pressed) => {
-    const b = document.querySelector(`.call-controls button[data-action="${action}"]`);
+    const b = document.querySelector(`button[data-action="${action}"]`);
     if (!b) return;
     b.disabled = !enabled;
     if (label !== undefined) b.innerHTML = label;
     if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
   };
+  ctl('restore-mic', active && live && !held && !muted && !media.repair && !media.fxLoading);
   ctl('mute', live, muted ? 'Unmute' : 'Mute', muted);
   ctl('hold', active && !mock, held ? 'Resume' : 'Hold', held);
   ctl('dtmf', live, 'Keypad', dtmfOpen);
   ctl('fx', live, fxActive() ? 'Voice FX ●' : 'Voice FX', fxOpen);
   ctl('speaker', live || active, audioOutputId && audioOutputs.length ? `Speaker · ${audioOutputs.find(d => d.deviceId === audioOutputId)?.label?.slice(0, 14) || 'out'}` : 'Speaker', false);
-  const liveChip = document.querySelector('.signal-live-chip');
-  if (liveChip) liveChip.textContent = media.session ? 'LIVE' : 'WAITING';
+  const budget=callBudget(current,callElapsed(current));
+  const remaining=$('call-remaining');if(remaining)remaining.textContent=budget.remaining==null?'—':clock(budget.remaining);
+  const charge=$('call-cost-usd');if(charge)charge.textContent=usd(budget.charge/1000);
+  const bar=$('call-budget-bar');if(bar)bar.style.width=budget.percent+'%';
   if (scope) { scope.active = active; scope.muted = muted; scope.held = held; }
+  updateIrisReadouts();
   const dot = $('active-call-dot'); if (dot) dot.hidden = !(current && !current.ended_at);
 }
 function ensureTimerLoop() {
@@ -1154,13 +1322,12 @@ function ensureTimerLoop() {
   timerLoop = setInterval(async () => {
     if (tab === 'wallet') updateInvoiceTimers();
     if (current && !current.ended_at) {
+      media.uplink?.tick();
       updateCallView();
-      if (current.state === 'connected' && tab === 'dialer') {
+      if (current.state === 'connected') {
         updateSignalMetrics().catch(() => {});
       } else if (current.state === 'ringing' || current.state === 'connecting') {
         checkEarlyMedia().catch(() => {});
-        const energy = $('metric-energy');
-        if (energy && scope) { const v = scope.energy(0); energy.textContent = v == null ? '—' : `${Math.round(v * 100)}%`; }
         updateIrisReadouts();
       }
     } else if (tab === 'admin' && adminTab === 'health' && adminData?.settings) {
@@ -1176,64 +1343,51 @@ async function checkEarlyMedia() {
   const pc = media.session?.sessionDescriptionHandler?.peerConnection;
   if (!pc) return;
   const stats = await pc.getStats();
+  if (!current || media.session?.sessionDescriptionHandler?.peerConnection !== pc) return;
   let inboundAudio = 0;
   stats.forEach(r => {
     if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) inboundAudio += Number(r.packetsReceived || 0);
   });
   if (inboundAudio > 2 && media.ringback) {
     stopRingback();
-    current.__earlyMedia = true;
+    media.earlyAudio = true;
     const next = $('next-charge');
     if (next && !next.textContent) next.textContent = 'Remote audio received';
   }
 }
 async function updateSignalMetrics() {
-  if (rtcBusy) return;
-  const pc = media.session?.sessionDescriptionHandler?.peerConnection;
-  if (!pc) return;
-  rtcBusy = true;
-  try {
-    const stats = await pc.getStats();
-    let inbound = null, outbound = null, pair = null, codec = null;
-    stats.forEach(r => {
-      if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) inbound = r;
-      if (r.type === 'outbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) outbound = r;
-      if (r.type === 'candidate-pair' && (r.selected || r.nominated || r.state === 'succeeded')) pair = r;
-    });
-    const codecId = inbound?.codecId || outbound?.codecId;
-    if (codecId) stats.forEach(r => { if (r.type === 'codec' && r.id === codecId) codec = r; });
-    const loss = $('metric-loss');
-    if (loss) {
-      if (inbound && Number.isFinite(inbound.packetsLost) && Number.isFinite(inbound.packetsReceived)) {
-        const total = inbound.packetsLost + inbound.packetsReceived;
-        loss.textContent = total > 0 ? `${(inbound.packetsLost / total * 100).toFixed(1)}%` : '0.0%';
-      } else loss.textContent = '—';
-    }
-    const jitter = $('metric-jitter');
-    if (jitter) jitter.textContent = inbound && Number.isFinite(inbound.jitter) ? `${(inbound.jitter * 1000).toFixed(0)} ms` : '—';
-    const rtt = $('metric-rtt');
-    if (rtt) {
-      const val = pair?.currentRoundTripTime ?? pair?.roundTripTime;
-      rtt.textContent = Number.isFinite(val) ? `${Math.round(val * 1000)} ms` : '—';
-    }
-    const codecEl = $('metric-codec');
-    if (codecEl) codecEl.textContent = codec?.mimeType ? codec.mimeType.replace(/^audio\//, '').toUpperCase() : (inbound?.codec ? String(inbound.codec).toUpperCase() : '—');
-    if (inbound || outbound) {
-      const rttVal = pair?.currentRoundTripTime ?? pair?.roundTripTime;
-      signalSnapshot = {
-        rttMs: Number.isFinite(rttVal) ? Math.round(rttVal * 1000) : null,
-        jitterMs: inbound && Number.isFinite(inbound.jitter) ? Math.round(inbound.jitter * 1000) : null,
-        lossPct: inbound && Number.isFinite(inbound.packetsLost) && Number.isFinite(inbound.packetsReceived) && (inbound.packetsLost + inbound.packetsReceived) > 0
-          ? Math.round((inbound.packetsLost / (inbound.packetsLost + inbound.packetsReceived)) * 10000) / 100 : 0,
-        codec: codec?.mimeType ? codec.mimeType.replace(/^audio\//, '').toUpperCase() : (inbound?.codec ? String(inbound.codec).toUpperCase() : null),
-        packetsIn: inbound?.packetsReceived ?? null,
-        packetsOut: outbound?.packetsSent ?? null
-      };
-      const energyEl = $('metric-energy');
-      if (energyEl && energyEl.textContent.endsWith('%')) signalSnapshot.energyPct = Number(energyEl.textContent.replace('%', ''));
-    }
-  } catch { /* keep dashes */ }
-  finally { rtcBusy = false; }
+  if(rtcBusy)return;
+  const pc=media.session?.sessionDescriptionHandler?.peerConnection;
+  const id=current?.id;
+  if(!pc||!id)return;
+  rtcBusy=true;
+  try{
+    const stats=await pc.getStats();
+    if(current?.id!==id||current.state!=='connected'||media.session?.sessionDescriptionHandler?.peerConnection!==pc)return;
+    const m=readCallNetwork(stats);
+    const put=(id,value)=>{const el=$(id);if(el)el.textContent=value;};
+    put('packets-out',m.packetsOut==null?'—':m.packetsOut.toLocaleString());
+    const health = media.packets?.(m, muted || held);
+    const input = media.fx?.originalTrack || localSender()?.track;
+    const interrupted = !input || input.readyState !== 'live' || !input.enabled;
+    const stalled = health?.startsWith('No ');
+    const blocked = !held && !muted && (stalled || interrupted || media.remoteAudioBlocked);
+    put('audio-health',held?'On hold':muted?'Muted':media.remoteAudioBlocked?'Enable sound':
+      media.repair?'Restoring microphone…':interrupted?'Microphone interrupted · try Restore mic':health || 'Checking audio…');
+    put('metric-energy',m.packetsIn==null?'—':m.packetsIn.toLocaleString());
+    put('metric-loss',m.lossPct==null?'—':m.lossPct.toFixed(1)+'%');
+    put('metric-jitter',m.jitterMs==null?'—':m.jitterMs+' ms');
+    put('metric-rtt',m.rttMs==null?'—':m.rttMs+' ms');
+    put('metric-codec',m.codec||'—');
+    const quality=blocked?{label:'Check call audio',tone:'red'}:networkQuality(m),badge=$('network-quality');
+    if(badge){badge.textContent=quality.label;badge.className='chip '+quality.tone;}
+    // Network quality metadata only; local acoustic measurements never enter
+    // call records, logs, payment calculations or remote APIs.
+    signalSnapshot=Object.fromEntries(Object.entries(m).filter(([,value])=>value!=null));
+  }catch{
+    for(const id of ['audio-health','packets-out','metric-energy','metric-loss','metric-jitter','metric-rtt','metric-codec']){const el=$(id);if(el)el.textContent='—';}
+    const badge=$('network-quality');if(badge){badge.className='chip muted';badge.textContent='Telemetry unavailable';}
+  }finally{rtcBusy=false;}
 }
 
 /* ---------------- dialer events ---------------- */
@@ -1242,12 +1396,12 @@ function validCaller() {
   return length >= 3 && length <= 32;
 }
 function validDestination() {
-  const e164 = toE164(dialerDestination);
-  return /^\+[1-9]\d{6,14}$/.test(e164);
+  return validDestinationNumber(dialerDestination);
 }
 function syncStartButton() {
   const b = $('start');
-  if (b) b.disabled = busy || (videoMode ? !config?.videoEnabled : (!validCaller() || !validDestination()));
+  if (b && validCaller() && validDestination()) warmVoice();
+  if (b) b.disabled = busy || (videoMode ? (!config?.videoEnabled || !videoPresets.some(p=>p.key===videoPresetKey)) : (!validCaller() || !validDestination()));
 }
 function requestKey(caller, destination) {
   const cached = sessionStorage.getItem('dysco-call-request');
@@ -1261,21 +1415,14 @@ function requestKey(caller, destination) {
 function videoHostBase(session) {
   return (session?.host_url || '').replace(/\/$/, '');
 }
+let cloudStreamRevision=0;
 function videoStreamUrl(session) {
   const host = videoHostBase(session);
-  return host ? `${host}/stream/${session.id}?token=${encodeURIComponent(session.stream_token)}` : '';
+  return host ? `${host}/stream/${session.id}?token=${encodeURIComponent(session.stream_token)}&revision=${cloudStreamRevision}` : '';
 }
 function videoInputSheet() {
-  return `<div class="vf-sheet-head between"><strong>Keyboard / URL</strong><button class="plain" data-action="video-sheet" data-value="">Close</button></div>
-    <p class="mini-note" style="margin-bottom:8px">Tap a field inside Android first, then send text. Or open a URL in the Android browser.</p>
-    <form class="vf-form" data-video-form="text">
-      <input id="vf-text-input" type="text" autocomplete="off" placeholder="Text to type into focused field">
-      <button class="primary">Send</button>
-    </form>
-    <form class="vf-form" data-video-form="url">
-      <input id="vf-url-input" type="url" autocomplete="off" placeholder="https://example.com/onboarding">
-      <button class="primary">Open URL</button>
-    </form>`;
+  return `<div class="vf-sheet-head between"><strong>Android keyboard</strong><button class="plain" data-action="video-sheet" data-value="">Close</button></div>
+  <p class="mini-note">Tap a text field on the Android screen first.</p><form class="vf-form" data-video-form="text"><input id="vf-text-input" type="text" autocomplete="off" placeholder="Text to type"><button class="primary">Send</button></form>`;
 }
 function videoStudioSheet(v) {
   const models = videoModels.length ? videoModels : [];
@@ -1293,114 +1440,127 @@ function videoStudioSheet(v) {
     <div class="vf-status small muted">${v.mode === 'kyc' ? 'KYC mode' : 'Live app'} · ${v.camera === 'back' ? 'rear' : 'front'} camera · limit ${Math.round((v.max_seconds || 900) / 60)} min · ${Number(v.rate_milli_per_min || 0) / 100000} DTK/started min</div>`;
 }
 function videoScreen() {
-  const v = videoSession;
-  const state = v.state || 'allocating';
-  const streamUrl = videoStreamUrl(v);
-  const rate = Number(v.rate_milli_per_min || 0) / 100000;
-  const bootMsg = state === 'allocating' ? 'Waiting for a free GPU slot…' : state === 'booting' ? 'Booting Android instance…' : state === 'pairing' ? `Sign in or open ${v.app_label || 'the app'} on the Android panel, then tap Linked.` : '';
-  const sheet = videoSheet === 'studio' ? videoStudioSheet(v) : videoSheet === 'input' ? videoInputSheet() : '';
-  return `<div class="vf-root">
-    <div class="vf-stream">
-      ${streamUrl && state !== 'allocating' ? `<img id="video-stream" src="${esc(streamUrl)}" alt="Cloud Android screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Remote Android touch surface"></div>` : `<div class="vf-placeholder">${state === 'allocating' ? 'Provisioning cloud Android…' : 'Waiting for screen stream…'}</div>`}
-      <div class="vf-top">
-        <span class="vf-app">${esc((v.app_label || v.app || 'Android').toUpperCase())}</span>
-        <span class="chip ${state === 'ready' ? 'green' : state === 'failed' ? 'red' : 'amber'}">${esc(state.toUpperCase())}</span>
-        ${v.mode === 'kyc' ? '<span class="chip amber">KYC</span>' : ''}
-        ${v.face_label ? `<span class="vf-meta">FACE ${esc(v.face_label)}</span>` : ''}
-        ${v.voice_model_label ? `<span class="vf-meta">VOICE ${esc(v.voice_model_label)}</span>` : ''}
-        ${rate > 0 ? `<span class="vf-meta">${rate} DTK/MIN</span>` : ''}
-      </div>
-      <div class="vf-exp">EXPERIMENTAL · USE AT YOUR OWN RISK</div>
-      ${state !== 'ready' && state !== 'failed' ? `<div class="vf-boot"><p>${esc(bootMsg || (v.mode === 'kyc' ? 'Complete verification on the Android screen.' : 'Start the call from the app on the Android screen.'))}</p>${state === 'pairing' ? `<button class="primary" data-action="video-ready">Linked, continue</button>` : ''}</div>` : ''}
-    </div>
-    <div class="vf-dock-wrap">
-      ${sheet ? `<div class="vf-sheet">${sheet}</div>` : ''}
-      <div class="vf-dock">
-        <button class="vf-btn" data-action="video-key" data-value="back">Back</button>
-        <button class="vf-btn" data-action="video-key" data-value="home">Home</button>
-        <button class="vf-btn" data-action="video-key" data-value="recents">Apps</button>
-        <button class="vf-btn ${videoSheet === 'input' ? 'active' : ''}" data-action="video-sheet" data-value="input">Type</button>
-        <button class="vf-btn ${videoAudio ? 'active' : ''}" data-action="video-audio">${videoAudio ? 'Audio on' : 'Audio'}</button>
-        <button class="vf-btn ${videoSheet === 'studio' ? 'active' : ''}" data-action="video-sheet" data-value="studio">Studio</button>
-        <button class="vf-btn vf-end" data-action="video-end" ${busy ? 'disabled' : ''}>End</button>
-      </div>
-    </div>
-  </div>`;
+  const v=videoSession, state=v.state, ready=state==='ready', url=videoStreamUrl(v);
+  const msg=state==='allocating'?'Waiting for a free Android host…':state==='booting'?'Starting Android and opening the app…':'Connecting to the Android screen…';
+  const stages=['allocating','booting','pairing','ready'];
+  const stageLabels=['Allocate','Boot Android','Connect','Ready'];
+  const stageIndex=stages.indexOf(state);
+  return `<div class="vf-root"><div class="vf-stream">
+    ${ready&&url?`<img id="video-stream" src="${esc(url)}" alt="Cloud Android screen" draggable="false"><div class="video-touch" id="video-touch" aria-label="Android touch surface"></div>`:`<div class="vf-placeholder">${esc(msg)}<div class="cloud-warm-progress" aria-label="Device launch status">${stages.map((s,i)=>`<span ${i===stageIndex?'aria-current="step"':''} class="${stageIndex>i?'done':''}">${esc(stageLabels[i])}</span>`).join('')}</div><p>Warm-up is not billed</p></div>`}
+    <div class="vf-top"><span class="vf-app">${esc((v.app_label||v.app||'Android').toUpperCase())}</span><span class="chip ${ready?'green':'amber'}">${esc(state.toUpperCase())}</span>
+    <span class="vf-meta" id="cloud-screen-health" aria-live="polite"></span><span class="vf-meta" id="cloud-capabilities" aria-live="polite">Checking media availability…</span><span class="vf-meta" id="cloud-meter">${clock(v.verified_call_seconds||0)} verified call time</span></div>
+    </div><div class="vf-dock-wrap">${videoSheet==='input'&&ready?`<div class="vf-sheet">${videoInputSheet()}</div>`:''}
+    <div class="vf-dock">${ready?`<button class="vf-btn" data-action="video-key" data-value="back">Back</button><button class="vf-btn" data-action="video-key" data-value="home">Home</button><button class="vf-btn" data-action="video-key" data-value="recents">Apps</button>
+    <button class="vf-btn" data-action="video-sheet" data-value="input">Type</button><button class="vf-btn" data-action="video-audio">${videoAudio?.ready?'Audio on':videoAudio?'Connecting…':'Audio'}</button><button class="vf-btn" data-action="video-refresh">Reconnect</button>`:''}
+    <button class="vf-btn vf-end" data-action="video-end" ${busy?'disabled':''}>End</button></div></div></div>`;
 }
-function stopVideoAudio() {
-  const a = videoAudio; videoAudio = null;
-  if (!a) return;
-  try { a.ws?.close(); } catch {}
-  try { a.node?.disconnect(); } catch {}
-  try { a.gain?.disconnect(); } catch {}
-  try { a.dest?.disconnect?.(); } catch {}
-  try { a.stream?.getTracks().forEach(t => t.stop()); } catch {}
-  try { a.processed?.stop(); } catch {}
-  try { a.ctx?.close(); } catch {}
-  try { a.playCtx?.close(); } catch {}
+function stopVideoAudio(expected=videoAudio) {
+  if (!expected) return;
+  const a=expected;
+  if(videoAudio===a)videoAudio=null;
+  a.cancelled=true;
+  clearTimeout(a.timeout); clearInterval(a.watchdog);
+  try{a.ws?.close();}catch{}
+  if(a.proc)a.proc.onaudioprocess=null;
+  for(const node of [a.source,a.proc,a.gain])try{node?.disconnect();}catch{}
+  for(const t of a.stream?.getTracks()||[])try{t.stop();}catch{}
+  try{a.ctx?.close()?.catch(()=>{});}catch{}
+  try{a.playCtx?.close()?.catch(()=>{});}catch{}
 }
 async function startVideoAudio() {
-  if (!videoSession?.id) return;
-  if (videoAudio) return;
-  const host = videoHostBase(videoSession);
-  if (!host) return toast('Video host not available');
-  const wsUrl = host.replace(/^http/, 'ws') + `/audio/${videoSession.id}?token=${encodeURIComponent(videoSession.stream_token)}`;
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
-    await ctx.resume();
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    const source = ctx.createMediaStreamSource(stream);
-    const dest = ctx.createMediaStreamDestination();
-    const proc = ctx.createScriptProcessor(1024, 1, 1);
-    const muteGain = ctx.createGain(); muteGain.gain.value = 0;
-    let node = null;
-    try {
-      await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
-      node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity } });
-      source.connect(node); node.connect(dest); node.connect(proc);
-    } catch { source.connect(dest); source.connect(proc); }
-    proc.connect(muteGain); muteGain.connect(ctx.destination);
-    const playCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
-    await playCtx.resume();
-    const ws = new WebSocket(wsUrl);
-    ws.binaryType = 'arraybuffer';
-    const state = { ctx, playCtx, stream, source, node, dest, proc, gain: muteGain, ws, processed: dest.stream.getAudioTracks()[0] };
-    videoAudio = state;
-    proc.onaudioprocess = e => {
-      if (ws.readyState !== 1) return;
-      const input = e.inputBuffer.getChannelData(0);
-      const pcm = new Int16Array(input.length);
-      for (let i = 0; i < input.length; i++) pcm[i] = Math.max(-1, Math.min(1, input[i])) * 32767;
-      ws.send(pcm.buffer);
+  const session=videoSession;
+  if(!session?.id||session.state!=='ready'||videoAudio)return;
+  const host=videoHostBase(session);
+  if(!host)return toast('Android host unavailable');
+  if(!navigator.mediaDevices?.getUserMedia)return toast('Microphone requires a supported secure browser');
+  stopStudioMic();
+  const state={sessionId:session.id,ready:false,cancelled:false,nextPlayback:0};
+  videoAudio=state;
+  const active=()=>!state.cancelled&&videoAudio===state&&videoSession?.id===session.id;
+  const fail=message=>{if(active()){stopVideoAudio(state);toast(message);render();}};
+  try{
+    const Audio=window.AudioContext||window.webkitAudioContext;
+    if (!Audio) throw Error('Web Audio unavailable on this device');
+    state.ctx=new Audio({sampleRate:48000});
+    state.playCtx=new Audio({sampleRate:48000});
+    // Start both contexts in the direct gesture, before awaiting a permission prompt.
+    await Promise.all([state.ctx.resume(),state.playCtx.resume()]);
+    if(!active())return stopVideoAudio(state);
+    state.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
+    if(!active())return stopVideoAudio(state);
+    const {ctx,playCtx,stream}=state;
+    state.source=ctx.createMediaStreamSource(stream);
+    state.proc=ctx.createScriptProcessor(1024,1,1);
+    state.gain=ctx.createGain();state.gain.gain.value=0;
+    state.source.connect(state.proc);state.proc.connect(state.gain);state.gain.connect(ctx.destination);
+    const ws=new WebSocket(host.replace(/^http/,'ws')+`/audio/${session.id}?token=${encodeURIComponent(session.stream_token)}`);
+    state.ws=ws;ws.binaryType='arraybuffer';
+    state.timeout=setTimeout(()=>fail('Android audio connection timed out'),10000);
+    state.lastPacket=Date.now();
+    state.watchdog=setInterval(()=>{if(state.ready && Date.now()-state.lastPacket>20000) fail('Android speaker stream stalled; reconnect audio');},5000);
+    for(const track of stream.getTracks())track.addEventListener('ended',()=>fail('Microphone permission or device was disconnected'),{once:true});
+    state.proc.onaudioprocess=e=>{
+      if(!active()||!state.ready||ws.readyState!==1||ws.bufferedAmount>16384)return;
+      const pcm=toPcm48k(e.inputBuffer.getChannelData(0),ctx.sampleRate);
+      if(pcm.byteLength)try{ws.send(pcm);}catch{fail('Audio send failed');}
     };
-    ws.onmessage = ev => {
-      if (typeof ev.data === 'string') { try { const msg = JSON.parse(ev.data); if (msg.type === 'error') toast(msg.error); } catch {} return; }
-      const pcm = new Int16Array(ev.data);
-      if (!pcm.length) return;
-      const buf = playCtx.createBuffer(1, pcm.length, 48000);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-      const src = playCtx.createBufferSource(); src.buffer = buf; src.connect(playCtx.destination); src.start();
+    ws.onmessage=ev=>{
+      if(!active())return;
+      state.lastPacket=Date.now();
+      if(typeof ev.data==='string'){
+        try{
+          const msg=JSON.parse(ev.data);
+          if(msg.type==='error')return fail(msg.error||'Android audio unavailable');
+          if(msg.type==='ready'){clearTimeout(state.timeout);state.ready=true;toast('Android microphone and speaker connected');render();}
+        }catch{}
+        return;
+      }
+      if(!state.ready || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength%2)return;
+      if(playCtx.state!=='running') { state.nextPlayback=0; return; }
+      const samples=pcmToFloat(ev.data);
+      if(!samples.length)return;
+      const duration=samples.length/48000;
+      const at=playbackStart(playCtx.currentTime,state.nextPlayback,duration);
+      if(at===null)return;
+      const buf=playCtx.createBuffer(1,samples.length,48000);
+      buf.copyToChannel(samples,0);
+      const src=playCtx.createBufferSource();src.buffer=buf;src.connect(playCtx.destination);
+      src.start(at);state.nextPlayback=at+duration;src.onended=()=>src.disconnect();
     };
-    ws.onerror = () => { toast('Video audio connection failed'); };
-    ws.onclose = () => { stopVideoAudio(); };
-    toast('Video audio live');
-  } catch (error) { toast(error.message); stopVideoAudio(); }
+    ws.onerror=()=>fail('Android audio connection failed');
+    ws.onclose=()=>fail('Android audio disconnected');
+  }catch(error){if(active())fail(error.message||'Audio permission denied');else stopVideoAudio(state);}
+}
+async function refreshCloudCapabilities() {
+  const v=videoSession;
+  if(v?.state!=='ready')return;
+  let label='Media unavailable';
+  try{
+    const res=await fetch(`${videoHostBase(v)}/status/${v.id}?token=${encodeURIComponent(v.stream_token)}`,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if(!res.ok)throw new Error('Host status unavailable');
+    const status=await res.json();
+    label=status.audio==='available'?'Audio available':'Audio not configured';
+    label+=' · '+(status.camera==='physical-host'?'Host camera only':'Remote camera unavailable');
+  }catch{}
+  if(videoSession?.id===v.id){const el=$('cloud-capabilities');if(el)el.textContent=label;}
 }
 async function videoInput(body) {
-  if (!videoSession?.id) return;
+  if (!videoSession?.id || videoSession.state!=='ready') return;
   const host = videoHostBase(videoSession);
   if (!host) return;
   try {
-    await fetch(`${host}/input/${videoSession.id}?token=${encodeURIComponent(videoSession.stream_token)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    const response=await fetch(`${host}/input/${videoSession.id}?token=${encodeURIComponent(videoSession.stream_token)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),signal:AbortSignal.timeout(10000)
     });
-  } catch {}
+    if(!response.ok) throw new Error('Android input failed ('+response.status+')');
+  } catch(e) { toast(e.message); }
 }
 function bindVideoTouch() {
   const img = $('video-stream');
   const touch = $('video-touch');
   if (!img || !touch) return;
+  const screenStatus=()=>{const el=$('cloud-screen-health');if(el)el.textContent=img.naturalWidth?'':'Connecting screen…';};
+  img.onload=screenStatus;img.onerror=()=>{const el=$('cloud-screen-health');if(el)el.textContent='Screen disconnected — tap Reconnect';};screenStatus();
   const point = (clientX, clientY) => {
     const r = img.getBoundingClientRect();
     const nw = img.naturalWidth || 720, nh = img.naturalHeight || 1600;
@@ -1413,27 +1573,27 @@ function bindVideoTouch() {
     };
   };
   let start = null;
-  touch.addEventListener('pointerdown', e => { e.preventDefault(); start = { ...point(e.clientX, e.clientY), t: Date.now() }; touch.setPointerCapture?.(e.pointerId); });
+  touch.addEventListener('pointerdown', e => { if(!img.naturalWidth)return;e.preventDefault(); start = { ...point(e.clientX, e.clientY), t: Date.now() }; touch.setPointerCapture?.(e.pointerId); });
   touch.addEventListener('pointerup', async e => {
     if (!start) return;
     e.preventDefault();
     const end = point(e.clientX, e.clientY);
     const dt = Date.now() - start.t;
     const dist = Math.hypot((end.x - start.x) * 1000, (end.y - start.y) * 1000);
-    if (dt > 250 && dist > 12) await videoInput({ type: 'swipe', x1: start.x, y1: start.y, x2: end.x, y2: end.y, duration: Math.min(1000, dt) });
+    if (dist > 12) await videoInput({ type: 'swipe', x1: start.x, y1: start.y, x2: end.x, y2: end.y, duration: Math.min(1000, dt) });
     else await videoInput({ type: 'tap', x: end.x, y: end.y });
     start = null;
   });
   touch.addEventListener('pointercancel', () => { start = null; });
 }
 function applyVideoFxParams() {
-  try { localStorage.setItem(VIDEO_FX_KEY, JSON.stringify(fxSettings)); } catch {}
+  try { localStorage.setItem(VIDEO_FX_KEY, JSON.stringify(videoFxSettings)); } catch {}
   const p = videoAudio?.node?.parameters;
   if (!p) return;
   try {
-    if (p.get('semitones')) p.get('semitones').value = fxSettings.semitones;
-    if (p.get('gain')) p.get('gain').value = fxSettings.gain;
-    if (p.get('clarity')) p.get('clarity').value = fxSettings.clarity;
+    if (p.get('semitones')) p.get('semitones').value = videoFxSettings.semitones;
+    if (p.get('gain')) p.get('gain').value = videoFxSettings.gain;
+    if (p.get('clarity')) p.get('clarity').value = videoFxSettings.clarity;
   } catch {}
 }
 function stopStudioMic() {
@@ -1441,24 +1601,29 @@ function stopStudioMic() {
   if (!m) return;
   try { cancelAnimationFrame(m.raf); } catch {}
   try { m.stream.getTracks().forEach(t => t.stop()); } catch {}
-  try { m.ctx.close(); } catch {}
+  try { m.ctx?.close()?.catch(()=>{}); } catch {}
   const bar = $('studio-mic-bar'); if (bar) bar.style.width = '0%';
   const st = $('studio-mic-status'); if (st) st.textContent = 'mic off';
   const b = document.querySelector('[data-action="studio-mic"]'); if (b) b.textContent = 'Test mic';
 }
 async function toggleStudioMic() {
   if (studioMic) { stopStudioMic(); return; }
+  if (current || videoAudio) return toast('End the active media session before testing the microphone');
+  const state = {stream:null,ctx:null,raf:0}; studioMic = state;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    state.stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
+    if (studioMic !== state) { state.stream.getTracks().forEach(t=>t.stop()); return; }
+    const stream=state.stream;
+    const ctx = state.ctx = new (window.AudioContext || window.webkitAudioContext)();
     await ctx.resume();
+    if (studioMic !== state) { stream.getTracks().forEach(t=>t.stop()); await ctx.close().catch(()=>{}); return; }
     const src = ctx.createMediaStreamSource(stream);
     const an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
     const data = new Uint8Array(an.fftSize);
-    studioMic = { stream, ctx, an, data, raf: 0 };
+    Object.assign(state,{an,data});
     const tick = () => {
-      if (!studioMic) return;
-      studioMic.an.getByteTimeDomainData(data);
+      if (studioMic !== state) return;
+      state.an.getByteTimeDomainData(data);
       let sum = 0;
       for (let i = 0; i < data.length; i++) { const x = (data[i] - 128) / 128; sum += x * x; }
       const rms = Math.sqrt(sum / data.length);
@@ -1470,7 +1635,7 @@ async function toggleStudioMic() {
     tick();
     const b = document.querySelector('[data-action="studio-mic"]'); if (b) b.textContent = 'Stop mic test';
     toast('Mic test live in studio preview');
-  } catch (error) { toast(error.message); stopStudioMic(); }
+  } catch (error) { if(studioMic===state){toast(error.message); stopStudioMic();} else {state.stream?.getTracks().forEach(t=>t.stop());state.ctx?.close()?.catch(()=>{});} }
 }
 async function resolveStudioModels() {
   let faceId = studioFaceId || videoModels[0]?.id || null;
@@ -1600,19 +1765,13 @@ function stopPreviewVideo() {
 }
 
 async function startVideoSession() {
-  if (busy) return;
-  if (!config?.videoEnabled) return toast('Video calls are not enabled on this server');
+  if (busy || current || videoSession) return;
+  if (!config?.videoEnabled) return toast('Cloud Android is not enabled on this server');
+  if (!videoPresets.some(p=>p.key===videoPresetKey)) return toast('No enabled Android app selected');
   busy = true; render();
   try {
     haptic('medium');
-    const picked = await resolveStudioModels();
-    videoModels = await api('/video/models').catch(() => videoModels);
-    videoVoices = await api('/video/voices').catch(() => videoVoices);
-    const created = await api('/video/sessions', {
-      preset: videoPresetKey, app: videoPresetKey,
-      faceModelId: picked.faceId || videoModels[0]?.id || null,
-      voiceModelId: picked.voiceId || videoVoices[0]?.id || null
-    });
+    const created = await api('/video/sessions', { preset:videoPresetKey,app:videoPresetKey });
     stopStudioMic();
     videoSheet = '';
     videoSession = { ...created, host_url: created.host_url || config?.videoHostUrl || null };
@@ -1621,28 +1780,37 @@ async function startVideoSession() {
   } catch (error) { toast(error.message); }
   finally { busy = false; render(); }
 }
+let cloudPollInFlight=false;
 async function refreshVideoSession() {
-  if (!videoSession?.id) return;
+  if (!videoSession?.id || cloudPollInFlight) return;
+  cloudPollInFlight=true;
+  const id=videoSession.id;
   try {
     const sig = s => s ? JSON.stringify([s.state, s.paired_account, s.face_label, s.voice_model_label, s.charge_milli, s.max_seconds, s.error, s.ended_at]) : '';
     const before = sig(videoSession);
-    const fresh = await api(`/video/sessions/${videoSession.id}`);
-    videoSession = fresh;
+    const fresh = await api(`/video/sessions/${id}`, undefined, {timeoutMs:10000});
+    if(videoSession?.id!==id)return;
+    if (fresh.state !== "ready" || fresh.stream_token !== videoSession.stream_token) stopVideoAudio();
+    videoSession=fresh;
+    const meter=$("cloud-meter");if(meter)meter.textContent=clock(fresh.verified_call_seconds||0)+" verified call time";
     if (['ended', 'failed'].includes(fresh.state)) {
+      if(fresh.state==='failed')toast(fresh.end_reason||'Android session failed');
       stopVideoPolling(); stopVideoAudio(); stopStudioMic(); videoSheet = '';
-      postCall = { id: fresh.id, destination: `Cloud ${fresh.app || 'video'} call`, caller_id: fresh.paired_account || '—', started_at: fresh.started_at, ended_at: fresh.ended_at || new Date().toISOString(), seconds: fresh.started_at ? Math.max(0, Math.floor((new Date(fresh.ended_at || Date.now()).getTime() - new Date(fresh.started_at).getTime()) / 1000)) : 0, charge_milli: fresh.charge_milli || 0, state: 'ended', reason: fresh.end_reason || fresh.state, cnam_preview: fresh.face_label || null };
+      postCall = { id: fresh.id, destination: `Cloud ${fresh.app || 'video'} call`, caller_id: fresh.paired_account || '—', started_at: Number(fresh.verified_call_seconds||0)>0?fresh.started_at:null, rate_milli_per_min: fresh.rate_milli_per_min||0, ended_at: fresh.ended_at || new Date().toISOString(), seconds: Number(fresh.verified_call_seconds || 0), charge_milli: fresh.charge_milli || 0, state: 'ended', reason: fresh.end_reason || fresh.state, cnam_preview: fresh.face_label || null };
       videoSession = null;
+      await refreshMe().catch(()=>{});
       clearTimeout(postCallTimer);
       postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
       render();
       return;
     }
     if (before !== sig(fresh)) render();
-  } catch (error) { toast(error.message); stopVideoPolling(); }
+  } catch (error) { console.warn('Android status:',error.message); }
+  finally { cloudPollInFlight=false; }
 }
 function startVideoPolling(id) {
   stopVideoPolling();
-  videoPoll = setInterval(() => { if (tab === 'dialer' && videoSession?.id === id) refreshVideoSession().catch(() => {}); }, 3000);
+  videoPoll = setInterval(() => { if (videoSession?.id === id) refreshVideoSession().catch(() => {}); }, 3000);
 }
 function stopVideoPolling() { if (videoPoll) { clearInterval(videoPoll); videoPoll = null; } }
 async function resumeVideoSession() {
@@ -1659,72 +1827,103 @@ async function endVideoSession() {
   if (!videoSession?.id) return;
   busy = true; render();
   try {
+    stopVideoAudio();
     const ended = await api(`/video/sessions/${videoSession.id}/end`, { reason: 'user ended' });
     stopVideoPolling(); stopVideoAudio(); stopStudioMic(); videoSheet = '';
     videoSession = null;
-    toast('Video session ended and slot wiped');
-    postCall = { id: ended.id, destination: `Cloud ${ended.app || 'video'} call`, caller_id: ended.paired_account || '—', started_at: ended.started_at, ended_at: ended.ended_at || new Date().toISOString(), seconds: ended.started_at ? Math.max(0, Math.floor((new Date(ended.ended_at || Date.now()).getTime() - new Date(ended.started_at).getTime()) / 1000)) : 0, charge_milli: ended.charge_milli || 0, state: 'ended', reason: ended.end_reason || 'Ended', cnam_preview: ended.face_label || null };
+    await refreshMe().catch(()=>{});
+    toast('Android session ended');
+    postCall = { id: ended.id, destination: `Cloud ${ended.app || 'video'} call`, caller_id: ended.paired_account || '—', started_at: Number(ended.verified_call_seconds||0)>0?ended.started_at:null, rate_milli_per_min: ended.rate_milli_per_min||0, ended_at: ended.ended_at || new Date().toISOString(), seconds: Number(ended.verified_call_seconds || 0), charge_milli: ended.charge_milli || 0, state: 'ended', reason: ended.end_reason || 'Ended', cnam_preview: ended.face_label || null };
     clearTimeout(postCallTimer);
     postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
   } catch (error) { toast(error.message); }
   finally { busy = false; render(); }
 }
 async function startCall() {
-  if (busy) return;
+  if (busy || current || videoSession) return;
   if (videoMode) { await startVideoSession(); return; }
-  const caller = toE164(dialerCallerId), destination = toE164(dialerDestination);
+  const caller = toE164(dialerCallerId), destination = destinationDraft(dialerDestination);
   if (!validCaller()) return toast('Caller ID must contain 3 to 32 digits');
   if (!validDestination()) return toast('Enter a valid destination number (7 to 15 digits)');
   busy = true; const button = $('start'); if (button) button.disabled = true;
   try {
     haptic('medium');
     const audio = $('remote-audio');
-    if (audio) { try { audio.pause(); } catch {} audio.srcObject = null; audio.muted = false; }
+    detachPlayback(audio);
     media.remoteAudioBlocked = false;
     closeWebAudioPlayback();
-    {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) {
-        try {
-          const ctx = new Ctx();
-          const gain = ctx.createGain(); gain.gain.value = 1; gain.connect(ctx.destination);
-          if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-          media.remotePlayback = { ctx, source: null, gain, session: null };
-        } catch {}
-      }
+    stopStudioMic();
+    callClock = config.live ? setupClock() : null;
+    if (callClock) {
+      const label = button?.lastChild;
+      const setLabel = text => { if (label?.nodeType === 3) label.textContent = ' ' + text; };
+      const clock = callClock;
+      let waiting = true;
+      setLabel('Waiting for microphone…');
+      await ensureMic();
+      clock.mark('Mic');
+      // Capture first, then wake the call audio context while the tap gesture
+      // is still fresh. Opening audio before capture can mute WebView input.
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) { media.toneContext ||= new Ctx(); media.toneContext.resume().catch(() => {}); }
+      } catch {}
+      startRingback();
+      setLabel('Connecting to SIP…');
+      await ensureRegistered();
+      clock.mark('SIP');
+      waiting = false;
+      setLabel('Requesting line…');
     }
-    startRingback();
-    if (config.live) await ensureRegistered();
+    media.ending = false;
+    fxSettings = { semitones: 0, gain: 1, clarity: 0 };
+    fxOpen = false;
+    media.packets = watchPackets();
+    media.earlyAudio = false;
+    muted = false; held = false; media.dialPending = true; media.answerError = null;
     localStorage.setItem('dysco-last-caller-id', digitsOf(dialerCallerId));
+    if (config.live && (!media.registered || !media.ua?.isConnected())) throw Error('SIP connection dropped before dialing');
     const pending = requestKey(caller, destination);
-    const result = await api('/calls', { callerId: caller, destination, idempotencyKey: pending.key });
+    const result = await api('/calls', { callerId: caller, destination, voiceUsername: config.live ? media.voiceUsername : undefined, idempotencyKey: pending.key });
     sessionStorage.removeItem('dysco-call-request');
     clearTimeout(postCallTimer); postCall = null; postCallTimer = null;
     signalSnapshot = null;
-    current = result.call; summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
+    callClock?.mark('Reserved');
+    current = result.call;
+    if (media.answerError && !current.ended_at) api(`/calls/${current.id}/end`, {}).catch(() => {});
+    summary = null; muted = false; held = false; dtmfOpen = false; fxOpen = false;
     ambient?.setMode('active');
     render(); startCallPolling();
   } catch (error) {
     stopRingback();
+    await closeMediaSession();
     toast(error.message);
-    if (button) button.disabled = false;
-  } finally { busy = false; const end = $('end'); if (end) end.disabled = current?.state === 'ending' || current?.state === 'review'; }
+    if (button) {
+      button.disabled = false;
+      if (button.lastChild?.nodeType === 3) button.lastChild.textContent = ' INITIATE CALL';
+    }
+  } finally { media.dialPending = false; busy = false; const end = $('end'); if (end) end.disabled = current?.state === 'ending' || current?.state === 'review'; }
 }
 function startCallPolling() {
   clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
-    if (!current) return;
+  const id=current?.id;
+  let inFlight=false;
+  const timer=setInterval(async () => {
+    if (!id||current?.id!==id||inFlight||busy||pollTimer!==timer) return;
+    inFlight=true;
     try {
-      let fresh = await api(`/calls/${current.id}`);
-      if (fresh.ended_at) {
-        const updated = await sendReceipt(fresh);
-        if (updated) fresh = updated;
-      }
+      let fresh = await api(`/calls/${id}`, undefined, {timeoutMs:10000});
+      if(current?.id!==id||busy||pollTimer!==timer)return;
+      if (fresh.ended_at) void sendReceipt(fresh);
+      else if (['ending','review'].includes(fresh.state) && (media.session || media.micStream)) void closeMediaSession();
       current = fresh; updateCallView();
       if (fresh.ended_at) await handleCallEnded(fresh);
       else if (fresh.state === 'review') updateCallView();
-    } catch (error) { const msg = $('call-status'); if (msg) msg.textContent = 'Call status unavailable'; }
+    } catch (error) {
+      if(current?.id===id&&pollTimer===timer){const msg = $('call-status'); if (msg) msg.textContent = 'Call status unavailable';}
+    } finally { inFlight=false; }
   }, 700);
+  pollTimer=timer;
 }
 async function sendReceipt(call) {
   if (!call?.id || !token) return null;
@@ -1732,17 +1931,19 @@ async function sendReceipt(call) {
   if (cnamPreviewName) payload.cnamPreview = cnamPreviewName;
   if (signalSnapshot) payload.signal = signalSnapshot;
   if (!Object.keys(payload).length) return null;
-  try { return await api(`/calls/${call.id}/receipt`, payload); } catch { return null; }
+  try { return await api(`/calls/${call.id}/receipt`, payload, {timeoutMs:5000}); } catch { return null; }
 }
 async function endCall() {
   if (!current || busy) return;
+  media.ending = true;
   stopRingback();
   busy = true; haptic('medium'); updateCallView();
   try {
-    await sendReceipt(current);
-    const result = await api(`/calls/${current.id}/end`, {});
+    void sendReceipt(current);
+    const id = current.id;
+    void closeMediaSession();
+    const result = await api(`/calls/${id}/end`, {}, {timeoutMs:15000});
     current = result;
-    await closeMediaSession();
     if (result.ended_at) await handleCallEnded(result);
     else updateCallView();
   } catch (error) { toast(error.message); }
@@ -1766,13 +1967,13 @@ async function handleCallEnded(call) {
     localStorage.removeItem('dysco-last-caller-id');
   }
   if (lockedDestination) {
-    dialerDestination = displayDigits(lockedDestination);
+    dialerDestination = destinationDraft(lockedDestination);
   } else {
-    dialerDestination = '';
+    dialerDestination = DEFAULT_DESTINATION;
   }
   const callerInput = $('caller-id'), destInput = $('number');
   if (callerInput) callerInput.value = dialerCallerId;
-  if (destInput) destInput.value = dialerDestination;
+  if (destInput) updateDestinationDisplay();
   postCall = call;
   clearTimeout(postCallTimer);
   postCallTimer = setTimeout(() => { postCall = null; postCallTimer = null; if (tab === 'dialer' && !current) render(); }, 6500);
@@ -1784,19 +1985,28 @@ async function refreshAudioOutputs() {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     const devices = await navigator.mediaDevices.enumerateDevices();
     audioOutputs = devices.filter(d => d.kind === 'audiooutput');
-    if (audioOutputId && !audioOutputs.some(d => d.deviceId === audioOutputId)) audioOutputId = '';
+    if (audioOutputId && audioOutputs.some(d => d.deviceId) && !audioOutputs.some(d => d.deviceId === audioOutputId)) audioOutputId = '';
   } catch { audioOutputs = []; }
 }
 async function applyAudioOutput(deviceId) {
   const audio = $('remote-audio');
-  const rp = media.remotePlayback;
-  const apply = async (el) => { if (!el || typeof el.setSinkId !== 'function') return false; try { await el.setSinkId(deviceId || ''); return true; } catch { return false; } };
-  let ok = await apply(audio);
-  if (rp?.ctx && typeof rp.ctx.setSinkId === 'function') {
-    try { await rp.ctx.setSinkId(deviceId || ''); ok = true; } catch {}
+  if (media.remotePlayback) {
+    try { await media.remotePlayback.ctx.setSinkId(deviceId || ''); return true; }
+    catch { return false; }
   }
-  return ok;
+  if (!audio || typeof audio.setSinkId !== 'function') return false;
+  try { await audio.setSinkId(deviceId || ''); return true; }
+  catch { return false; }
 }
+navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
+  const prior = audioOutputId;
+  await refreshAudioOutputs();
+  if (!prior || audioOutputId || !media.session) return;
+  if (await applyAudioOutput('')) {
+    retryRemoteAudio();
+    toast('Selected speaker disconnected. Using the default output.');
+  } else toast('Speaker disconnected. Check the system audio output.');
+});
 async function toggleSpeaker() {
   await refreshAudioOutputs();
   if (!audioOutputs.length) { toast('No selectable audio outputs on this device'); return; }
@@ -1813,7 +2023,7 @@ async function toggleSpeaker() {
 function toggleMute() {
   if (!config.live) return;
   const sender = localSender();
-  if (!sender?.track && !media.fx) return toast('Media is not ready yet');
+  if (!sender && !media.fx) return toast('Media is not ready yet');
   muted = !muted;
   if (sender?.track) sender.track.enabled = !muted && !held;
   if (media.fx?.originalTrack) media.fx.originalTrack.enabled = !muted && !held;
@@ -1828,8 +2038,8 @@ function toggleHold() {
   if (media.fx?.originalTrack) media.fx.originalTrack.enabled = !muted && !held;
   const audio = $('remote-audio');
   if (audio) {
-    audio.muted = held;
-    if (!held && audio.srcObject) audio.play().catch(() => { media.remoteAudioBlocked = true; attachRemoteAudio(media.session); });
+    audio.muted = held || Boolean(media.remotePlayback);
+    if (!held && audio.srcObject) attachRemoteAudio(media.session);
   }
   if (media.remotePlayback?.gain) media.remotePlayback.gain.gain.value = held ? 0 : 1;
   haptic(); render();
@@ -1838,7 +2048,7 @@ function sendDtmf(digit) {
   if (current?.state !== 'connected' || !config.live) return toast('DTMF is available on live media');
   const sender = localSender();
   if (!sender?.dtmf) return toast('DTMF is not negotiated on this call');
-  sender.dtmf.insertDTMF(digit, 140, 80);
+  try { sender.dtmf.insertDTMF(digit, 140, 80); } catch { return toast('DTMF unavailable on this connection'); }
   haptic();
 }
 
@@ -1934,7 +2144,7 @@ function packageBonusPct(p) {
 const PACKAGE_BADGES = { pro: 'POPULAR', elite: 'GREAT DEAL', mega: 'BIG SAVER' };
 function openInvoices() {
   const now = Date.now();
-  return orders.filter(o => !o.credited_at && o.provider_id && o.address && !['failed', 'expired'].includes(o.status) && (!o.expires_at || new Date(o.expires_at).getTime() > now));
+  return orders.filter(o => !o.credited_at && o.provider_id && o.address && !['failed', 'expired', 'refunded', 'cancelled'].includes(o.status) && (!o.expires_at || new Date(o.expires_at).getTime() > now));
 }
 function explorerUrl(order) {
   const addr = order.address || '';
@@ -1954,8 +2164,10 @@ function walletView() {
   const pendingOrder = activeOrder && !activeOrder.credited_at ? activeOrder : null;
   const bestValueId = packages.reduce((best, p) => !best || packageBonusPct(p) > packageBonusPct(best) ? p : best, null)?.id || null;
   const invoices = openInvoices();
+  const standardRate=Number(config?.standardVoiceRateMilli??50000);
+  const affordable=affordableTalkSeconds(available,standardRate);
   return head('Wallet', 'Prepaid calling credits · 1 DTK = $1 USD')
-    + `<div class="metrics">
+    + `<div class="wallet-insight panel"><div><span class="overline">Estimated voice time</span><strong>${affordable===Infinity?'∞':clock(affordable)}</strong><small>At the standard ${usd(standardRate/1000)}/min rate; actual destination rates may vary.</small></div><span class="chip violet">Pay as you go</span></div><div class="metrics">
          ${metric('Available balance', me?.wallet.unlimited ? '∞' : fmtDtk(available) + ' DTK', 'DTK')}
          ${metric('Reserved', fmtDtk(me?.wallet.reserved_milli || 0) + ' DTK')}
          ${metric('Total purchased', fmtDtk(totalPurchased) + ' DTK')}
@@ -1977,15 +2189,15 @@ function walletView() {
              return `<button data-action="coin" data-value="${esc(coin)}" class="coin-btn ${selectedCoin === coin ? 'selected' : ''}" ${usdtBlocked ? 'disabled title="USDT TRC-20 needs a $12+ pack"' : ''}><span class="coin-glyph">${esc(coinGlyph(coin))}</span><span>${esc(meta.symbol)}</span></button>`;
            }).join('')}</div>
            <button class="primary wide" data-action="buy" style="margin-top:12px" ${walletLoading || !selectedPackage ? 'disabled' : ''}>${walletLoading ? '<span class="spinner"></span> CREATING INVOICE…' : `CREATE CRYPTO PAYMENT · ${usd(packages.find(p => p.id === selectedPackage)?.usd_cents || 0)}`}</button>
-           <p class="mini-note">Crypto payments · BTC, LTC and USDT TRC-20. Credit appears after exact payment confirmation.</p>
+           <p class="mini-note">Crypto payments · select the exact asset and network. Credit appears after exact payment confirmation.</p>
          </div>
          <div class="panel">
            <h2>How credits work</h2>
            <div class="listrow between"><span>1 DTK</span><b>$1 USD</b></div>
-           <div class="listrow between"><span>Billing</span><b>1 DTK / started minute</b></div>
-           <div class="listrow between"><span>Minimum connected call</span><b>1 DTK</b></div>
+           <div class="listrow between"><span>Standard voice rate</span><b>${fmtDtk(config?.standardVoiceRateMilli ?? 50000)} DTK/min (${usd((config?.standardVoiceRateMilli ?? 50000) / 1000)})</b></div>
+           <div class="listrow between"><span>Voice billing</span><b>Per second · no minute minimum</b></div>
            <div class="listrow between"><span>Unanswered / failed</span><b>0 DTK</b></div>
-           <p class="mini-note">Connected time rounds up to the next whole minute. DTK is a prepaid calling credit.</p>
+           <p class="mini-note">Voice calls are charged only for billable connected seconds, from the first second. DTK is prepaid calling credit.</p>
          </div>
        </div>
        <div class="panel" style="margin-top:14px">
@@ -2012,6 +2224,9 @@ function walletView() {
 function paymentPanel(order) {
   const meta = coinMeta(order.coin);
   const id = esc(order.id);
+  if (order.provider === 'mock' || String(order.provider_id || '').startsWith('mock:')) {
+    return `<div class="panel invoice-panel" id="payment-panel-${id}"><h2>Demo invoice</h2><p class="mini-note">Simulation only — do not send crypto. ${esc(order.status)}</p><button class="ghost" data-action="sync-order" data-id="${id}">Simulate status check</button></div>`;
+  }
   const expiresMs = order.expires_at ? new Date(order.expires_at).getTime() : 0;
   const startMs = order.created_at ? new Date(order.created_at).getTime() : Date.now();
   const now = Date.now();
@@ -2080,11 +2295,14 @@ async function syncOrder(orderId, manual = false) {
 }
 function startOrderPolling() {
   clearInterval(orderPoll);
+  let running = false;
   orderPoll = setInterval(async () => {
-    if (tab !== 'wallet') return;
+    if (tab !== 'wallet' || running) return;
     const pending = openInvoices();
     if (!pending.length) { clearInterval(orderPoll); orderPoll = null; return; }
-    for (const o of pending) { try { await syncOrder(o.id); } catch {} }
+    running = true;
+    try { for (const o of pending) { try { await syncOrder(o.id); } catch {} } }
+    finally { running = false; }
   }, 5000);
 }
 function updateInvoiceTimers() {
@@ -2129,6 +2347,8 @@ function adminContent() {
         ${metric('Calls', d.stats?.calls ?? 0)}
         ${metric('Active calls', d.stats?.active_calls ?? 0)}
         ${metric('Outstanding credits', `${fmtDtk(d.stats?.credits_milli || 0)} DTK`)}
+        ${metric('Recent pending invoices', (d.orders||[]).filter(o=>!o.credited_at&&!['expired','failed','cancelled','refunded'].includes(o.status)).length)}
+        ${metric('Cloud host', gpuStatus?.state||'unknown', 'Existing Vast instance')}
       </div>
       <div class="grid">
         <div class="panel"><h2>System availability</h2>
@@ -2265,7 +2485,7 @@ function adminContent() {
         <form id="rate-form" class="stack">
           <div class="formrow"><input name="prefix" placeholder="+44" required><input name="label" placeholder="United Kingdom" required></div>
           <div class="formrow"><input name="rate" type="number" min="1" placeholder="Retail milli-NXT/min" required><input name="providerCost" type="number" min="0" placeholder="Cost micros/min (8000 = $0.008)" value="0"></div>
-          <p class="mini-note">Retail must be at least 3x provider cost. 100000 milli-NXT/min = 1 DTK/min.</p>
+          <p class="mini-note">Retail must be at least 3x provider cost. Standard: 50000 milli-NXT/min = 0.50 DTK/min = $0.50/min.</p>
           <button class="ghost">Save rate</button>
         </form>
       </div>`;
@@ -2344,7 +2564,7 @@ async function refreshMe() {
   lockedCallerId = me?.user?.locked_caller_id || null;
   lockedDestination = me?.user?.locked_destination || null;
   if (lockedCallerId && !dialerCallerId) dialerCallerId = displayDigits(lockedCallerId);
-  if (lockedDestination && !dialerDestination) dialerDestination = displayDigits(lockedDestination);
+  if (lockedDestination && isDestinationEmpty(dialerDestination)) dialerDestination = destinationDraft(lockedDestination);
 }
 async function refreshCalls() {
   calls = await api('/calls');
@@ -2358,6 +2578,7 @@ async function refreshRecordingBlob(audio, id) {
     const res = await fetch(`${API_BASE}/recordings/${id}/audio`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!res.ok) throw Error('Audio not available');
     const blob = await res.blob();
+    if(audio.src.startsWith('blob:'))URL.revokeObjectURL(audio.src);
     audio.src = URL.createObjectURL(blob);
   } catch (error) { toast(error.message); }
 }
@@ -2381,7 +2602,7 @@ async function toggleDestinationLock() {
       lockedDestination = null; toast('Destination unlocked');
     } else {
       if (!validDestination()) throw Error('Enter a valid destination first');
-      const res = await api('/me/locked-destination', { destination: toE164(dialerDestination) });
+      const res = await api('/me/locked-destination', { destination: destinationDraft(dialerDestination) });
       lockedDestination = res.locked_destination; toast(`Destination locked: ${displayDigits(lockedDestination)}`);
     }
     render();
@@ -2389,12 +2610,9 @@ async function toggleDestinationLock() {
 }
 async function refreshVideoModels() {
   if (!config?.videoEnabled) return;
-  videoModels = await api('/video/models').catch(() => []);
-  videoVoices = await api('/video/voices').catch(() => []);
-  videoPresets = await api('/video/presets').catch(() => []);
-  if (videoPresets.length && !videoPresets.some(p => p.key === videoPresetKey)) videoPresetKey = (videoPresets.find(p => p.category === 'call') || videoPresets[0]).key;
-  if (!studioFaceId || !videoModels.some(m => m.id === studioFaceId)) studioFaceId = (videoModels.find(m => m.has_file) || videoModels[0])?.id || '';
-  if (!studioVoiceId || !videoVoices.some(m => m.id === studioVoiceId)) studioVoiceId = (videoVoices.find(m => m.has_file) || videoVoices[0])?.id || '';
+  videoModels=[];videoVoices=[];
+  videoPresets=await api('/video/presets').catch(()=>[]);
+  if(!videoPresets.some(p=>p.key===videoPresetKey))videoPresetKey=videoPresets[0]?.key||'';
 }
 async function refreshWallet() { walletData = await api('/wallet'); }
 async function refreshOrders() { orders = await api('/orders'); }
@@ -2429,6 +2647,7 @@ async function loadAdmin() {
 }
 
 async function go(nextTab) {
+  if(nextTab!==tab) stopStudioMic();
   if (nextTab !== 'dialer') { clearTimeout(postCallTimer); postCall = null; postCallTimer = null; if (videoAudio) stopVideoAudio(); }
   if (nextTab !== 'preview') { if (previewStreamId) stopPreviewVideo(); previewUserStopped = false; }
   if (nextTab === 'dialer' || nextTab === 'preview') await refreshVideoModels();
@@ -2489,7 +2708,7 @@ function openUserDetail(detail) {
 function profileView() {
   if (!me) return head('Profile', 'Account and saved contacts') + empty('Loading profile…');
   return head('Profile', 'Account and saved contacts')
-    + `<div class="grid">
+    + `<button class="guide-entry" data-action="user-guide"><span class="guide-entry-icon" aria-hidden="true">?</span><span><strong>Instructions &amp; user guide</strong><small>Learn how to dial, add credits and use Cloud Android.</small></span><span class="guide-chevron" aria-hidden="true">›</span></button><div class="grid">
         <div class="panel">
           <h2>${esc(me.user.name)}</h2>
           <div class="listrow between"><span class="muted">Access</span><b>${me.admin ? 'Platform owner' : 'Member'}</b></div>
@@ -2520,7 +2739,7 @@ function profileView() {
             <button class="rec-btn rec-save ${r.saved ? 'active' : ''}" data-action="toggle-save-recording" data-id="${esc(r.id)}" data-value="${r.saved ? '0' : '1'}">${r.saved ? '★ Saved' : '☆ Save'}</button>
             <button class="rec-btn rec-del" data-action="delete-recording" data-id="${esc(r.id)}">✕ Delete</button>
           </div>
-          <audio id="rec-audio-${esc(r.id)}" controls preload="none" src="/api/recordings/${esc(r.id)}/audio?token=${encodeURIComponent(token || '')}" style="display:none;width:100%;margin-top:8px"></audio>
+          <audio id="rec-audio-${esc(r.id)}" controls preload="none"  style="display:none;width:100%;margin-top:8px"></audio>
         </div>`).join('') : empty('No recordings yet.')}
         <p class="mini-note">Recordings start automatically when a call connects. Older unsaved recordings are removed automatically after the newest ${3}.</p>
       </div>
@@ -2561,21 +2780,6 @@ function openStatus() {
 }
 
 function bindRendered() {
-  if (tab === 'preview') {
-    const faces = videoModels.filter(m => m.has_file);
-    const face = faces.find(m => m.id === previewFaceId) || faces[0] || null;
-    if (face && face.id !== previewFaceId) previewFaceId = face.id;
-    if (!previewStreamId && !previewStarting && !previewError && !previewUserStopped && face) startPreviewVideo();
-    return;
-  }
-  if (tab === 'dialer' && videoMode && !current && !videoSession && !postCall) {
-    const faces = videoModels.filter(m => m.has_file);
-    const face = faces.find(m => m.id === studioFaceId) || faces.find(m => m.id === previewFaceId) || faces[0] || null;
-    if (face) {
-      if (previewFaceId !== face.id) { if (previewStreamId) stopPreviewVideo(); previewFaceId = face.id; previewUserStopped = false; previewError = ''; }
-      if (!previewStreamId && !previewStarting && !previewError && !previewUserStopped) startPreviewVideo();
-    }
-  }
   if (tab === 'wallet') {
     for (const o of openInvoices()) if (o.address) renderQr(o.address, `order-qr-${o.id}`);
   }
@@ -2585,7 +2789,7 @@ function bindRendered() {
     resumeCnam();
   }
   if (tab === 'dialer' && videoSession) {
-    bindVideoTouch();
+    bindVideoTouch(); refreshCloudCapabilities();
     // audio needs a user gesture; do not auto-start here
   }
   if (tab === 'dialer' && current && fxOpen) {
@@ -2612,15 +2816,22 @@ document.addEventListener('click', async e => {
     if (b.dataset.tab) { await go(b.dataset.tab); return; }
     if (b.dataset.admin) { if (!me?.admin) throw Error('Admin role required'); adminTab = b.dataset.admin; render(); return; }
     switch (a) {
+      case 'choose-country': openCountryPicker(); break;
+      case 'quick-destinations': openQuickDestinations(); break;
+      case 'set-country': {const prefix=selectDialingPrefix(v);if(prefix){dialerDestination=prefix;activeField='destination';$('modal').close();updateDestinationDisplay();updateActiveField();syncStartButton();}break;}
+      case 'select-destination': {if(validDestinationNumber(v)){dialerDestination=destinationDraft(v);activeField='destination';$('modal').close();if(videoMode){videoMode=false;render();}else{updateDestinationDisplay();updateActiveField();syncStartButton();}}break;}
+      case 'toggle-voice-indicators': voiceIndicators=!voiceIndicators;scope?.setAnalysisEnabled(voiceIndicators);updateIrisReadouts();break;
       case 'key': pressKey(v); break;
       case 'backspace': backspaceKey(); break;
       case 'caller-chip': dialerCallerId = v; { const input = $('caller-id'); if (input) input.value = v; localStorage.setItem('dysco-last-caller-id', v); onCallerChanged(); } syncStartButton(); break;
       case 'call': await startCall(); break;
       case 'end': await endCall(); break;
+      case 'restore-mic': await media.uplink?.tick(true); break;
+      case 'enable-sound': retryRemoteAudio(); break;
       case 'mute': toggleMute(); break;
       case 'hold': toggleHold(); break;
       case 'dtmf': dtmfOpen = !dtmfOpen; render(); break;
-      case 'fx': fxOpen = !fxOpen; render(); if (fxOpen) applyFxSettings().catch(error => toast(error.message)); break;
+      case 'fx': fxOpen = !fxOpen; render();  break;
       case 'fx-preset': applyFxPreset(v); break;
       case 'send-dtmf': sendDtmf(v); break;
       case 'speaker': await toggleSpeaker(); break;
@@ -2639,8 +2850,8 @@ document.addEventListener('click', async e => {
       case 'toggle-save-recording': await api(`/recordings/${id}/save`, { saved: v === '1' }); toast(v === '1' ? 'Recording saved' : 'Recording unsaved'); await refreshRecordings(); render(); break;
       case 'delete-recording': await api(`/recordings/${id}`, undefined, { method: 'DELETE' }); toast('Recording deleted'); await refreshRecordings(); render(); break;
       case 'toggle-dest-lock': await toggleDestinationLock(); break;
-      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = displayDigits(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
-      case 'dial-contact': dialerDestination = displayDigits(v); await go('dialer'); syncStartButton(); break;
+      case 'redial': { const c = calls.find(x => x.id === id); if (c) { dialerDestination = destinationDraft(c.destination); dialerCallerId = displayDigits(c.caller_id); localStorage.setItem('dysco-last-caller-id', dialerCallerId); await go('dialer'); syncStartButton(); } break; }
+      case 'dial-contact': dialerDestination = destinationDraft(v); await go('dialer'); syncStartButton(); break;
       case 'tab-stats': await go('stats'); break;
       case 'dial-mode': videoMode = v === 'video'; if (videoMode) await refreshVideoModels(); render(); break;
       case 'video-preset': videoPresetKey = v; haptic(); render(); break;
@@ -2689,7 +2900,7 @@ document.addEventListener('click', async e => {
         toast('Voice sample deleted'); render(); break;
       }
       case 'video-end': await endVideoSession(); break;
-      case 'video-refresh': await refreshVideoSession(); break;
+      case 'video-refresh': { const hadAudio=Boolean(videoAudio); stopVideoAudio(); cloudStreamRevision++; if(hadAudio) void startVideoAudio(); await refreshVideoSession(); render(); break; }
       case 'video-key': await videoInput({ type: 'key', key: v }); break;
       case 'video-audio': if (videoAudio) { stopVideoAudio(); render(); } else await startVideoAudio(); render(); break;
       case 'video-ready': {
@@ -2710,6 +2921,7 @@ document.addEventListener('click', async e => {
       case 'motion': if (ambient) { ambient.setEnabled(!ambient.enabled); if (scope) scope.enabled = ambient.enabled; updateMotionButton(); } break;
       case 'profile': await go('profile'); break;
       case 'status': openStatus(); break;
+      case 'user-guide': openUserGuide({ cloudEnabled: Boolean(config?.videoEnabled), meterConfigured: Boolean(config?.videoCallMeterConfigured), admin: Boolean(me?.admin) }); break;
       case 'close-modal': $('modal').close(); modalAction = null; break;
       case 'confirm': { const fn = modalAction; modalAction = null; $('modal').close(); if (fn) await fn(); render(); break; }
       case 'post-call-done': { clearTimeout(postCallTimer); postCallTimer = null; postCall = null; render(); break; }
@@ -2864,7 +3076,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'studio-voice-ref') { studioVoiceRef = e.target.value; updateStudioPreview(); }
   if (['video-sem', 'video-gain', 'video-clarity'].includes(e.target.id)) {
     const key = e.target.id === 'video-sem' ? 'semitones' : e.target.id === 'video-gain' ? 'gain' : 'clarity';
-    fxSettings[key] = Number(e.target.value);
+    videoFxSettings[key] = Number(e.target.value);
     const out = e.target.nextElementSibling; if (out) out.textContent = Number(e.target.value).toFixed(key === 'semitones' ? 1 : 2);
     applyVideoFxParams();
   }
@@ -2893,10 +3105,23 @@ for (const event of ['pointerdown', 'touchstart', 'keydown']) {
   document.addEventListener(event, () => { unlockRemoteAudio(); retryRemoteAudio(); }, { capture: true, passive: true });
 }
 
+function resumeCallAudio() {
+  if (document.hidden || !media.session || media.ending) return;
+  scope?.resume?.();
+  retryRemoteAudio();
+  media.uplink?.tick();
+}
+document.addEventListener('visibilitychange', resumeCallAudio);
+window.addEventListener('pageshow', resumeCallAudio);
 window.addEventListener('pagehide', () => {
+  disposeCallAudio();
+  media.stopMonitor?.(); media.stopMonitor = null;
+  stopRingback(); releaseMic(media); cleanupFx();
+  media.session?.sessionDescriptionHandler?.peerConnection?.close();
+  stopVideoAudio(); stopStudioMic();
   if (!current || current.ended_at || !token) return;
   try {
-    fetch(`${API_BASE}/calls/${current.id}/end`, { method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
+    fetch(`${API_BASE}/calls/${current.id}/end`, { method: 'POST', keepalive: true, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
   } catch {}
 });
 
@@ -2905,21 +3130,27 @@ async function boot() {
   try {
     config = await api('/config');
     setupTelegram();
-    if (!token) {
+    const signIn = async () => {
       const payload = {};
       if (tg?.initData) payload.initData = tg.initData;
       const result = await api('/auth', payload);
       token = result.token; sessionStorage.setItem('dysco-session', token);
+    };
+    if (!token) await signIn();
+    try { await refreshMe(); }
+    catch (error) {
+      if (error.status !== 401) throw error;
+      await signIn(); await refreshMe();
     }
     await refreshHealth();
-    await Promise.all([refreshMe(), refreshCalls(), refreshContacts()]);
+    await Promise.all([refreshCalls(), refreshContacts()]);
     await refreshGpuStatus();
     setInterval(() => { refreshGpuStatus().catch(() => {}); }, 15000);
     await resumeVideoSession();
     ambient = new AmbientEngine($('ambient'));
     ambient.setEnabled(ambient.enabled);
     current = calls.find(c => !c.ended_at) || null;
-    if (current && config.live) {
+    if (current && config.live && !['review','ending'].includes(current.state)) {
       try { await ensureRegistered(); } catch (error) { toast(`SIP registration: ${error.message}`); }
     }
     render();

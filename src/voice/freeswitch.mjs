@@ -59,7 +59,7 @@ export class FreeSwitchProvider {
   }
 
   async originate(call) {
-    const aUuid = uuid();
+    const aUuid = call.a_leg_uuid || uuid();
     const command = buildOriginateCommand({
       gateway: call.gateway_name,
       destination: call.destination,
@@ -73,7 +73,7 @@ export class FreeSwitchProvider {
       sipupRealm: this.sipupRealm
     });
     const result = await this.esl.command(command);
-    return { aLegUuid: aUuid, jobUuid: result.replace(/^\+OK\s*/, '').trim() || null };
+    return { aLegUuid: aUuid, jobUuid: result.replace(/^\+OK\s*/, '').replace(/^Job-UUID:\s*/i,'').trim() || null };
   }
 
   async hardCap(call, bLegUuid) {
@@ -104,21 +104,22 @@ export class FreeSwitchProvider {
   async hangup(call) {
     const ids = [call.b_leg_uuid, call.a_leg_uuid].filter(id => UUID_RE.test(id || ''));
     if (!ids.length) return true;
-    let confirmed = false;
+    let confirmed = 0;
     for (const id of ids) {
       try {
         await this.esl.command(`uuid_kill ${id} NORMAL_CLEARING`);
-        confirmed = true;
+        confirmed++;
       } catch (error) {
         if (/NO_SUCH_CHANNEL|no such channel|not found|Invalid uuid/i.test(error.message)) {
           // A leg that already disappeared is already hung up.
-          confirmed = true;
+          confirmed++;
         } else {
           this.logger.error?.('FreeSWITCH hangup failed', id, error.message);
         }
       }
     }
-    if (!confirmed) throw new Error('No carrier leg acknowledged hangup');
+    if (confirmed === 0) throw new Error('No carrier leg acknowledged hangup');
+    if (confirmed !== ids.length) throw new Error('Not all carrier legs acknowledged hangup');
     return true;
   }
 
@@ -126,7 +127,9 @@ export class FreeSwitchProvider {
     if (!GATEWAY_RE.test(gateway)) return false;
     try {
       const result = await this.esl.command(`sofia status gateway ${gateway}`);
-      return /\b(REGED|REGISTER|UP)\b/.test(result);
+      const state = /^\s*State[ \t:]+(\S+)/im.exec(result)?.[1];
+      const status = /^\s*Status[ \t:]+(\S+)/im.exec(result)?.[1];
+      return /^REGED$/i.test(state || '') && !/^DOWN$/i.test(status || '');
     } catch {
       return false;
     }

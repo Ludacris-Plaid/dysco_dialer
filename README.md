@@ -1,4 +1,34 @@
+# Dysco V8
+
+Start with [V8_UPGRADE.md](V8_UPGRADE.md). It supersedes earlier release notes.
+
+**Voice deployment update** — Read [MEDIA_SETUP.md](MEDIA_SETUP.md) before upgrading. Production requires authenticated TURN and a valid PUBLIC_IP.
+
+## Branding and video-call walkthrough
+
+The supplied purple header emblem is used in both layouts. See [VIDEO_CALL_USER_EXPERIENCE.md](VIDEO_CALL_USER_EXPERIENCE.md) for the native outgoing video-call journey and live-integration status.
+
+# Latest audit and deployment
+
+Read [FULL_AUDIT_AND_LIVE_ACCEPTANCE.md](FULL_AUDIT_AND_LIVE_ACCEPTANCE.md) first for the Vercel/Vast setup repair, current audit tests, host diagnostics, and native outgoing video-call acceptance criteria. Real calls are pending live verification.
+
+# Cloud Android update
+
+See [CLOUD_ANDROID_UPGRADE.md](CLOUD_ANDROID_UPGRADE.md) for the existing Android cloud agent repair, deployment checklist, and call-only billing limitations before deployment.
+
 # Dysco Dialer MVP
+
+> **Debugged source snapshot — December 27, 2026.** Read [DEBUG_REPORT.md](DEBUG_REPORT.md) before running. This snapshot contains generic infrastructure, UI startup, payment integrity and test-safety fixes, not a production approval. Live telecom, arbitrary caller-ID, face/voice transformation and identity-verification features were not tested or repaired. Do not deploy features for impersonation or bypassing identity checks. Confirm Telegram/payment policies and applicable telecom requirements before commercial launch. Credentials from the input archive are intentionally excluded; rotate any potentially exposed secrets.
+
+**Quick isolated checks (no database or live providers):**
+
+```bash
+npm ci
+npm run check:local
+```
+
+For local mock development and full database integration tests, see the exact instructions in DEBUG_REPORT.md. Both UI skins now default to the same-origin API; old hard-coded remote backend routing has been removed. Do not launch a development-authenticated server publicly.
+
 
 Telegram Mini App for caller-ID spoofed outbound calling with prepaid NXT credits funded by BTC, LTC, or USDT TRC-20 through NOWPayments.
 
@@ -12,6 +42,17 @@ One application, one database, one API. The browser UI contains dialer, active c
 - Supabase: project `yifujdstwpzfvznwjlpi`, PostgreSQL pooler `aws-0-us-west-2.pooler.supabase.com:5432`.
 
 The Vercel frontend talks to the backend API through CORS. Set `ALLOWED_ORIGINS` to the Vercel production origin. The backend host uses nginx SNI stream routing on port 443 so WSS reaches FreeSWITCH while normal HTTPS reaches the API. Templates are in `deploy/nginx-dysco.conf` and `deploy/nginx-stream.conf`.
+
+## Standard voice pricing (updated)
+
+The default voice rate is **USD $0.50 per minute** (50 NXT, or 0.50 DTK). The migration
+`202612270020_half_dollar_voice_rate.sql` updates enabled rates while maintaining the
+existing 3x wholesale-cost floor. A high-cost destination can therefore have a higher
+rate; existing disabled destinations stay disabled. Existing wallet amounts, package
+values, prior call charges, in-progress call snapshots, and separate video prices are
+unchanged. Voice calls now use per-second billing from the first billable connected second, with no one-minute minimum.
+
+See [PRICING_UPDATE.md](PRICING_UPDATE.md) and [PER_SECOND_BILLING.md](PER_SECOND_BILLING.md) for exact conversions and integration checks.
 
 ## Stack
 
@@ -65,7 +106,7 @@ cp .env.example .env
 npm start
 ```
 
-The app runs on `http://127.0.0.1:8787` by default. The included local `.env` uses port `8790`.
+The app runs on `http://127.0.0.1:8787` by default. No populated local .env is distributed. Copy .env.example and configure a disposable local database.
 
 `NODE_ENV=development`, `DEV_AUTH=true`, `CALL_PROVIDER=mock`, and `PAYMENTS_PROVIDER=mock` are transport adapters for local development without Telegram, SIPUP, FreeSWITCH, or NOWPayments credentials. The UI, schema, API, wallet, jobs, and call state machine are the same production paths. Production configuration requires real Telegram, NOWPayments, FreeSWITCH, and Supabase settings.
 
@@ -102,7 +143,7 @@ Templates are under `freeswitch/conf/`:
 Render them with deployment values:
 
 ```sh
-node --env-file=.env scripts/render-freeswitch.mjs /etc/freeswitch
+node --env-file=.env scripts/render-freeswitch.mjs ./media-staging
 ```
 
 See `freeswitch/README.md` and `docs/OPERATIONS.md`.
@@ -130,7 +171,7 @@ Tests run against PostgreSQL. Default test database:
 postgresql://dysco:dysco@127.0.0.1:55432/dysco_test
 ```
 
-Override with `TEST_DATABASE_URL`. Tests cover authentication, caller-ID validation, exact payment rules, idempotent reservations, concurrent line capacity, ledger integrity, mock carrier cap, FreeSWITCH event billing, IPN signature verification, and the complete HTTP workflow.
+Override with `TEST_DATABASE_URL` only for a local, disposable database whose name ends in `_test`. The integration tests DROP the public schema; never use a database containing real data. Tests cover authentication, caller-ID validation, exact payment rules, idempotent reservations, concurrent line capacity, ledger integrity, mock carrier cap, FreeSWITCH event billing, IPN signature verification, and the complete HTTP workflow.
 
 ## Production adapters
 

@@ -1,3 +1,4 @@
+import { scheduleMaintenance } from './maintenance.mjs';
 import { loadConfig } from './config.mjs';
 import { createPool, migrate } from './db.mjs';
 import { createRepository, httpError } from './repository.mjs';
@@ -38,71 +39,92 @@ async function main() {
   const env = process.env;
   const config = loadConfig(env);
   const pool = createPool(config.databaseUrl, { ssl: config.databaseSsl });
-  await migrate(pool);
-  const repo = createRepository(pool, config);
-  await repo.syncDevices(configuredDevices(config, env));
-
-  const sipupClient = config.sipup.apiKey
-    ? new SipupClient({ apiKey: config.sipup.apiKey, baseUrl: config.sipup.apiBase }) : null;
-  const paymentProvider = createPaymentProvider(config);
-  let provider;
-  let eventClient = null;
-  if (config.callProvider === 'freeswitch') {
-    const esl = new FreeSwitchESL(config.freeswitch);
-    provider = new FreeSwitchProvider({
-      esl, domain: config.sipDomain, sipupRealm: env.SIPUP_SIP_REALM || 'sip.sipup.org'
-    });
-    eventClient = new EslEventClient(config.freeswitch);
-  } else {
-    provider = new MockProvider();
-  }
-  const worker = new CallWorker({ repo, provider, config, sipupClient });
-  if (eventClient) {
-    eventClient.on('event', event => worker.handleEvent(event).catch(error => console.error('ESL event error', error.message)));
-    eventClient.on('error', error => console.error('ESL event connection', error.message));
-    eventClient.start();
-  }
-
-  const app = createApp({ config, repo, provider, paymentProvider, sipupClient });
-  worker.start();
-
-  const intervals = [];
-  const every = (ms, fn) => {
-    const timer = setInterval(() => Promise.resolve(fn()).catch(error => console.error('maintenance', error.message)), ms);
-    timer.unref();
-    intervals.push(timer);
-  };
-  every(config.paymentReconcileMs, async () => {
-    for (const order of await repo.pendingOrders()) {
-      try { await app.syncOrderById(order.id); }
-      catch (error) { console.error('payment reconcile', order.id, error.message); }
-    }
-  });
-  every(60000, () => pool.query("delete from auth_replay where created_at < now()-interval '15 minutes'"));
-  every(15000, async () => {
-    if (!provider.gatewayRegistered) return;
-    for (const device of await repo.listDevices()) {
-      if (device.provider !== 'sipup' || !device.enabled) continue;
-      const registered = await provider.gatewayRegistered(device.gateway_name);
-      await repo.setDeviceHealth(device.gateway_name, { healthy: registered, registered });
-    }
-  });
-
-  const shutdown = async () => {
-    for (const timer of intervals) clearInterval(timer);
+  let app, worker, eventClient = null;
+  const jobs = [];
+  let closing;
+  const shutdown = () => closing ??= (async () => {
     eventClient?.stop();
-    await worker.stop();
-    await new Promise(resolve => app.server.close(resolve));
-    await pool.end();
-  };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+    const tasks = jobs.map(job => job.stop());
+    if (app) tasks.push(app.stopMaintenance());
+    if (worker) tasks.push(worker.stop());
+    if (app?.server.listening) tasks.push(new Promise(resolve => app.server.close(resolve)));
+    try { await Promise.all(tasks); }
+    finally { await pool.end(); }
+  })();
+  try {
+    await migrate(pool);
+    const repo = createRepository(pool, config);
+    await repo.syncDevices(configuredDevices(config, env));
 
-  await new Promise((resolve, reject) => {
-    app.server.once('error', reject);
-    app.server.listen(config.port, config.host, resolve);
-  });
-  console.log(`Dysco Dialer MVP on ${config.origin} (${config.callProvider}/${config.paymentsProvider})`);
+    const sipupClient = config.sipup.apiKey
+      ? new SipupClient({ apiKey: config.sipup.apiKey, baseUrl: config.sipup.apiBase }) : null;
+    const paymentProvider = createPaymentProvider(config);
+    let provider;
+    if (config.callProvider === 'freeswitch') {
+      const esl = new FreeSwitchESL(config.freeswitch);
+      provider = new FreeSwitchProvider({
+        esl, domain: config.sipDomain, sipupRealm: env.SIPUP_SIP_REALM || 'sip.sipup.org'
+      });
+      eventClient = new EslEventClient(config.freeswitch);
+      provider.eventsReady = () => eventClient.ready;
+    } else {
+      provider = new MockProvider();
+    }
+    worker = new CallWorker({ repo, provider, config, sipupClient });
+    if (eventClient) {
+      // Preserve event ordering for each call (answer, bridge, hangup).
+      const eventChains = new Map();
+      eventClient.on('event', event => {
+        const key = event['variable_dysco_call_id'] || event['Unique-ID'] || 'other';
+        const next = (eventChains.get(key) || Promise.resolve()).then(() => worker.handleEvent(event))
+          .catch(error => console.error('ESL event error', error.message))
+          .finally(() => { if (eventChains.get(key) === next) eventChains.delete(key); });
+        eventChains.set(key, next);
+      });
+      eventClient.on('error', error => console.error('ESL event connection', error.message));
+    }
+
+    app = createApp({ config, repo, provider, paymentProvider, sipupClient, onCallQueued: () => worker.wake() });
+    await new Promise((resolve, reject) => {
+      const onError = error => reject(error);
+      app.server.once('error', onError);
+      app.server.listen(config.port, config.host, () => {
+        app.server.removeListener('error', onError);
+        resolve();
+      });
+    });
+    eventClient?.start();
+    worker.start();
+    const every = (ms, fn) => jobs.push(scheduleMaintenance(ms, fn));
+    every(config.paymentReconcileMs, async () => {
+      for (const order of await repo.pendingOrders()) {
+        try { await app.syncOrderById(order.id); }
+        catch (error) { console.error('payment reconcile', order.id, error.message); }
+      }
+    });
+    every(60000, () => pool.query("delete from auth_replay where created_at < now()-interval '15 minutes'"));
+    const checkGateways = async () => {
+      if (!eventClient || !provider.gatewayRegistered) return;
+      await Promise.all((await repo.listDevices()).map(async device => {
+        if (device.provider !== 'sipup' || !device.enabled) return;
+        const registered = eventClient.ready && await provider.gatewayRegistered(device.gateway_name) && eventClient.ready;
+        await repo.setDeviceHealth(device.gateway_name, { healthy: registered, registered });
+      }));
+    };
+    eventClient?.on('ready', () => checkGateways().catch(error => console.error('Gateway check', error.message)));
+    every(15000, checkGateways);
+
+    const onSignal = () => shutdown().catch(error => {
+      console.error('Shutdown failed:', error.message);
+      process.exitCode = 1;
+    });
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+    console.log(`Dysco Dialer MVP on ${config.origin} (${config.callProvider}/${config.paymentsProvider})`);
+  } catch (error) {
+    try { await shutdown(); } catch (cleanupError) { console.error('Startup cleanup failed:', cleanupError.message); }
+    throw error;
+  }
 }
 
 main().catch(error => {

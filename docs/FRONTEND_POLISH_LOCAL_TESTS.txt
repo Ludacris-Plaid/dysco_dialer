@@ -1,0 +1,82 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 check:local
+> node scripts/check-source.mjs && npm run build:client && npm run test:local
+
+JavaScript syntax passed: 51 files
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 build:client
+> esbuild src/browser-entry.mjs --bundle --format=esm --minify --outfile=public/vendor.js
+
+
+  public/vendor.js  276.8kb
+
+⚡ Done in 32ms
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 test:local
+> node --test tests/core.test.mjs tests/carrier.test.mjs tests/regressions.test.mjs tests/cloud-android.test.mjs tests/cloud-agent.test.mjs tests/cloud-audio.test.mjs tests/audit-http.test.mjs tests/reliability.test.mjs tests/frontend-polish.test.mjs
+
+✔ HTTP security and cloud entry points with simulated repository (58.268248ms)
+✔ Vercel split-host setup explicitly permits the validated API, Android streaming and SIP WSS (1.082249ms)
+FreeSWITCH hangup failed 11111111-1111-4111-8111-111111111111 ESL timeout
+✔ SIPUP client authenticates and reads documented resources (5.399875ms)
+✔ SIPUP device operations use documented number/name and SRTP payloads (1.118584ms)
+✔ SIPUP retries honor Retry-After exactly instead of capping at five seconds (1.002188ms)
+✔ NOWPayments client creates and reads a normalized payment (1.227449ms)
+✔ mock payment provider retains exact order amount and can settle (0.694021ms)
+✔ ESL parser handles FreeSWITCH LF headers and reply-text frames (0.274956ms)
+✔ FreeSWITCH originate sets requested caller ID on outbound SIP headers (0.448379ms)
+✔ FreeSWITCH hangup treats an already-gone leg as terminated and reports real command failures (1.337565ms)
+✔ FreeSWITCH originate rejects channel-variable and SIP header injection (0.287145ms)
+✔ mocked Android host: claim, boot, frame-ready, CORS/auth, input and cleanup (4867.158062ms)
+✔ Android warm-up, idle and ringing with no verified media: no charge (0.754212ms)
+✔ video connected seconds, no minute minimum, cap and rounding to milli units (0.298401ms)
+✔ provider cumulative report cannot move backwards, charge future time or exceed cap (0.262207ms)
+✔ cloud app catalogue limited to supported real apps (0.115024ms)
+✔ host URL must be HTTPS in production and may not contain credentials or a path (0.210248ms)
+✔ valid JPEG screen dimensions and rotated Android touch size (1.058102ms)
+✔ genuine microphone PCM: little endian, clipping, resample and contiguous playout (3.002967ms)
+✔ audio WebSocket supports fragmented masked messages, ping and clean close (1.728296ms)
+✔ audio WebSocket rejects malformed handshake, unmasked frame and declared oversized frame (0.57498ms)
+✔ Vast failed stop never reports off, mocked network only (1.057721ms)
+✔ configuration rejects credential-bearing host URL, invalid price, shared meter token (1.804893ms)
+✔ Telegram Mini App signature, freshness, and user extraction (5.276539ms)
+✔ NOWPayments canonical IPN verification (0.507068ms)
+✔ integer billing and destination validation (1.074066ms)
+✔ caller ID is arbitrary and safe for carrier channel variables (0.341387ms)
+✔ exact decimal comparisons prevent float payment errors (0.525846ms)
+✔ signed session round trip and tamper rejection (0.913102ms)
+✔ standard half-dollar voice rate bills every connected second without a minute minimum (0.254044ms)
+✔ per-second authorization is the largest affordable whole-second cap (0.378713ms)
+✔ NANP prefix and dashes are shown progressively but not sent to the API (1.382533ms)
+✔ delete +1 then enter an international number without implicit US rewriting (0.310701ms)
+✔ backspace removes digits without keeping stale display dashes (0.156818ms)
+✔ native Classic input preserves formatting and handles backspacing over a separator (1.05003ms)
+✔ guide offers billing, international dialing and cloud workflow with honest metering status (0.582162ms)
+✔ both skins load viewport styling and the user guide (0.97805ms)
+✔ cent conversion rejects hidden fractional cents and overflow (1.883662ms)
+✔ API endpoint is same-origin by default and configured remote endpoints require HTTPS (0.317181ms)
+✔ JSON client reports HTML misrouting and retains 401 status for login recovery (4.265468ms)
+✔ development auth is opt-in; rejects public bind and remote database (1.954138ms)
+✔ destructive integration tests refuse non-local or non-test databases (0.398383ms)
+✔ payment snapshot checks price, denomination, address and original quote, not only actual paid (0.574019ms)
+✔ tiny numeric provider payment values normalize without scientific notation (0.987154ms)
+✔ local health and static routes with fake database; only explicit dev owner is admin (6.213988ms)
+✔ browser API request and response-body stalls time out without implicit retries (32.538429ms)
+✔ browser API preserves externally requested cancellation (0.942707ms)
+✔ payment transport rejects broken success payloads and wraps response read failures (7.172564ms)
+✔ database transaction commits and releases on success; original exception survives rollback failure (1.461943ms)
+✔ database pool handles idle connection errors without crashing (3.899905ms)
+✔ configuration rejects non-finite timers and invalid ports while preserving existing valid defaults (4.777243ms)
+✔ maintenance does not overlap and stop drains the active task without starting another (56.284896ms)
+✔ maintenance catches synchronous throws and continues at its normal interval (11.057726ms)
+ℹ tests 53
+ℹ suites 0
+ℹ pass 53
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4997.839246

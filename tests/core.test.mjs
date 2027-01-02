@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
   telegramIdentity, verifyIpn, hmac, sorted, bill, maxSeconds, normalizeNumber, minRetailMilliPerMin,
-  normalizeCallerId, compareDecimal, centsToDecimal, sessionToken, verifySessionToken
+  normalizeCallerId, compareDecimal, centsToDecimal, sessionToken, verifySessionToken, STANDARD_VOICE_RATE_MILLI
 } from '../src/core.mjs';
 
 test('Telegram Mini App signature, freshness, and user extraction', () => {
@@ -27,10 +27,10 @@ test('NOWPayments canonical IPN verification', () => {
 
 test('integer billing and destination validation', () => {
   assert.equal(bill(100000, 0), 0);
-  assert.equal(bill(100000, 1), 100000);
+  assert.equal(bill(100000, 1), 1667);
   assert.equal(bill(100000, 60), 100000);
   assert.equal(bill(100000, 61), 101667);
-  assert.equal(maxSeconds(100000, 99999, 600), 0);
+  assert.equal(maxSeconds(100000, 99999, 600), 59);
   assert.equal(maxSeconds(100000, 100000, 600), 60);
   assert.equal(maxSeconds(100000, 500000, 600), 300);
   assert.equal(minRetailMilliPerMin(8000, 3), 2400);
@@ -63,4 +63,44 @@ test('signed session round trip and tamper rejection', () => {
   assert.equal(verifySessionToken(token, 'secret').sv, 2);
   assert.throws(() => verifySessionToken(`${token}x`, 'secret'));
   assert.throws(() => verifySessionToken(token, 'other'));
+});
+
+test('standard half-dollar voice rate bills every connected second without a minute minimum', () => {
+  const r = STANDARD_VOICE_RATE_MILLI;
+  assert.equal(r, 50000);
+  assert.equal(bill(r, 0), 0);
+  assert.equal(bill(r, 1), 834);
+  assert.equal(bill(r, 2), 1667);
+  assert.equal(bill(r, 10), 8334);
+  assert.equal(bill(r, 30), 25000);
+  assert.equal(bill(r, 60), 50000);
+  assert.equal(bill(r, 61), 50834);
+  assert.equal(bill(r, 90), 75000);
+  assert.equal(bill(r, 600), 500000);
+  assert.equal(maxSeconds(r, 833), 0);
+  assert.equal(maxSeconds(r, 834), 1);
+  assert.equal(maxSeconds(r, 1666), 1);
+  assert.equal(maxSeconds(r, 1667), 2);
+  assert.equal(maxSeconds(r, 49999), 59);
+  assert.equal(maxSeconds(r, 100000), 120);
+  assert.equal(maxSeconds(r, 500000), 600);
+  // Existing 3x admin margin floor: all initial seed routes are below the threshold.
+  for (const cost of [8000, 12000, 16000, 32000, 64000]) {
+    assert.ok(minRetailMilliPerMin(cost, 3) <= r);
+  }
+});
+
+test('per-second authorization is the largest affordable whole-second cap', () => {
+  for (const rate of [1, 59, 60, 61, 50000, 100000, 999999]) {
+    for (const balance of [0, 1, 59, 833, 834, 1666, 1667, 49999, 50000, 500000]) {
+      const cap = maxSeconds(rate, balance, 600);
+      assert.ok(bill(rate, cap) <= balance);
+      if (cap < 600) assert.ok(bill(rate, cap + 1) > balance);
+    }
+  }
+  assert.equal(maxSeconds(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER), 60);
+  assert.equal(bill(Number.MAX_SAFE_INTEGER, 60), Number.MAX_SAFE_INTEGER);
+  assert.throws(() => bill(Number.MAX_SAFE_INTEGER, 61), /safe integer/);
+  assert.throws(() => bill(50000, -1), /Invalid/);
+  assert.throws(() => bill(50000, 1.5), /Invalid/);
 });

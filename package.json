@@ -1,6 +1,6 @@
 {
   "name": "dysco-dialer",
-  "version": "1.0.0",
+  "version": "8.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,7 +11,9 @@
     "dev": "node --watch --env-file-if-exists=.env src/server.mjs",
     "build:client": "esbuild src/browser-entry.mjs --bundle --format=esm --minify --outfile=public/vendor.js",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "check": "node --check src/server.mjs && node --check src/app.mjs && node --check public/app.js && npm run build:client && npm test"
+    "check": "npm run check:local && npm test",
+    "test:local": "node --test tests/core.test.mjs tests/carrier.test.mjs tests/regressions.test.mjs tests/cloud-android.test.mjs tests/cloud-agent.test.mjs tests/cloud-audio.test.mjs tests/audit-http.test.mjs tests/reliability.test.mjs tests/frontend-polish.test.mjs tests/command-center.test.mjs tests/media-lifecycle.test.mjs tests/audio-v8.test.mjs",
+    "check:local": "node scripts/check-source.mjs && npm run build:client && npm run test:local"
   },
   "dependencies": {
     "pg": "^8.16.3",

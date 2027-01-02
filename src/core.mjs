@@ -71,16 +71,12 @@ export function normalizeCallerId(value) {
   return `${plus ? '+' : ''}${digits}`;
 }
 
+export const STANDARD_VOICE_RATE_MILLI = 50000; // USD 0.50/min (0.50 DTK/min).
 export const NXT_USD_MICROS = 10000; // Package pricing: 1 NXT = USD 0.01.
 export const minRetailMilliPerMin = (providerCostMicrosPerMin, multiplier = 3) =>
   Math.ceil(Math.max(0, Number(providerCostMicrosPerMin) || 0) * multiplier / (NXT_USD_MICROS / 1000));
 
-export const bill = (rateMilliPerMin, seconds) =>
-  seconds > 0 ? Math.ceil(rateMilliPerMin * Math.max(60, seconds) / 60) : 0;
-export const maxSeconds = (rateMilliPerMin, availableMilli, cap = 600) => {
-  if (rateMilliPerMin <= 0 || availableMilli < rateMilliPerMin) return 0;
-  return Math.max(60, Math.min(cap, Math.floor(availableMilli * 60 / rateMilliPerMin)));
-};
+export { bill, maxSeconds } from '../public/voice-billing.js';
 export const providerCostMicros = (microsPerMin, seconds) =>
   Math.round(microsPerMin * Math.max(0, seconds) / 60);
 
@@ -135,9 +131,11 @@ export function centsToDecimal(cents) {
 
 export function decimalToCents(value) {
   const c = canonicalDecimal(value).split('.');
-  const frac = (c[1] || '').padEnd(3, '0');
-  if (frac[2] !== '0') throw new Error('Amount has sub-cent precision');
-  return Number(c[0]) * 100 + Number(frac.slice(0, 2));
+  const frac = c[1] || '';
+  if (frac.length > 2) throw new Error('Amount has sub-cent precision');
+  const cents = BigInt(c[0]) * 100n + BigInt(frac.padEnd(2, '0'));
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Amount exceeds safe integer range');
+  return Number(cents);
 }
 
 export function redactNumber(number) {

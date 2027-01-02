@@ -1,5 +1,5 @@
 // Experimental Vast.ai GPU lifecycle + per-user experimental budget.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, chmodSync, renameSync } from 'node:fs';
 
 const API = 'https://console.vast.ai/api/v0';
 
@@ -17,7 +17,7 @@ export function createVastManager({ apiKey = '', instanceId = '', tfaKey = '', s
   }
   if (instanceId && !state.instanceId) state.instanceId = instanceId;
   if (tfaKey && !state.tfaKey) state.tfaKey = tfaKey;
-  const save = () => { if (!statePath) return; try { writeFileSync(statePath, JSON.stringify(state, null, 2)); } catch {} };
+  const save = () => { if (!statePath) return; try { const temp=statePath+'.tmp';writeFileSync(temp,JSON.stringify(state,null,2),{mode:0o600});chmodSync(temp,0o600);renameSync(temp,statePath); } catch {} };
   const today = () => new Date().toISOString().slice(0, 10);
   const authKey = () => state.tfaKey || apiKey;
 
@@ -49,13 +49,15 @@ export function createVastManager({ apiKey = '', instanceId = '', tfaKey = '', s
       if (!r.ok) { state.lastError = r.error; state.status = 'error'; save(); return publicStatus(); }
     }
     const actual = String(remote?.actual_status || remote?.status || remote?.cur_state || '').toLowerCase();
-    const running = ['running', 'loading'].includes(actual) || Boolean(remote?.port_mapping && actual !== 'stopped');
+    const running = ['running', 'loading'].includes(actual);
     if (running) {
       state.enabled = true;
       state.status = actual === 'running' ? 'online' : 'warming';
       state.lastError = '';
     } else {
-      state.status = state.enabled ? 'warming' : 'off';
+      if(['stopped','exited','offline'].includes(actual)){state.enabled=false;state.status='off';state.lastError='';}
+      else if(state.instanceId){state.status='unknown';state.lastError='Provider has not confirmed the instance state';}
+      else{state.enabled=false;state.status='off';}
     }
     save();
     return publicStatus();
@@ -110,9 +112,9 @@ export function createVastManager({ apiKey = '', instanceId = '', tfaKey = '', s
   async function stop() {
     if (!state.instanceId) { state.enabled = false; state.status = 'off'; save(); return publicStatus(); }
     const r = await vastFetch(`/instances/${state.instanceId}/`, { method: 'PUT', body: { state: 'stopped' } });
-    if (!r.ok && r.status !== 401) { state.lastError = r.error; }
-    state.enabled = false; state.status = 'off'; state.lastActivityAt = 0; save();
-    return publicStatus();
+    if(!r.ok){state.lastError=r.error;state.status=r.status===401?'auth':'error';save();return publicStatus();}
+    state.lastError='';state.status='stopping';save();
+    return status();
   }
   async function sendEmailCode() {
     const r = await vastFetch('/tfa/email/', { method: 'POST', body: {}, auth: 'api' });
@@ -131,8 +133,8 @@ export function createVastManager({ apiKey = '', instanceId = '', tfaKey = '', s
     if (!state.enabled || !state.instanceId) return;
     const idleMs = (Number(state.autoStopMinutes) || 10) * 60000;
     if (state.lastActivityAt && Date.now() - state.lastActivityAt > idleMs) {
-      await stop();
-      state.lastError = `Auto-stopped after ${state.autoStopMinutes} min idle`;
+      const result=await stop();
+      if(result.state==='off')state.lastError = `Auto-stopped after ${state.autoStopMinutes} min idle`;
       save();
     }
   }

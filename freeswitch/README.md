@@ -1,3 +1,5 @@
+**Voice deployment update** — Follow [MEDIA_SETUP.md](../MEDIA_SETUP.md) for TURN, staging, firewall and verification.
+
 # FreeSWITCH SIPUP edge
 
 The `conf/` tree contains templates for:
@@ -11,7 +13,7 @@ The `conf/` tree contains templates for:
 Render with:
 
 ```sh
-node --env-file=.env scripts/render-freeswitch.mjs /etc/freeswitch
+node --env-file=.env scripts/render-freeswitch.mjs ./media-staging
 ```
 
 Provide a valid TLS certificate and key at `/etc/freeswitch/tls/wss.pem` (unless the WSS endpoint is terminated by a proxy that forwards to FreeSWITCH). Set public SIP WSS URL in `SIP_WSS_URL` to the exact browser-reachable URL.

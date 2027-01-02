@@ -1,4 +1,4 @@
-import { sha256 } from '../core.mjs';
+import { sha256, uuid } from '../core.mjs';
 import { join } from 'node:path';
 
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -13,24 +13,56 @@ export class CallWorker {
     this.logger = logger;
     this.running = false;
     this.timer = null;
+    this.pendingWake = false;
+    this.preparing = new Map();
     this.ticking = false;
   }
 
   start() {
     if (this.running) return;
     this.running = true;
-    const loop = async () => {
-      if (!this.running) return;
-      await this.tick().catch(error => this.logger.error?.('call worker tick', error.message));
-      if (this.running) this.timer = setTimeout(loop, this.config.workerPollMs);
-    };
-    void loop();
+    void this.#loop();
+  }
+
+  wake() {
+    if (!this.running) return;
+    if (this.ticking) { this.pendingWake = true; return; }
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.#loop(), 0);
+  }
+
+  async #loop() {
+    if (!this.running) return;
+    this.pendingWake = false;
+    await this.tick().catch(error => this.logger.error?.('call worker tick', error.message));
+    if (!this.running) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.#loop(), this.pendingWake ? 0 : this.config.workerPollMs);
+  }
+
+  async #dispatch() {
+    // Keep one setup per device in this worker. The database still owns job claims.
+    const slots = 4 - this.preparing.size;
+    for (let i = 0; i < slots && this.running; i++) {
+      if (this.provider.eventsReady && !this.provider.eventsReady()) break;
+      const next = await this.repo.nextQueuedCall([...this.preparing.keys()]);
+      if (!this.running || !next || this.preparing.has(next.carrier_device_id)) break;
+      const key = next.carrier_device_id;
+      const task = this.#originate(next)
+        .catch(error => this.logger.error?.('call dispatch', error.message))
+        .finally(() => {
+          this.preparing.delete(key);
+          if (this.preparing.size === 3) this.wake();
+        });
+      this.preparing.set(key, task);
+    }
   }
 
   async stop() {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     while (this.ticking) await new Promise(r => setTimeout(r, 10));
+    await Promise.allSettled(this.preparing.values());
   }
 
   async tick() {
@@ -38,8 +70,12 @@ export class CallWorker {
     this.ticking = true;
     try {
       if (this.config.callProvider === 'mock') await this.#mockTransitions();
-      const next = await this.repo.nextQueuedCall();
-      if (next) await this.#originate(next);
+      if (this.running && this.config.callProvider === 'freeswitch') {
+        await this.#dispatch();
+      } else if (!this.provider.eventsReady || this.provider.eventsReady()) {
+        const next = await this.repo.nextQueuedCall();
+        if (next) await this.#originate(next);
+      }
       if (this.config.callProvider === 'freeswitch') await this.#recoverStale();
       else await this.#recoverMockStale();
     } finally {
@@ -48,8 +84,10 @@ export class CallWorker {
   }
 
   async #originate(call) {
+    const began = performance.now();
     const claimed = await this.repo.claimJob(call.id, this.config.workerId, 45);
-    if (!claimed) return;
+    if (!claimed?.call) return;
+    let sent = false, pendingLeg = null;
     try {
       if (this.config.callProvider === 'freeswitch' && this.sipupClient) {
         try {
@@ -67,14 +105,35 @@ export class CallWorker {
           this.logger.error?.('SIPUP caller-id update failed', claimed.call.id, error.message);
         }
       }
-      const result = await this.provider.originate({ ...claimed.call, caller_name: claimed.call.caller_name || '' });
+      // Persist the A-leg before FreeSWITCH can emit its first event. Otherwise
+      // a fast browser answer is mistaken for a billable remote answer.
+      let dial = claimed.call;
+      if (this.config.callProvider === 'freeswitch') {
+        dial = await this.repo.setLeg(call.id, {aLegUuid: uuid()});
+        if (!dial || dial.ended_at || dial.state !== 'connecting') {
+          await this.repo.markJobDone(call.id, 'Cancelled before origination');
+          return;
+        }
+      }
+      if (this.provider.eventsReady && !this.provider.eventsReady()) {
+        await this.repo.rejectOrigination(call.id, dial.a_leg_uuid, 'Voice event connection lost before dialing');
+        return;
+      }
+      pendingLeg = dial.a_leg_uuid;
+      sent = true;
+      const submitted = performance.now();
+      const result = await this.provider.originate({ ...dial, caller_name: dial.caller_name || '' });
+      if (this.config.callProvider === 'freeswitch') {
+        this.logger.info?.('voice setup', {callId: call.id, preparationMs: Math.round(submitted - began),
+          switchSubmitMs: Math.round(performance.now() - submitted)});
+      }
       const updated = await this.repo.setLeg(call.id, {
         aLegUuid: result.aLegUuid,
         voiceUsername: claimed.call.voice_username,
-        state: this.config.callProvider === 'mock' ? 'ringing' : 'connecting'
+        state: this.config.callProvider === 'mock' ? 'ringing' : undefined
       });
       await this.repo.markJobDone(call.id);
-      if (updated?.ended_at) {
+      if (updated?.ended_at || updated?.state === 'ending') {
         // The user cancelled while the carrier leg was being created.
         try { await this.provider.hangup(updated); } catch (error) { this.logger.error?.('late hangup failed', call.id, error.message); }
         return;
@@ -83,6 +142,16 @@ export class CallWorker {
       else await this.repo.extendLease(call.id, claimed.call.max_seconds + 120);
     } catch (error) {
       this.logger.error?.('origination failed', call.id, error.message);
+      if (sent && pendingLeg && error.code === 'ESL_REJECTED') {
+        await this.repo.rejectOrigination(call.id, pendingLeg, 'FreeSWITCH rejected the connection request');
+        return;
+      }
+      // A lost ESL reply does not prove that origination failed. Never create
+      // a second live leg on an ambiguous result; stale recovery handles it.
+      if (sent && this.config.callProvider === 'freeswitch') {
+        await this.repo.markJobDone(call.id, 'Origination outcome unconfirmed: '+error.message);
+        return;
+      }
       if (claimed.job.attempts < 2) {
         await this.repo.requeueCall(call.id);
         await this.repo.retryJob(call.id, error.message, 1);
@@ -163,16 +232,14 @@ export class CallWorker {
        ) limit 30`
     )).rows;
     for (const call of stale) {
-      let seconds = 0;
-      if (call.started_at) {
-        seconds = Math.min(call.max_seconds, secs(Date.now() - new Date(call.started_at).getTime()));
-      }
       try {
         await this.provider.hangup(call);
-        if (call.state === 'queued' || !call.a_leg_uuid) {
-          await this.repo.settleCall(call.id, 0, 'No answer');
+        if (call.started_at) {
+          // Lost carrier events leave the end time unknown. Never charge the
+          // polling delay or the entire cap as a guessed call duration.
+          await this.repo.markReview(call.id, 'Missing carrier hangup duration. Verify the carrier record.');
         } else {
-          await this.repo.settleCall(call.id, seconds, call.state === 'connected' ? 'Server duration cap' : 'Recovered after missed hangup');
+          await this.repo.settleCall(call.id, 0, 'No answer');
         }
       } catch (error) {
         await this.repo.markReview(call.id, `Recovery hangup failed: ${error.message}`);
@@ -180,9 +247,37 @@ export class CallWorker {
     }
   }
 
+  async #connected(call, leg) {
+    if (!leg || leg === call.a_leg_uuid || (call.b_leg_uuid && call.b_leg_uuid !== leg)) return;
+    await this.repo.setLeg(call.id, { bLegUuid: leg });
+    // Only the transaction that changes the state may install a cap.
+    const connected = await this.repo.markConnected(call.id);
+    if (!connected?.started_at) return;
+    try {
+      await this.provider.hardCap(connected, leg);
+    } catch (error) {
+      this.logger.error?.('Call limit scheduling failed', call.id, error.message);
+      await this.repo.markEnding(call.id);
+      try { await this.provider.hangup(connected); }
+      catch { await this.repo.markReview(call.id, 'Duration limit and hangup both unconfirmed'); }
+      return;
+    }
+    await this.repo.extendLease(call.id, connected.max_seconds + 120);
+    await this.startRecording(connected, leg);
+  }
+
   async handleEvent(event) {
     const name = event['Event-Name'];
-    if (!name || name === 'BACKGROUND_JOB') return;
+    if (!name) return;
+    if (name === 'BACKGROUND_JOB') {
+      if (event['Job-Command'] !== 'originate' || !/^-ERR\b/i.test(String(event._body || '').trim())) return;
+      // Only correlate jobs with the two identifiers in our own command.
+      const ids = /^\{origination_uuid=([a-f0-9-]{36}),dysco_call_id=([a-f0-9-]{36}),/i.exec(event['Job-Command-Arg'] || '');
+      if (!ids || !ids.slice(1).every(id => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) return;
+      const cause = /^-ERR\s+([A-Z_]{3,60})\b/.exec(event._body.trim())?.[1];
+      await this.repo.rejectOrigination(ids[2], ids[1], 'Voice connection failed' + (cause ? ': '+cause : ''));
+      return;
+    }
     if (name === 'CUSTOM' && /avmd/i.test(event['Event-Subclass'] || '') && /beep|detect/i.test(event['Event-Subclass'] || '')) {
       const callId = event['variable_dysco_call_id'];
       if (callId && UUID_RE.test(callId)) {
@@ -201,13 +296,13 @@ export class CallWorker {
     let call = callId && UUID_RE.test(callId)
       ? await this.repo.getCallById(callId)
       : UUID_RE.test(uniqueId || '') ? await this.repo.findCallByLeg(uniqueId) : null;
-    if (!call) return;
+    if (!call || call.ended_at) return;
     const sequence = event['Event-Sequence'] || event['Event-Date-Timestamp'] || uniqueId;
     const eventKey = sha256(`${name}:${uniqueId || ''}:${sequence}`);
-    await this.repo.recordCallEvent(call.id, eventKey, name, event);
+    if (!await this.repo.recordCallEvent(call.id, eventKey, name, event)) return;
 
     if (name === 'CHANNEL_PROGRESS' || name === 'CHANNEL_PROGRESS_MEDIA') {
-      if (UUID_RE.test(uniqueId) && uniqueId !== call.a_leg_uuid) {
+      if (UUID_RE.test(uniqueId) && uniqueId !== call.a_leg_uuid && !call.started_at && (!call.b_leg_uuid || call.b_leg_uuid === uniqueId)) {
         await this.repo.setLeg(call.id, { bLegUuid: uniqueId });
         await this.repo.markRinging(call.id);
       }
@@ -215,51 +310,36 @@ export class CallWorker {
     }
 
     if (name === 'CHANNEL_ANSWER') {
-      if (UUID_RE.test(uniqueId) && uniqueId !== call.a_leg_uuid) {
-        const wasConnected = call.state === 'connected' && call.started_at;
-        await this.repo.setLeg(call.id, { bLegUuid: uniqueId });
-        const connected = await this.repo.markConnected(call.id);
-        if (!wasConnected && connected?.started_at) {
-          await this.provider.hardCap(connected, uniqueId);
-          await this.repo.extendLease(call.id, connected.max_seconds + 120);
-          await this.startRecording(connected, uniqueId);
-        }
-      }
+      if (UUID_RE.test(uniqueId || '')) await this.#connected(call, uniqueId);
       return;
     }
-
     if (name === 'CHANNEL_BRIDGE') {
-      const a = event['Bridge-A-Unique-ID'];
-      const b = event['Bridge-B-Unique-ID'];
-      const bLeg = [a, b].find(id => UUID_RE.test(id || '') && id !== call.a_leg_uuid) || null;
-      if (bLeg) await this.repo.setLeg(call.id, { bLegUuid: bLeg });
-      const wasConnected = call.state === 'connected' && call.started_at;
-      const connected = await this.repo.markConnected(call.id);
-      if (!wasConnected && connected?.started_at) {
-        const capLeg = bLeg || connected.b_leg_uuid || uniqueId;
-        await this.provider.hardCap(connected, capLeg);
-        await this.repo.extendLease(call.id, connected.max_seconds + 120);
-        await this.startRecording(connected, capLeg);
-      }
+      const pair = [event['Bridge-A-Unique-ID'], event['Bridge-B-Unique-ID'],
+        event['Other-Leg-Unique-ID'], uniqueId];
+      const remote = pair.find(id => UUID_RE.test(id || '') && id !== call.a_leg_uuid);
+      if (remote) await this.#connected(call, remote);
       return;
     }
 
     if (name === 'CHANNEL_HANGUP_COMPLETE') {
       call = await this.repo.getCallById(call.id);
       if (!call || call.ended_at) return;
-      await this.provider.cancelCap(call.id);
+      if (!UUID_RE.test(uniqueId || '')) return;
       const isALeg = uniqueId === call.a_leg_uuid;
-      if (isALeg && call.b_leg_uuid && call.started_at && call.state !== 'ending') {
+      if (!isALeg && call.b_leg_uuid && call.b_leg_uuid !== uniqueId) return;
+      if (isALeg && call.b_leg_uuid && call.started_at) {
         await this.repo.markEnding(call.id);
         try { await this.provider.hangup({ ...call, a_leg_uuid: null }); }
         catch (error) { await this.repo.markReview(call.id, `Remote hangup failed: ${error.message}`); }
         return;
       }
-      const billsec = Number.parseInt(event['variable_billsec'], 10);
-      let seconds = Number.isFinite(billsec) && billsec >= 0
-        ? billsec
-        : call.started_at ? secs(Date.now() - new Date(call.started_at).getTime()) : 0;
-      if (!call.started_at) seconds = 0;
+      await this.provider.cancelCap(call.id);
+      const raw = String(event['variable_billsec'] ?? '').trim();
+      if (call.started_at && (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+        await this.repo.markReview(call.id, 'Invalid or missing carrier billsec. Verify the carrier record.');
+        return;
+      }
+      const seconds = call.started_at ? Number(raw) : 0;
       const reason = event['variable_hangup_cause'] || event['Hangup-Cause'] || 'completed';
       await this.stopRecording(call, seconds);
       await this.repo.settleCall(call.id, seconds, reason);

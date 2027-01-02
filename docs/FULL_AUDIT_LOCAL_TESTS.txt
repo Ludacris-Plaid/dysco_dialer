@@ -1,0 +1,73 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 check:local
+> node scripts/check-source.mjs && npm run build:client && npm run test:local
+
+JavaScript syntax passed: 45 files
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 build:client
+> esbuild src/browser-entry.mjs --bundle --format=esm --minify --outfile=public/vendor.js
+
+
+  public/vendor.js  276.8kb
+
+⚡ Done in 37ms
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 test:local
+> node --test tests/core.test.mjs tests/carrier.test.mjs tests/regressions.test.mjs tests/cloud-android.test.mjs tests/cloud-agent.test.mjs tests/cloud-audio.test.mjs tests/audit-http.test.mjs
+
+✔ HTTP security and cloud entry points with simulated repository (72.676282ms)
+✔ Vercel split-host setup explicitly permits the validated API, Android streaming and SIP WSS (1.315751ms)
+FreeSWITCH hangup failed 11111111-1111-4111-8111-111111111111 ESL timeout
+✔ SIPUP client authenticates and reads documented resources (6.432667ms)
+✔ SIPUP device operations use documented number/name and SRTP payloads (1.474061ms)
+✔ SIPUP retries honor Retry-After exactly instead of capping at five seconds (1.283062ms)
+✔ NOWPayments client creates and reads a normalized payment (1.442403ms)
+✔ mock payment provider retains exact order amount and can settle (0.908936ms)
+✔ ESL parser handles FreeSWITCH LF headers and reply-text frames (0.42286ms)
+✔ FreeSWITCH originate sets requested caller ID on outbound SIP headers (0.770466ms)
+✔ FreeSWITCH hangup treats an already-gone leg as terminated and reports real command failures (1.939155ms)
+✔ FreeSWITCH originate rejects channel-variable and SIP header injection (0.451043ms)
+✔ mocked Android host: claim, boot, frame-ready, CORS/auth, input and cleanup (4886.51574ms)
+✔ Android warm-up, idle and ringing with no verified media: no charge (1.139986ms)
+✔ video connected seconds, no minute minimum, cap and rounding to milli units (0.225642ms)
+✔ provider cumulative report cannot move backwards, charge future time or exceed cap (0.399494ms)
+✔ cloud app catalogue limited to supported real apps (0.200183ms)
+✔ host URL must be HTTPS in production and may not contain credentials or a path (3.640991ms)
+✔ valid JPEG screen dimensions and rotated Android touch size (1.088007ms)
+✔ genuine microphone PCM: little endian, clipping, resample and contiguous playout (3.813222ms)
+✔ audio WebSocket supports fragmented masked messages, ping and clean close (2.143014ms)
+✔ audio WebSocket rejects malformed handshake, unmasked frame and declared oversized frame (0.49528ms)
+✔ Vast failed stop never reports off, mocked network only (1.209471ms)
+✔ configuration rejects credential-bearing host URL, invalid price, shared meter token (1.496244ms)
+✔ Telegram Mini App signature, freshness, and user extraction (3.090048ms)
+✔ NOWPayments canonical IPN verification (0.556843ms)
+✔ integer billing and destination validation (0.392164ms)
+✔ caller ID is arbitrary and safe for carrier channel variables (0.215667ms)
+✔ exact decimal comparisons prevent float payment errors (0.3902ms)
+✔ signed session round trip and tamper rejection (0.966002ms)
+✔ standard half-dollar voice rate bills every connected second without a minute minimum (0.201164ms)
+✔ per-second authorization is the largest affordable whole-second cap (0.317811ms)
+✔ cent conversion rejects hidden fractional cents and overflow (1.62546ms)
+✔ API endpoint is same-origin by default and configured remote endpoints require HTTPS (0.480237ms)
+✔ JSON client reports HTML misrouting and retains 401 status for login recovery (5.191688ms)
+✔ development auth is opt-in; rejects public bind and remote database (3.93093ms)
+✔ destructive integration tests refuse non-local or non-test databases (0.434137ms)
+✔ payment snapshot checks price, denomination, address and original quote, not only actual paid (0.776235ms)
+✔ tiny numeric provider payment values normalize without scientific notation (1.193987ms)
+✔ local health and static routes with fake database; only explicit dev owner is admin (5.115633ms)
+ℹ tests 39
+ℹ suites 0
+ℹ pass 39
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5010.138101
+npm notice
+npm notice New major version of npm available! 11.21.3 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice

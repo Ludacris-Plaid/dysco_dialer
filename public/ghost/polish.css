@@ -1,0 +1,266 @@
+/* Presentation-only finish. Loaded last to resolve conflicting legacy layout
+   rules. The existing purple/charcoal palette, content and actions are kept. */
+body.ghost-ui,
+body.ghost-ui.dialer-page,
+body.ghost-ui.dialer-page.video-studio,
+body.ghost-ui.call-page,
+body.ghost-ui.video-live {
+  height: var(--dysco-viewport);
+  min-height: 0;
+  overflow: hidden;
+}
+body.ghost-ui { padding-inline: var(--dysco-safe-left) var(--dysco-safe-right); }
+body.ghost-ui .top {
+  padding-top: calc(9px + var(--dysco-safe-top));
+  padding-bottom: 9px;
+  min-height: 0;
+  gap: 12px;
+  background: linear-gradient(175deg, #111320f5, #0d1018ed);
+  border-bottom-color: #302a40;
+}
+body.ghost-ui .top .brand { max-width: 56%; }
+body.ghost-ui .top-right { min-width: 0; gap: 12px; }
+body.ghost-ui .top-right .profile { flex-shrink: 0; }
+body.ghost-ui .shell,
+body.ghost-ui.dialer-page.video-studio .shell {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+body.ghost-ui main,
+body.ghost-ui.dialer-page.video-studio main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+}
+body.ghost-ui .panel {
+  border-radius: 14px;
+  box-shadow: 0 10px 32px #0003, inset 0 1px #ffffff08;
+}
+body.ghost-ui .pagehead { flex-wrap: wrap; }
+body.ghost-ui .pagehead > div { min-width: 0; }
+body.ghost-ui .metric { min-width: 0; }
+body.ghost-ui .metric strong { overflow-wrap: anywhere; }
+body.ghost-ui .listrow > div, body.ghost-ui .formrow > * { min-width: 0; }
+body.ghost-ui .listrow > b, body.ghost-ui .listrow > span { overflow-wrap: anywhere; }
+body.ghost-ui .table-wrap { max-width: 100%; overscroll-behavior-inline: contain; }
+body.ghost-ui dialog { max-height: calc(var(--dysco-viewport) - var(--dysco-safe-top) - var(--dysco-safe-bottom) - 24px); overflow: auto; }
+body.ghost-ui footer {
+  flex: 0 0 auto;
+  padding-bottom: calc(7px + var(--dysco-safe-bottom));
+  background: linear-gradient(180deg, #11131deb, #090b10f7);
+}
+body.ghost-ui footer #nav {
+  justify-content: center;
+  min-width: 0;
+  gap: 3px;
+}
+body.ghost-ui footer nav button {
+  flex: 1 0 auto;
+  min-width: 0;
+  font-weight: 600;
+  line-height: 1.1;
+}
+body.ghost-ui footer nav button[aria-current=page] { box-shadow: inset 0 1px #ffffff18, 0 3px 12px #8853d822; }
+body.ghost-ui #toast {
+  bottom: calc(70px + var(--dysco-safe-bottom));
+  overflow-wrap: anywhere;
+}
+body.ghost-ui button:focus-visible, body.ghost-ui input:focus-visible,
+body.ghost-ui select:focus-visible, body.ghost-ui summary:focus-visible {
+  outline: 2px solid #ceb0ff;
+  outline-offset: 2px;
+}
+@media (max-width: 800px) {
+  body.ghost-ui .top { padding-inline: 14px; }
+  body.ghost-ui footer #nav { justify-content: flex-start; }
+  body.ghost-ui footer nav button {
+    flex: 1 0 auto;
+    min-height: 44px;
+    padding: 4px 7px;
+    gap: 5px;
+    font-size: 10px;
+  }
+}
+@media (max-width: 520px) {
+  body.ghost-ui footer { padding-inline: 8px; padding-top: 5px; }
+  body.ghost-ui footer #nav { padding: 4px; gap: 3px; }
+  body.ghost-ui footer nav button {
+    flex: 1 0 0;
+    flex-direction: column;
+    min-width: 48px;
+    min-height: 44px;
+    font-size: 9px;
+    padding: 4px 3px;
+    white-space: nowrap;
+    letter-spacing: 0;
+  }
+  body.ghost-ui footer nav button img { width: 16px; height: 16px; }
+  body.ghost-ui .top .brand { width: min(176px, 53%); }
+  body.ghost-ui .top .dysco-emblem { width: 37px; height: 44px; }
+  body.ghost-ui .top .dysco-wordmark { width: calc(100% - 42px); }
+  body.ghost-ui .portrait { width: 34px; height: 34px; }
+  body.ghost-ui .portrait::after { inset: -6px; }
+  /* Maintain usable targets; compact header and panels rather than clipping. */
+  body.ghost-ui .pagehead { margin-bottom: 17px; }
+  body.ghost-ui .pagehead h1 { font-size: clamp(21px, 6vw, 27px); }
+  body.ghost-ui .metrics { gap: 9px; }
+  body.ghost-ui .panel { padding: 13px; }
+  body.ghost-ui .formrow select { max-width: 100%; }
+  body.ghost-ui input:not([type=range]), body.ghost-ui select, body.ghost-ui textarea { font-size: max(16px, 1em); }
+}
+
+/* Voice dialer: let the actual main content area drive the sizing. A grid
+   row never shrinks below the minimum touch target. If the window is too
+   short, only the main pane scrolls; the header/footer remain visible. */
+body.dialer-page:not(.video-studio):not(.video-live) main {
+  display: block;
+  padding: 9px 12px;
+  overflow-y: auto;
+  container-type: size;
+  container-name: dialer-viewport;
+  scroll-padding-block: 8px;
+}
+body.dialer-page:not(.video-studio):not(.video-live) .dial-wrap {
+  --dial-gap: 9px;
+  --dial-pad: 16px;
+  --field-height: 57px;
+  --key-min: 44px;
+  --key-gap: 7px;
+  --call-height: 50px;
+  --key-font: 27px;
+  width: 100%;
+  max-width: 470px;
+  height: auto;
+  min-height: 100%;
+  margin: 0 auto;
+  justify-content: flex-start;
+}
+body.dialer-page:not(.video-studio):not(.video-live) .dial {
+  flex: 1 0 auto;
+  min-height: min-content;
+  gap: var(--dial-gap);
+  padding: var(--dial-pad);
+  border-radius: 17px;
+  border-color: #514363;
+  background: linear-gradient(155deg, #1c1927b8, #12141dd9);
+  box-shadow: 0 18px 46px #0005, inset 0 1px #ffffff10;
+}
+body.dialer-page:not(.video-studio):not(.video-live) .dial > :not(.keypad) { flex: 0 0 auto; }
+body.dialer-page .dial .field-stack .dial-input {
+  height: var(--field-height, 58px);
+  min-height: var(--field-height, 58px);
+  font-size: clamp(18px, 5vw, 25px);
+  letter-spacing: 1px;
+  border-radius: 10px;
+}
+body.dialer-page .dial .lock-btn {
+  height: var(--field-height, 58px);
+  min-height: var(--field-height, 58px);
+  border-radius: 10px;
+}
+body.dialer-page .dial .dialer-balance {
+  min-height: 28px;
+  padding: 2px 3px;
+}
+body.dialer-page .dial .dialer-balance span { font-variant-numeric: tabular-nums; }
+body.dialer-page:not(.video-studio):not(.video-live) .dial-pad {
+  flex: 1 0 auto;
+  min-height: calc(4 * var(--key-min) + 3 * var(--key-gap));
+  gap: var(--key-gap);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(var(--key-min), 1fr));
+}
+body.dialer-page:not(.video-studio):not(.video-live) .dial-pad .key {
+  border-radius: 11px;
+  min-height: var(--key-min);
+  line-height: 1.1;
+  padding: 6px 4px;
+  font-size: var(--key-font);
+  background: linear-gradient(150deg, #292534e8, #1b1b27e3);
+  border-color: #40384e;
+  box-shadow: inset 0 1px #ffffff12, 0 3px 8px #0002;
+  transition: transform 120ms ease, background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+body.dialer-page .dial-pad .key:active {
+  background: #493560;
+  border-color: #b98aff;
+  transform: scale(.97);
+  box-shadow: inset 0 1px #ffffff24, 0 0 12px #b98aff2e;
+}
+body.dialer-page .dial .mini-note { font-size: 10px; line-height: 1.4; margin: 0; }
+body.dialer-page .dial .mode-btn { min-height: 40px; border-radius: 9px; padding: 5px 7px; }
+body.dialer-page .dial .primary {
+  height: var(--call-height, 50px);
+  min-height: var(--call-height, 50px);
+  border-radius: 11px;
+  margin: 0;
+  box-shadow: 0 5px 18px #8d57d12e, inset 0 1px #ffffff23;
+}
+body.dialer-page .dial .primary:disabled {
+  opacity: .56;
+  box-shadow: none;
+}
+@container dialer-viewport (max-height: 620px) {
+  body.dialer-page:not(.video-studio):not(.video-live) .dial-wrap {
+    --dial-gap: 7px;
+    --dial-pad: 12px;
+    --field-height: 50px;
+    --key-gap: 6px;
+    --call-height: 46px;
+    --key-font: 23px;
+  }
+}
+@container dialer-viewport (max-height: 515px) {
+  body.dialer-page:not(.video-studio):not(.video-live) .dial-wrap {
+    --dial-gap: 5px;
+    --dial-pad: 10px;
+    --field-height: 44px;
+    --key-gap: 5px;
+    --call-height: 44px;
+    --key-font: 22px;
+  }
+  body.dialer-page .dial .dialer-balance { font-size: 16px; min-height: 24px; }
+  body.dialer-page .dial .dialer-balance img { width: 21px; height: 21px; }
+  body.dialer-page .dial .field-stack { gap: 3px; }
+  body.dialer-page .dial .field-stack label { font-size: 10px; letter-spacing: 1px; }
+  body.dialer-page .dial .mode-btn { min-height: 36px; }
+  body.dialer-page .dial .mini-note { font-size: 9px; }
+}
+@supports not (container-type: size) {
+  @media (max-height: 690px) {
+    body.dialer-page:not(.video-studio):not(.video-live) .dial-wrap {
+      --dial-gap: 6px; --dial-pad: 11px; --field-height: 48px;
+      --key-gap: 5px; --call-height: 44px; --key-font: 22px;
+    }
+  }
+}
+body.dialer-page.video-studio .dial-wrap {
+  height: auto; min-height: 100%; margin: 0 auto; justify-content: flex-start;
+}
+body.dialer-page.video-studio .dial { flex: 0 0 auto; }
+body.dialer-page.video-studio .preset-card { min-height: 72px; }
+body.ghost-ui.call-page main { overflow-y: auto; }
+body.ghost-ui.call-page .active-call { flex: 1 0 auto; }
+body.ghost-ui.call-page .call-overlays { max-height: min(45vh, calc(var(--dysco-viewport) - 90px)); }
+body.ghost-ui.video-live .vf-root {
+  height: var(--dysco-viewport);
+  inset: 0 var(--dysco-safe-right) auto var(--dysco-safe-left);
+  padding-top: var(--dysco-safe-top);
+}
+body.ghost-ui.video-live .vf-dock-wrap { padding-bottom: var(--dysco-safe-bottom); }
+@media (max-width: 520px), (max-height: 720px) {
+  body.ghost-ui.call-page .shell,
+  body.ghost-ui.call-page main { height: var(--dysco-viewport); min-height: 0; }
+  body.ghost-ui.call-page main { padding-top: calc(10px + var(--dysco-safe-top)); padding-bottom: max(12px, var(--dysco-safe-bottom)); }
+  body.ghost-ui.call-page #toast, body.ghost-ui.video-live #toast { bottom: calc(12px + var(--dysco-safe-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.ghost-ui *, body.ghost-ui *::before, body.ghost-ui *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* Grouped destination numbers remain legible with country codes. */
+body.dialer-page .dial .field-stack #number { font-size: clamp(16px, 4.5vw, 24px); letter-spacing: .15px; font-variant-numeric: tabular-nums; }
+body.dialer-page .dial .field-stack .dial-input:focus-visible { outline: 2px solid #ceb0ff; outline-offset: 2px; }

@@ -1,3 +1,5 @@
+**Voice deployment update** — Follow [MEDIA_SETUP.md](../MEDIA_SETUP.md) for TURN, staging, firewall and verification.
+
 # Operations
 
 ## Supabase
@@ -14,7 +16,7 @@
 - URL: `https://dysco-dialer-eta.vercel.app`.
 - Deploy with `npx vercel deploy --prod --yes` after `vercel link --scope loving-charmz-alt --project dysco-dialer`.
 - `vercel.json` serves `public/` through `@vercel/static` and sets CSP headers.
-- `public/app.js` calls `https://148.116.71.38.nip.io/api` from the Vercel origin and relative `/api` on the backend origin.
+- The client uses same-origin `/api` by default. For split hosting run `node scripts/configure-static-host.mjs API_ORIGIN ANDROID_ORIGIN SIP_WSS_URL` with the actual HTTPS origins and WSS endpoint before deploying. Use an empty quoted second argument when Android is disabled.
 - Backend `ALLOWED_ORIGINS` must contain the exact Vercel production origin.
 - WSS media URL comes from `/api/voice/credentials`; it is `wss://ws.148.116.71.38.nip.io`.
 
@@ -55,7 +57,7 @@ Concatenate `fullchain.pem` and `privkey.pem` into `freeswitch/rendered/tls/wss.
 Render templates:
 
 ```sh
-node --env-file=.env scripts/render-freeswitch.mjs /etc/freeswitch
+node --env-file=.env scripts/render-freeswitch.mjs ./media-staging
 ```
 
 Required network paths:

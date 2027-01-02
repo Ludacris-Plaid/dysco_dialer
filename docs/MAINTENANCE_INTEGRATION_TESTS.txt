@@ -1,0 +1,419 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> dysco-dialer@1.0.0 test
+> node --test --test-concurrency=1 tests/*.test.mjs
+
+✖ admin users, vouchers, controls, archive, finance, health and audit (8.431286ms)
+✖ call receipt persists cnam preview and signal snapshot (2.365997ms)
+✔ HTTP security and cloud entry points with simulated repository (59.900033ms)
+✔ Vercel split-host setup explicitly permits the validated API, Android streaming and SIP WSS (0.999561ms)
+FreeSWITCH hangup failed 11111111-1111-4111-8111-111111111111 ESL timeout
+✔ SIPUP client authenticates and reads documented resources (3.93613ms)
+✔ SIPUP device operations use documented number/name and SRTP payloads (0.782272ms)
+✔ SIPUP retries honor Retry-After exactly instead of capping at five seconds (0.722322ms)
+✔ NOWPayments client creates and reads a normalized payment (1.023858ms)
+✔ mock payment provider retains exact order amount and can settle (0.688962ms)
+✔ ESL parser handles FreeSWITCH LF headers and reply-text frames (0.239743ms)
+✔ FreeSWITCH originate sets requested caller ID on outbound SIP headers (0.431902ms)
+✔ FreeSWITCH hangup treats an already-gone leg as terminated and reports real command failures (1.089096ms)
+✔ FreeSWITCH originate rejects channel-variable and SIP header injection (0.240463ms)
+✔ mocked Android host: claim, boot, frame-ready, CORS/auth, input and cleanup (4751.739366ms)
+✔ Android warm-up, idle and ringing with no verified media: no charge (0.74781ms)
+✔ video connected seconds, no minute minimum, cap and rounding to milli units (0.109095ms)
+✔ provider cumulative report cannot move backwards, charge future time or exceed cap (0.244941ms)
+✔ cloud app catalogue limited to supported real apps (0.183157ms)
+✔ host URL must be HTTPS in production and may not contain credentials or a path (0.208385ms)
+✔ valid JPEG screen dimensions and rotated Android touch size (0.635381ms)
+✔ genuine microphone PCM: little endian, clipping, resample and contiguous playout (2.236811ms)
+✔ audio WebSocket supports fragmented masked messages, ping and clean close (1.175678ms)
+✔ audio WebSocket rejects malformed handshake, unmasked frame and declared oversized frame (0.292452ms)
+✔ Vast failed stop never reports off, mocked network only (0.646057ms)
+✔ configuration rejects credential-bearing host URL, invalid price, shared meter token (1.020783ms)
+✔ Telegram Mini App signature, freshness, and user extraction (1.943668ms)
+✔ NOWPayments canonical IPN verification (0.33108ms)
+✔ integer billing and destination validation (0.277399ms)
+✔ caller ID is arbitrary and safe for carrier channel variables (0.387355ms)
+✔ exact decimal comparisons prevent float payment errors (0.359304ms)
+✔ signed session round trip and tamper rejection (0.745838ms)
+✔ standard half-dollar voice rate bills every connected second without a minute minimum (0.179061ms)
+✔ per-second authorization is the largest affordable whole-second cap (0.439364ms)
+✖ single Telegram Mini App API completes crypto purchase, spoofed call, contacts, and admin flow (9.682007ms)
+✖ FreeSWITCH XML-CURL accepts form-encoded directory requests and checks password (3.060316ms)
+✖ payment sync rejects wrong asset and underpayment, credits once, and verifies IPN signatures (1.755454ms)
+✔ cent conversion rejects hidden fractional cents and overflow (1.23007ms)
+✔ API endpoint is same-origin by default and configured remote endpoints require HTTPS (0.287214ms)
+✔ JSON client reports HTML misrouting and retains 401 status for login recovery (5.701529ms)
+✔ development auth is opt-in; rejects public bind and remote database (1.42219ms)
+✔ destructive integration tests refuse non-local or non-test databases (0.305952ms)
+✔ payment snapshot checks price, denomination, address and original quote, not only actual paid (0.754421ms)
+✔ tiny numeric provider payment values normalize without scientific notation (0.722272ms)
+✔ local health and static routes with fake database; only explicit dev owner is admin (4.452782ms)
+✔ browser API request and response-body stalls time out without implicit retries (31.868878ms)
+✔ browser API preserves externally requested cancellation (0.873561ms)
+✔ payment transport rejects broken success payloads and wraps response read failures (4.781017ms)
+✔ database transaction commits and releases on success; original exception survives rollback failure (1.335589ms)
+✔ database pool handles idle connection errors without crashing (0.604504ms)
+✔ configuration rejects non-finite timers and invalid ports while preserving existing valid defaults (2.183341ms)
+✔ maintenance does not overlap and stop drains the active task without starting another (57.604382ms)
+✔ maintenance catches synchronous throws and continues at its normal interval (11.241159ms)
+✖ any caller ID is accepted, idempotency is exact, and settlement is once (7.721333ms)
+✖ a late carrier leg update cannot resurrect a cancelled call (2.069549ms)
+✖ gateway capacity is atomic across concurrent callers: first come first served, others wait (1.352785ms)
+✖ calls are user scoped and review keeps the hold until resolved (0.955114ms)
+✖ payment orders credit exactly once and ledger rejects malformed journals (1.38908ms)
+✖ shared pool: every tenant sees all lines, capacity is first come first served (1.341518ms)
+✖ SIPUP devices are capped at one concurrent call regardless of max_concurrent (0.938459ms)
+✖ tenant tiers isolate users and admin is only the configured owner (9.540012ms)
+✖ locked caller id is per-user and survives reload (2.547532ms)
+✖ locked destination is per-user and validated (1.228558ms)
+✖ recordings: keep last 3 unsaved, save/delete, tenant isolation (1.535392ms)
+✖ cloud Android: atomic lease, no boot or idle charges, provider-only verified call seconds, tenant isolation (8.528933ms)
+✖ mock carrier rings, connects, and enforces the server duration cap (7.26338ms)
+✖ FreeSWITCH events bill only after remote B-leg answer and settle from billsec (2.65931ms)
+✖ A-leg hangup after remote answer hangs up the remote leg and waits for its event (1.396091ms)
+ℹ tests 67
+ℹ suites 0
+ℹ pass 47
+ℹ fail 20
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6706.841912
+
+✖ failing tests:
+
+test at tests/admin_vouchers.test.mjs:6:1
+✖ admin users, vouchers, controls, archive, finance, health and audit (8.431286ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/admin_vouchers.test.mjs:7:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/admin_vouchers.test.mjs:102:1
+✖ call receipt persists cnam preview and signal snapshot (2.365997ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/admin_vouchers.test.mjs:103:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/http.test.mjs:8:1
+✖ single Telegram Mini App API completes crypto purchase, spoofed call, contacts, and admin flow (9.682007ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/http.test.mjs:9:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/http.test.mjs:115:1
+✖ FreeSWITCH XML-CURL accepts form-encoded directory requests and checks password (3.060316ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/http.test.mjs:116:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/http.test.mjs:141:1
+✖ payment sync rejects wrong asset and underpayment, credits once, and verifies IPN signatures (1.755454ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/http.test.mjs:156:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:17:1
+✖ any caller ID is accepted, idempotency is exact, and settlement is once (7.721333ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setup (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:10:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:18:26)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:71:1
+✖ a late carrier leg update cannot resurrect a cancelled call (2.069549ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setup (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:10:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:72:26)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:89:1
+✖ gateway capacity is atomic across concurrent callers: first come first served, others wait (1.352785ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setup (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:10:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:90:26)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:117:1
+✖ calls are user scoped and review keeps the hold until resolved (0.955114ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setup (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:10:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:118:26)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:148:1
+✖ payment orders credit exactly once and ledger rejects malformed journals (1.38908ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setup (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:10:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:149:26)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:183:1
+✖ shared pool: every tenant sees all lines, capacity is first come first served (1.341518ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setup (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:10:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:184:26)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/repository.test.mjs:209:1
+✖ SIPUP devices are capped at one concurrent call regardless of max_concurrent (0.938459ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/repository.test.mjs:210:16)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/tenancy.test.mjs:15:1
+✖ tenant tiers isolate users and admin is only the configured owner (9.540012ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/tenancy.test.mjs:16:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/tenancy.test.mjs:98:1
+✖ locked caller id is per-user and survives reload (2.547532ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/tenancy.test.mjs:99:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/tenancy.test.mjs:114:1
+✖ locked destination is per-user and validated (1.228558ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/tenancy.test.mjs:115:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/tenancy.test.mjs:134:1
+✖ recordings: keep last 3 unsaved, save/delete, tenant isolation (1.535392ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/tenancy.test.mjs:135:15)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/video.test.mjs:9:1
+✖ cloud Android: atomic lease, no boot or idle charges, provider-only verified call seconds, tenant isolation (8.528933ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async setupTestApp (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:66:16)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/video.test.mjs:10:13)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/worker.test.mjs:11:1
+✖ mock carrier rings, connects, and enforces the server duration cap (7.26338ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/worker.test.mjs:12:16)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/worker.test.mjs:46:1
+✖ FreeSWITCH events bill only after remote B-leg answer and settle from billsec (2.65931ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/worker.test.mjs:47:16)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }
+
+test at tests/worker.test.mjs:100:1
+✖ A-leg hangup after remote answer hangs up the remote leg and waits for its event (1.396091ms)
+  Error: connect ECONNREFUSED 127.0.0.1:55432
+      at /workspace/scratch/77f1cfb7b5db/dysco-dialer/node_modules/pg-pool/index.js:45:11
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async freshDb (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/helpers.mjs:16:5)
+      at async TestContext.<anonymous> (file:///workspace/scratch/77f1cfb7b5db/dysco-dialer/tests/worker.test.mjs:101:16)
+      at async Test.run (node:internal/test_runner/test:1439:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    errno: -111,
+    code: 'ECONNREFUSED',
+    syscall: 'connect',
+    address: '127.0.0.1',
+    port: 55432
+  }

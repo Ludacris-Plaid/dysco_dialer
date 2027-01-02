@@ -1,6 +1,6 @@
-/* IRIS voice scan — adapted from the supplied Iris concept for live WebRTC
-   audio. Draws procedurally on Canvas 2D, uses live mic/remote analysers when
-   attached and falls back to clearly-labelled simulated readouts. */
+import { measureVoiceFrame, pitchVariation } from '../acoustic-metrics.js';
+/* IRIS: live local-microphone acoustic visualization. No psychological
+   stress, deception or emotion inference. No simulated numerical readouts. */
 (function (root) {
   const tau = Math.PI * 2;
   const { cos, sin, PI, exp, round, min, max, abs } = Math;
@@ -19,7 +19,7 @@
       this.output = canvas.getContext('2d');
       this.layer = document.createElement('canvas');
       this.ctx = this.layer.getContext('2d');
-      this.mode = 'demo';
+      this.mode = 'waiting';
       this.enabled = true;
       this.paused = false;
       this.glitches = true;
@@ -30,7 +30,12 @@
       this.nodes = [];
       this.rms = [0, 0];
       this.gain = [1, 1];
-      this.score = 56;
+      this.score = 0;
+      this.reading = null;
+      this.variation = null;
+      this.analysisEnabled = true;
+      this.destroyed = false;
+      this.attachGeneration = 0;
       this.pitch = 0;
       this.prevPitch = 0;
       this.jitter = 0;
@@ -41,17 +46,21 @@
     }
     async attachStreams(local, remote, sharedCtx = null) {
       this.detach();
-      this.mode = 'live';
+      const generation = this.attachGeneration;
+      if (this.destroyed || !local?.getAudioTracks().length) return;
+      this.mode = 'waiting';
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
       this.ownsContext = !sharedCtx;
-      this.audioContext = sharedCtx || new Ctx();
-      try { await this.audioContext.resume(); } catch {}
-      if (this.audioContext.state === 'suspended') {
-        // try once more; if still suspended the UI gesture handler will resume it
-        try { await this.audioContext.resume(); } catch {}
+      const ctx=sharedCtx || new Ctx();
+      this.audioContext = ctx;
+      try { await ctx.resume(); } catch {}
+      if (this.destroyed || generation !== this.attachGeneration) return;
+      if (ctx.state === 'suspended') {
+        try { await ctx.resume(); } catch {}
       }
-      this.nodes = [local, remote].map(stream => {
+      if (this.destroyed || generation !== this.attachGeneration || !this.audioContext) return;
+      this.nodes = [local].map(stream => {
         if (!stream?.getAudioTracks().length) return null;
         const source = this.audioContext.createMediaStreamSource(stream);
         const analyser = this.audioContext.createAnalyser();
@@ -63,114 +72,61 @@
         analyser.connect(silent);
         silent.connect(this.audioContext.destination);
         return {
-          source, analyser,
+          source, analyser, silent, stream,
           time: new Float32Array(analyser.fftSize),
           freq: new Uint8Array(analyser.frequencyBinCount)
         };
       });
+      this.mode = this.nodes[0] ? 'live' : 'waiting';
     }
     detach() {
-      for (const n of this.nodes) { try { n?.source.disconnect(); n?.analyser.disconnect(); } catch {} }
+      this.attachGeneration++;
+      for (const n of this.nodes) { try { n?.source.disconnect(); n?.analyser.disconnect(); n?.silent.disconnect(); } catch {} }
       this.nodes = [];
-      if (this.audioContext && this.ownsContext !== false) { try { this.audioContext.close(); } catch {} }
+      if (this.audioContext && this.ownsContext !== false) { try { this.audioContext.close()?.catch(()=>{}); } catch {} }
       this.audioContext = null;
+      this.mode = 'waiting';
+      this.clearReading();
+    }
+    clearReading() {
+      this.reading=null; this.score=0; this.pitch=0; this.prevPitch=0;
+      this.jitter=0; this.variation=null; this.lastPitchAt=0;
+    }
+    setAnalysisEnabled(value) { this.analysisEnabled=Boolean(value); if(!value)this.clearReading(); }
+    canMeasure() {
+      return this.analysisEnabled && this.mode==='live' && this.active && !this.held && !this.muted &&
+        this.audioContext?.state==='running' && this.nodes[0]?.stream.getAudioTracks().some(t=>t.readyState==='live'&&t.enabled);
     }
     resume() {
-      if (this.audioContext && this.audioContext.state === 'suspended') this.audioContext.resume().catch(() => {});
+      if (this.audioContext && ['suspended','interrupted'].includes(this.audioContext.state)) this.audioContext.resume().catch(() => {});
     }
     setPaused(value) { this.paused = Boolean(value); }
     setGlitch(value) { this.glitches = Boolean(value); }
     energy(channel = 0) {
-      const n = this.nodes[channel];
-      if (this.mode === 'live') {
-        if (!n) return null;
-        n.analyser.getFloatTimeDomainData(n.time);
-        let sum = 0;
-        for (let i = 0; i < n.time.length; i++) sum += n.time[i] * n.time[i];
-        return Math.min(1, Math.sqrt(sum / n.time.length) * this.gain[channel]);
-      }
-      if (!this.active || this.held || (this.muted && channel === 0)) return 0;
-      return 0.35 + 0.35 * abs(sin(this.phase * 1.3));
+      return channel===0 && this.canMeasure() ? this.reading?.rms ?? null : null;
     }
     measure() {
-      if (this.mode !== 'live') {
-        const a = this.phase * tau;
-        this.score = Math.max(0, Math.min(100, round(26 + 20 * sin(a) + 8 * sin(3 * a + 1) + 5 * cos(5 * a))));
-        this.pitch = 90 + this.score;
-        this.jitter = this.score * .023;
-        return;
-      }
-      const local = this.nodes[0];
-      const remote = this.nodes[1];
-      const read = (node) => {
-        if (!node) return { rms: 0, peak: 0 };
-        node.analyser.getFloatTimeDomainData(node.time);
-        let sum = 0, peak = 0;
-        for (let i = 0; i < node.time.length; i++) {
-          const v = node.time[i];
-          sum += v * v;
-          const av = v < 0 ? -v : v;
-          if (av > peak) peak = av;
-        }
-        return { rms: Math.sqrt(sum / node.time.length), peak };
-      };
-      let source = local ? read(local) : { rms: 0, peak: 0 };
-      if (source.rms < 0.001 && remote) {
-        // fall back to inbound audio if the local leg is muted or not flowing
-        const r = read(remote);
-        if (r.rms > source.rms) source = r;
-      }
-      const n = local || remote;
-      if (!n) { this.score = 0; this.pitch = 0; this.jitter = 0; return; }
-      const { rms, peak } = source;
-      const drive = max(rms, peak * .45);
-      // adaptive gain only drives the visual bars; stress score is absolute dBFS
-      const target = max(1.2, min(6, .42 / max(drive, .004)));
-      const g = this.gain[0];
-      this.gain[0] = g + (target - g) * (target > g ? .12 : .03);
-      const level = min(1, rms * this.gain[0]);
-      this.rms[0] += (level - this.rms[0]) * .25;
-      const dbfs = 20 * Math.log10(max(rms, 0.00001)); // 0 = clipping, -60 = near silence
-      let raw = (dbfs + 46) * 2.2;                       // ~-36 dBFS => 22, -20 => 57
-      if (peak > 0.62) raw += (peak - 0.62) * 90;        // peaks push shouting/screaming upward
-      if (rms < 0.0015) raw = 0;
-      const smooth = this._scoreSmooth ?? raw;
-      this._scoreSmooth = smooth + (raw - smooth) * (raw > smooth ? .5 : .12);
-      this.score = Math.max(0, Math.min(100, round(this._scoreSmooth)));
-      const now = performance.now();
-      if (now - this.lastPitchAt > 180 && rms > .004) {
-        this.lastPitchAt = now;
-        const sr = this.audioContext?.sampleRate || 48000;
-        const buf = n.time;
-        const minLag = Math.floor(sr / 400), maxLag = Math.min(buf.length - 2, Math.floor(sr / 70));
-        let best = 0, bestLag = 0;
-        for (let lag = minLag; lag <= maxLag; lag += 2) {
-          let corr = 0, e1 = 0, e2 = 0;
-          for (let i = 0; i < buf.length - lag; i += 4) {
-            corr += buf[i] * buf[i + lag];
-            e1 += buf[i] * buf[i];
-            e2 += buf[i + lag] * buf[i + lag];
-          }
-          const norm = corr / Math.sqrt((e1 || 1) * (e2 || 1));
-          if (norm > best) { best = norm; bestLag = lag; }
-        }
-        if (best > .35 && bestLag) {
-          const measured = Math.round(sr / bestLag);
-          if (measured >= 70 && measured <= 400) {
-            this.prevPitch = this.pitch || measured;
-            this.pitch = measured;
-            const delta = abs(this.pitch - this.prevPitch) / (this.prevPitch || 1) * 100;
-            this.jitter += (delta - this.jitter) * .3;
-          }
-        }
-      }
+      if(!this.canMeasure()){this.clearReading();return;}
+      const now=performance.now();
+      // Pitch estimation is intentionally throttled independently of animation.
+      if(now-this.lastPitchAt<220&&this.reading)return;
+      const node=this.nodes[0];
+      node.analyser.getFloatTimeDomainData(node.time);
+      const reading=measureVoiceFrame(node.time,this.audioContext.sampleRate);
+      this.lastPitchAt=now;
+      if(!reading){this.clearReading();return;}
+      this.variation=pitchVariation(this.prevPitch||null,reading.pitch);
+      this.prevPitch=reading.pitch||0;
+      this.pitch=reading.pitch||0;
+      this.score=reading.level;
+      this.reading=reading;
     }
     resize() {
       const rect = this.canvas.getBoundingClientRect();
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = Math.max(240, Math.round(rect.width || 720));
       const h = Math.max(96, Math.round(rect.height || 320));
-      if (this.W !== w || this.H !== h || this.dpr !== dpr) {
+      if (this.W !== w || this.H !== h || this.dpr !== dpr || this.layer.width !== Math.round(w*dpr) || this.layer.height !== Math.round(h*dpr)) {
         this.W = w; this.H = h; this.dpr = dpr;
         this.canvas.width = Math.round(w * dpr);
         this.canvas.height = Math.round(h * dpr);
@@ -187,7 +143,7 @@
       const R = min(W * .19, H * .40);
       const k = R / 129;
       const a = t * tau;
-      const live = this.mode === 'live';
+      const live = this.canMeasure() && this.reading !== null;
 
       ctx.clearRect(0, 0, W, H);
       ctx.fillStyle = COLORS.dark;
@@ -230,7 +186,7 @@
         if (node && live) {
           const idx = Math.min(node.freq.length - 1, Math.floor(Math.pow(j / bars, 1.4) * node.freq.length * .55));
           const f = node.freq[idx] / 255;
-          level = envelope((j / bars + t) % 1) * (.45 + .55 * f);
+          level = f;
         } else {
           level = envelope((j / bars + t) % 1) * (.65 + .35 * sin(53 * q + a * 4));
         }
@@ -266,16 +222,16 @@
         ctx.fillText(str, x, y);
       };
       const f = (n) => Math.max(9, n * k);
-      text(cx, cy - 45 * k, 'STRESS', f(14), COLORS.muted, 'center');
-      text(cx, cy + 3 * k, String(this.score), f(72), COLORS.white, 'center', true);
+      text(cx, cy - 45 * k, 'LEVEL', f(14), COLORS.muted, 'center');
+      text(cx, cy + 3 * k, live ? String(this.score) : '—', f(72), COLORS.white, 'center', true);
       text(cx, cy + 45 * k, '/ 100', f(14), COLORS.pink, 'center');
       text(16, 20, 'IRIS', f(30), COLORS.pink, 'left', true);
       text(16, 40, 'VOICE SCAN', f(12), COLORS.muted);
-      text(W - 14, 20, live ? '◉  LIVE' : '◉  SIMULATED', f(12), COLORS.blue, 'right');
+      text(W - 14, 20, live ? '◉  MIC LIVE' : '◉  WAITING', f(12), COLORS.blue, 'right');
       text(16, H - 26, 'PITCH', f(11), COLORS.muted);
-      text(16, H - 10, live && this.pitch ? `${this.pitch} Hz` : live ? '— Hz' : `${90 + this.score} Hz`, f(15), COLORS.white);
-      text(W - 14, H - 26, 'JITTER', f(11), COLORS.muted, 'right');
-      text(W - 14, H - 10, live ? `${(this.jitter || 0).toFixed(2)} %` : `${(this.score * .023).toFixed(2)} %`, f(15), COLORS.white, 'right');
+      text(16, H - 10, live && this.pitch ? `${this.pitch} Hz` : '— Hz', f(15), COLORS.white);
+      text(W - 14, H - 26, 'PITCH CHANGE', f(11), COLORS.muted, 'right');
+      text(W - 14, H - 10, live && this.variation!=null ? `${this.variation.toFixed(1)} %` : '— %', f(15), COLORS.white, 'right');
 
       /* horizontal tears */
       const frame = Math.floor(t * 80);
@@ -310,14 +266,18 @@
       } else {
         this.last = now;
       }
-      if (running || !this._drawn) {
-        this.measure();
+      // Always update measurement on a separate cadence, even when the user
+      // disables animation. Never leave stale readings on muted/ended calls.
+      if(!document.hidden)this.measure();
+      if (running || !this._drawn || (!running && now-(this._lastDraw||0)>500)) {
         this.draw(this.phase);
+        this._lastDraw=now;
         this._drawn = true;
       }
       this.frame = requestAnimationFrame(this.tick.bind(this));
     }
     destroy() {
+      this.destroyed=true;
       cancelAnimationFrame(this.frame);
       this.detach();
     }

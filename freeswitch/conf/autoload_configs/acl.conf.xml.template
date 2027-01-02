@@ -1,9 +1,10 @@
 <configuration name="acl.conf" description="Network Lists">
   <network-lists>
-    <!-- Only globally routable IPv4 ICE candidates. Filters carrier/private host
+    <!-- Public IPv4 plus explicitly trusted private subnets. Filters carrier/private host
          candidates (e.g. 192.0.0.4, 10.x, 100.64.x) so FreeSWITCH uses the
          browser's STUN srflx candidate and DTLS can complete. -->
     <list name="public_v4" default="allow">
+      <!-- TRUSTED_ICE -->
       <node type="deny" cidr="0.0.0.0/8"/>
       <node type="deny" cidr="10.0.0.0/8"/>
       <node type="deny" cidr="100.64.0.0/10"/>

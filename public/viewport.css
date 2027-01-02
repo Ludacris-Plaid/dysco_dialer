@@ -1,0 +1,16 @@
+/* The Telegram Mini App's stable visible height can be shorter than the phone.
+   Use its documented CSS variable when available, and browser viewport units
+   otherwise. Safe-area values use the larger inset, avoiding double padding. */
+:root {
+  --dysco-height: 100vh;
+  --dysco-safe-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px), var(--tg-content-safe-area-inset-top, 0px));
+  --dysco-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
+  --dysco-safe-left: max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px), var(--tg-content-safe-area-inset-left, 0px));
+  --dysco-safe-right: max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px), var(--tg-content-safe-area-inset-right, 0px));
+}
+@supports(height: 100dvh) {
+  :root { --dysco-height: 100dvh; }
+}
+:root {
+  --dysco-viewport: min(var(--dysco-height), var(--tg-viewport-stable-height, var(--dysco-height)));
+}

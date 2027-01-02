@@ -1,0 +1,34 @@
+/* User-supplied mark: preserve its exact artwork, tint the presentation violet.
+   Screen blending makes the source's black background disappear on the dark UI. */
+.dysco-emblem {
+  display: block;
+  width: 46px;
+  height: 54px;
+  object-fit: contain;
+  flex: 0 0 auto;
+  filter: hue-rotate(53deg) saturate(1.12) brightness(1.20);
+  mix-blend-mode: screen;
+}
+.ghost-ui .top .brand {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.ghost-ui .brand .dysco-emblem {
+  width: 52px;
+  height: 62px;
+}
+.ghost-ui .brand .dysco-wordmark {
+  display: block;
+  min-width: 0;
+  width: calc(100% - 57px);
+  height: auto;
+  flex: 1 1 auto;
+}
+@media (max-width:500px) {
+  .ghost-ui .brand .dysco-emblem { width: 39px; height: 47px; }
+  .ghost-ui .brand .dysco-wordmark { width: calc(100% - 44px); }
+  body.call-page .top .brand .dysco-emblem { width: 32px; height: 38px; }
+}

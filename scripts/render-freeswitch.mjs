@@ -1,4 +1,5 @@
-import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mediaAddress, trustedCandidates } from '../src/voice/network.mjs';
+import { chmodSync, cpSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,7 +10,7 @@ const env = process.env;
 
 const values = {
   SIP_DOMAIN: env.SIP_DOMAIN || 'dysco.local',
-  PUBLIC_IP: env.PUBLIC_IP || '',
+  PUBLIC_IP: mediaAddress(env.PUBLIC_IP),
   FREESWITCH_XML_URL: env.FREESWITCH_XML_URL || 'http://127.0.0.1:3000/freeswitch/xml',
   FREESWITCH_XML_USERNAME: env.FREESWITCH_XML_USERNAME || 'dysco-xml',
   FREESWITCH_XML_PASSWORD: env.FREESWITCH_XML_PASSWORD || '',
@@ -23,6 +24,7 @@ for (let n = 1; n <= 4; n++) {
   values[`SIPUP_${id}_PASSWORD`] = env[`SIPUP_${id}_PASSWORD`] || '';
 }
 
+const candidateRules = trustedCandidates(env.TRUSTED_ICE_CIDRS);
 function walk(dir) {
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
@@ -30,7 +32,7 @@ function walk(dir) {
     else {
       const rel = relative(source, file);
       if (!rel.endsWith('.xml.template')) continue;
-      const input = readFileSync(file, 'utf8');
+      const input = readFileSync(file, 'utf8').replace('<!-- TRUSTED_ICE -->', candidateRules);
       const missing = [];
       const output = input.replace(/@@([A-Z0-9_]+)@@/g, (_, key) => {
         if (values[key] === undefined) throw new Error(`Unknown FreeSWITCH template variable: ${key}`);
@@ -51,7 +53,7 @@ function walk(dir) {
   }
 }
 
-if (existsSync(target)) rmSync(target, { recursive: true, force: true });
+if (existsSync(target) && readdirSync(target).length) throw Error('Render into an empty staging directory. Existing configuration will not be deleted.');
 mkdirSync(target, { recursive: true });
 walk(source);
 

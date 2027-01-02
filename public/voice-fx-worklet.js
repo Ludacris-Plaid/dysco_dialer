@@ -28,7 +28,7 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     const clarity = parameters.clarity[0];
     const ratio = Math.pow(2, semitones / 12);
     const grain = Math.max(128, Math.floor(sampleRate * 0.045));
-    const period = grain / ratio;
+    const period = grain / Math.max(0.00001, Math.abs(1 - ratio));
 
     for (let i = 0; i < output.length; i++) {
       const raw = input[i] || 0;
@@ -66,11 +66,16 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
       let mixed = 0;
       for (let tap = 0; tap < 2; tap++) {
         const phase = (this.sample + tap * period * 0.5) % period;
-        const position = Math.max(0, Math.floor(phase * ratio));
-        const distance = grain - position;
-        const index = (this.write - distance - 1 + this.size) & (this.size - 1);
-        const window = Math.sin(Math.PI * phase / period);
-        mixed += this.buffer[index] * window * window;
+        // The delay slope must be 1 - ratio, not -ratio. The latter
+        // shifts even negative semitone settings upward.
+        const fraction = phase / period;
+        const distance = 2 + grain * (ratio > 1 ? 1 - fraction : fraction);
+        const whole = Math.floor(distance);
+        const mix = distance - whole;
+        const index = (this.write - whole - 1 + this.size) & (this.size - 1);
+        const previous = (index - 1 + this.size) & (this.size - 1);
+        const window = Math.sin(Math.PI * fraction);
+        mixed += (this.buffer[index] * (1 - mix) + this.buffer[previous] * mix) * window * window;
       }
       output[i] = Math.max(-1, Math.min(1, mixed * gain));
     }

@@ -44,8 +44,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private int camCount = 0;
     private boolean camMode = true;
 
-    private Thread micThread;
-    private Thread loopThread;
+    private volatile Thread micThread;
+    private volatile Thread loopThread;
+    private volatile AudioRecord activeMicRecord;
+    private volatile AudioRecord activeLoopRecord;
+    private volatile boolean loopRunning;
     private final AtomicBoolean micRunning = new AtomicBoolean(false);
     private final AtomicInteger micLevel = new AtomicInteger(0);
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -167,6 +170,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void switchMode() {
+        stopLoopback();
         stopCamera();
         stopMic();
         updateButtons();
@@ -225,7 +229,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void startMicMonitor() {
-        if (!hasPerms() || micThread != null) return;
+        if (!hasPerms() || micThread != null || loopThread != null) return;
         micRunning.set(true);
         micThread = new Thread(() -> {
             int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -235,11 +239,14 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 rec = new AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
                 if (rec.getState() != AudioRecord.STATE_INITIALIZED) { postStatus("mic init failed"); return; }
+                activeMicRecord = rec;
+                if (!micRunning.get()) return;
                 rec.startRecording();
                 short[] buf = new short[1024];
                 while (micRunning.get()) {
                     int n = rec.read(buf, 0, buf.length);
-                    if (n <= 0) continue;
+                    if (n < 0) throw new IllegalStateException("AudioRecord read failed: " + n);
+                    if (n == 0) continue;
                     long sum = 0;
                     for (int i = 0; i < n; i++) sum += (long) buf[i] * buf[i];
                     double rms = Math.sqrt(sum / (double) n) / 32768.0;
@@ -252,7 +259,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             } catch (Exception e) {
                 postStatus("mic error: " + e.getMessage());
             } finally {
-                try { if (rec != null) { rec.stop(); rec.release(); } } catch (Exception ignored) {}
+                if (rec != null) { try { rec.stop(); } catch (Exception ignored) {} rec.release(); }
+                activeMicRecord = null;
+                micRunning.set(false);
+                micThread = null;
             }
         }, "lens-mic");
         micThread.start();
@@ -260,9 +270,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     private void stopMic() {
         micRunning.set(false);
-        if (micThread != null) {
-            try { micThread.join(800); } catch (InterruptedException ignored) {}
-            micThread = null;
+        AudioRecord recording = activeMicRecord;
+        if (recording != null) try { recording.stop(); } catch (Exception ignored) {}
+        Thread thread = micThread;
+        if (thread != null) {
+            try { thread.join(250); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         }
         micLevel.set(0);
         if (waveform != null) waveform.setLevel(0);
@@ -271,21 +283,27 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private void startLoopback() {
         if (loopThread != null || !hasPerms()) return;
         stopMic();
+        if (micThread != null) { setStatus("Microphone is still stopping. Try again."); return; }
+        loopRunning = true;
         loopThread = new Thread(() -> {
             ui.post(() -> setStatus("loopback: recording 3s from Android mic..."));
             int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             AudioRecord rec = null;
+            AudioTrack track = null;
             try {
                 rec = new AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
                         AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, 4096));
                 if (rec.getState() != AudioRecord.STATE_INITIALIZED) { ui.post(() -> setStatus("loopback failed: mic not initialized")); return; }
+                activeLoopRecord = rec;
+                if (!loopRunning) return;
                 rec.startRecording();
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 short[] buf = new short[1024];
                 long end = System.currentTimeMillis() + 3000;
-                while (System.currentTimeMillis() < end) {
+                while (loopRunning && System.currentTimeMillis() < end) {
                     int n = rec.read(buf, 0, buf.length);
-                    if (n <= 0) continue;
+                    if (n < 0) throw new IllegalStateException("Loopback read failed: " + n);
+                    if (n == 0) continue;
                     for (int i = 0; i < n; i++) {
                         out.write(buf[i] & 0xFF);
                         out.write((buf[i] >> 8) & 0xFF);
@@ -296,24 +314,37 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                     waveform.setLevel(lvl);
                     ui.post(() -> setStatus("loopback: recording 3s - level " + lvl + "%"));
                 }
-                try { rec.stop(); rec.release(); rec = null; } catch (Exception ignored) {}
+                try { rec.stop(); } catch (Exception ignored) {}
+                rec.release(); rec = null; activeLoopRecord = null;
+                if (!loopRunning) return;
                 byte[] pcm = out.toByteArray();
                 ui.post(() -> setStatus("loopback: playing back through Android speaker..."));
-                AudioTrack track = new AudioTrack(android.media.AudioManager.STREAM_MUSIC, SAMPLE_RATE,
+                track = new AudioTrack(android.media.AudioManager.STREAM_MUSIC, SAMPLE_RATE,
                         AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(pcm.length, min), AudioTrack.MODE_STATIC);
-                track.write(pcm, 0, pcm.length);
+                if (track.getState() != AudioTrack.STATE_INITIALIZED || track.write(pcm, 0, pcm.length) != pcm.length) throw new IllegalStateException("Speaker playback initialization failed");
                 track.play();
                 Thread.sleep(3200);
-                try { track.stop(); track.release(); } catch (Exception ignored) {}
+                if (!loopRunning) return;
                 ui.post(() -> setStatus("loopback done - if you heard it in the mini app, audio path is live"));
             } catch (Exception e) {
                 ui.post(() -> setStatus("loopback error: " + e.getMessage()));
             } finally {
-                try { if (rec != null) { rec.stop(); rec.release(); } } catch (Exception ignored) {}
+                if (rec != null) { try { rec.stop(); } catch (Exception ignored) {} rec.release(); }
+                if (track != null) { try { track.stop(); } catch (Exception ignored) {} track.release(); }
+                activeLoopRecord = null;
+                loopRunning = false;
                 loopThread = null;
             }
         }, "lens-loop");
         loopThread.start();
+    }
+
+    private void stopLoopback() {
+        loopRunning = false;
+        AudioRecord recording = activeLoopRecord;
+        if (recording != null) try { recording.stop(); } catch (Exception ignored) {}
+        Thread thread = loopThread;
+        if (thread != null) thread.interrupt();
     }
 
     private void postStatus(String s) { ui.post(() -> setStatus(s)); }
@@ -330,6 +361,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     @Override protected void onPause() {
         super.onPause();
+        stopLoopback();
         stopCamera();
         stopMic();
     }
@@ -341,7 +373,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     @Override protected void onDestroy() {
         stopCamera();
         stopMic();
-        if (loopThread != null) { try { loopThread.join(500); } catch (InterruptedException ignored) {} }
+        stopLoopback();
         super.onDestroy();
     }
 
