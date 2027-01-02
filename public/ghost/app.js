@@ -1344,7 +1344,7 @@ async function openScriptReader() {
     else if (action === 'end') { closeScriptReader(); endCall(); }
     else if (action === 'jump') { const sec = content.querySelector(`[data-sec="${hit.dataset.index}"]`); if (sec) content.scrollTop = sec.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop; }
   });
-  el.querySelector('[data-reader="speed"]').addEventListener('input', e => { st.speed = Number(e.target.value); });
+  el.querySelector('[data-reader="speed"]').addEventListener('input', e => { st.speed = Number(e.target.value); st.last = performance.now(); if (st.paused) setPaused(false); });
   st.keyHandler = e => {
     if (!scriptReaderState) return;
     if (e.key === ' ' || e.code === 'Space') { e.preventDefault(); setPaused(!st.paused); }
