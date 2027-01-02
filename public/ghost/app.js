@@ -1404,7 +1404,7 @@ function dialer() {
   return `<div class="dial-wrap">
     <div class="panel dial">
       <div class="dialer-top"><div class="dialer-tools"><button class="quick-dial-btn" data-action="quick-destinations" aria-label="Saved and recent destinations" title="Saved and recent destinations">${icon('contacts')}<span>Recents</span></button></div><button class="balance dialer-balance" data-tab="wallet" aria-label="Wallet balance"><img src="/ghost/assets/dtk-coin.svg" alt=""><span id="balance">${availableDtkText()}</span><small>DTK</small><span id="active-call-dot" class="call-dot" hidden title="Call active"></span></button></div>
-      ${!scriptMode && activeScriptVersion() ? `<div class="attached-script" data-action="open-reader" role="button" tabindex="0" title="Open script in Reader"><span class="attached-open-btn"><span class="overline">Script in Reader</span><span class="attached-open-arrow">▸</span></span><b>${esc(activeScriptVersion().title || 'Version ' + activeScriptVersion().variant)}</b>${(() => { const av = activeScriptVersion(); const edited = av && ((scriptAttachedAt && Date.parse(av.updated_at || '') > scriptAttachedAt) || (scriptEditBody && scriptEditBody !== av.body)); return edited ? '<span class="script-edited-dot" title="Edited since attachment" aria-label="Edited since attachment"></span>' : ''; })()}<button class="subtle" data-action="clear-script" aria-label="Remove attached script">✕</button></div>` : ''}
+      ${!scriptMode && activeScriptVersion() ? `<div class="attached-script" data-action="open-reader" role="button" tabindex="0" title="Open script in Reader"><span class="attached-open-btn"><span class="overline">Script in Reader</span><span class="attached-open-arrow">▸</span></span><b>${esc(activeScriptVersion().title || 'Version ' + activeScriptVersion().variant)}</b>${(() => { const av = activeScriptVersion(); const edited = av && ((scriptAttachedAt && Date.parse(av.updated_at || '') > scriptAttachedAt) || (scriptEditBody && scriptEditBody !== av.body)); return edited ? '<button type="button" class="script-edited-dot" data-action="edit-attached-script" title="Edited — open Script Studio" aria-label="Edited — open Script Studio"></button>' : ''; })()}<button class="subtle" data-action="clear-script" aria-label="Remove attached script">✕</button></div>` : ''}
       ${scriptMode ? scriptStudioView() : videoMode ? `${presetPanel()}` : `<div class="field-stack" data-field-wrap="caller">
         <div class="field-label-row"><label for="caller-id">Show this caller ID</label><span class="cnam-chip" id="cnam-chip" hidden></span></div>
         <div class="caller-row">
@@ -3222,7 +3222,8 @@ document.addEventListener('click', async e => {
     return;
   }
   const scriptBanner = e.target.closest('[data-action="open-reader"]');
-  if (scriptBanner && !e.target.closest('[data-action="clear-script"]')) { await openScriptReader(); return; }
+  const bannerButton = e.target.closest('button[data-action]');
+  if (scriptBanner && (!bannerButton || bannerButton === scriptBanner)) { await openScriptReader(); return; }
   const b = e.target.closest('button');
   if (!b) return;
   const a = b.dataset.action, id = b.dataset.id, v = b.dataset.value;
@@ -3275,6 +3276,7 @@ document.addEventListener('click', async e => {
       case 'open-reader': await openScriptReader(); break;
       case 'use-script-call': scriptAttachedAt = Date.now(); try { localStorage.setItem('dysco-script-attached-at', String(scriptAttachedAt)); } catch {} scriptMode = false; toast('Script attached — choose destination and call'); render(); break;
       case 'clear-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; render(); break;
+      case 'edit-attached-script': scriptMode = true; scriptEditBody = activeScriptVersion()?.body || scriptEditBody; render(); setTimeout(() => $('script-editor')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60); break;
       case 'remove-script-attachment': scriptAttachments.splice(Number(id), 1); render(); break;
       case 'new-script': scriptJob = null; scriptVersions = []; scriptEditBody = ''; scriptBusy = false; scriptThirdBusy = false; scriptThirdFeedback = ''; scriptRequestKey = ''; clearTimeout(scriptPoll); render(); break;
       case 'dial-mode': scriptMode = v === 'script'; if (!scriptMode) { videoMode = false; } else { await loadScriptStudio(); } render(); break;

@@ -857,3 +857,8 @@ body.keyboard-open footer{display:none!important}
 .attached-open-arrow{font-size:11px;color:#67dfd9;line-height:1}
 .attached-script b{font-size:11px}
 .attached-script .script-edited-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#ffd166;box-shadow:0 0 9px #ffd16688;display:inline-block}
+
+/* Clickable edited dot opens Script Studio */
+button.script-edited-dot{width:22px;height:22px;min-height:0;flex:0 0 22px;padding:0;border:1px solid #8a6a36;border-radius:50%;background:#2b2215;position:relative;box-shadow:0 0 10px #ffd16633}
+button.script-edited-dot::after{content:"";position:absolute;inset:6px;border-radius:50%;background:#ffd166;box-shadow:0 0 8px #ffd166aa}
+button.script-edited-dot:hover{border-color:#ffd166;background:#3a2d18}
