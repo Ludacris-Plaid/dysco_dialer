@@ -3521,12 +3521,32 @@ async function boot() {
       if (ambient.enabled && !document.hidden) ambient.draw();
     };
     let ambientTimer = null;
-    const scheduleAmbient = () => { clearTimeout(ambientTimer); ambientTimer = setTimeout(refreshAmbient, 120); };
+    let lastViewportHeight = window.innerHeight || window.visualViewport?.height || 800;
+    const setAppHeight = () => {
+      const vv = window.visualViewport;
+      const vvH = Number(vv?.height || 0);
+      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+      let h = Number(window.innerHeight || 0);
+      // Ignore transient visualViewport shrink after minimize/resume unless an input is focused for the keyboard.
+      if (typing && vvH > 200 && vvH < h - 140) h = vvH;
+      if (!h || h < 320) h = lastViewportHeight;
+      if (!h || h < 320) h = 800;
+      lastViewportHeight = h;
+      document.documentElement.style.setProperty('--app-height', Math.round(h) + 'px');
+    };
+    const scheduleAmbient = () => { setAppHeight(); clearTimeout(ambientTimer); ambientTimer = setTimeout(refreshAmbient, 120); };
+    setAppHeight();
     window.addEventListener('resize', scheduleAmbient, { passive: true });
     window.addEventListener('orientationchange', scheduleAmbient, { passive: true });
     window.visualViewport?.addEventListener('resize', scheduleAmbient, { passive: true });
+    window.visualViewport?.addEventListener('scroll', scheduleAmbient, { passive: true });
     window.addEventListener('pageshow', scheduleAmbient);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(refreshAmbient, 180); });
+    window.addEventListener('focus', scheduleAmbient);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      [0, 180, 600, 1400].forEach(delay => setTimeout(() => { setAppHeight(); refreshAmbient(); }, delay));
+    });
+    try { tg?.onEvent?.('viewportChanged', scheduleAmbient); } catch {}
     const updateKeyboardState = () => {
       const vv = window.visualViewport;
       const shrunk = vv ? (window.innerHeight - vv.height > 140) : false;
