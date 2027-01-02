@@ -5,7 +5,9 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
       { name: 'gain', defaultValue: 1, minValue: 0.2, maxValue: 3, automationRate: 'k-rate' },
       { name: 'clarity', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
       { name: 'drive', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'ring', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
+      { name: 'ring', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'mix', defaultValue: 0.72, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'input', defaultValue: 1, minValue: 0, maxValue: 2, automationRate: 'k-rate' }
     ];
   }
 
@@ -31,12 +33,15 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
     const clarity = parameters.clarity[0];
     const drive = parameters.drive?.[0] ?? 0;
     const ring = parameters.ring?.[0] ?? 0;
+    const mix = parameters.mix?.[0] ?? 1;
+    const inputGain = parameters.input?.[0] ?? 1;
     const ratio = Math.pow(2, semitones / 12);
     const grain = Math.max(128, Math.floor(sampleRate * 0.045));
     const period = grain / Math.max(0.00001, Math.abs(1 - ratio));
 
     for (let i = 0; i < output.length; i++) {
-      const raw = input[i] || 0;
+      const raw = (input[i] || 0) * inputGain;
+      const dry = raw;
       let clean = raw;
 
       /* Clarity chain: 90 Hz high-pass, gentle presence lift, 3:1 soft compressor. */
@@ -90,7 +95,8 @@ class DyscoFxProcessor extends AudioWorkletProcessor {
         const driveAmount = 1 + drive * 12;
         mixed = Math.tanh(mixed * driveAmount) / Math.tanh(driveAmount);
       }
-      output[i] = Math.max(-1, Math.min(1, mixed * gain));
+      const blended = dry * (1 - mix) + mixed * mix;
+      output[i] = Math.max(-1, Math.min(1, blended * gain));
     }
     return true;
   }

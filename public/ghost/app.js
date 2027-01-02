@@ -48,7 +48,17 @@ let adminUsers = null, adminVouchers = [], adminFinance = null, adminAudit = nul
 let adminUsersQuery = { q: '', status: '', tier: '' }, adminUserDetail = null, showArchivedOrders = false, lastAdminHealthFetch = 0;
 let activeField = 'destination';
 let cnamPreviewName = null;
-let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0 };
+let muted = false, held = false, dtmfOpen = false, fxOpen = false, fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0, mix: 0.72 };
+const AUDIO_PREFS_KEY = 'dysco-audio-prefs-v1';
+let micVolume = 1, speakerVolume = 1, cnamEnabled = true;
+try {
+  const saved = JSON.parse(localStorage.getItem(AUDIO_PREFS_KEY) || 'null');
+  if (saved && typeof saved === 'object') {
+    micVolume = Math.max(0, Math.min(2, Number(saved.micVolume ?? 1)));
+    speakerVolume = Math.max(0, Math.min(1, Number(saved.speakerVolume ?? 1)));
+    cnamEnabled = saved.cnamEnabled !== false;
+  }
+} catch {}
 let audioOutputs = [], audioOutputId = '';
 let lockedCallerId = null, lockedDestination = null;
 let recordings = [];
@@ -103,6 +113,13 @@ function toast(message) {
   const el = $('toast'); if (!el) return;
   el.textContent = message; el.style.display = 'block';
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3400);
+}
+function saveAudioPrefs() {
+  try { localStorage.setItem(AUDIO_PREFS_KEY, JSON.stringify({ micVolume, speakerVolume, cnamEnabled })); } catch {}
+}
+function applyAudioPrefs() {
+  const audio = $('remote-audio');
+  if (audio) audio.volume = Math.max(0, Math.min(1, speakerVolume));
 }
 
 async function api(path, body, options = {}) {
@@ -487,8 +504,8 @@ async function attachScopeStreams() {
   const pc=media.session.sessionDescriptionHandler?.peerConnection;
   if(!pc)return;
   // IRIS follows the remote party, never the local microphone.
-  const remote=pc.getReceivers().map(r=>r.track).find(t=>t&&t.kind==='audio'&&t.readyState!=='ended');
-  const analyserStream=remote?new MediaStream([remote]):null;
+  const outgoing=media.fx?.processedTrack || pc.getSenders().map(s=>s.track).find(t=>t&&t.kind==='audio'&&t.readyState!=='ended') || media.micStream?.getAudioTracks()[0];
+  const analyserStream=outgoing?new MediaStream([outgoing]):null;
   target.setAnalysisEnabled(voiceIndicators);
   try{await target.attachStreams(analyserStream,null,media.toneContext?.state==='running'?media.toneContext:null);}
   catch{if(scope===target)target.detach();}
@@ -498,6 +515,7 @@ async function attachScopeStreams() {
 function fxActive() {
   return Math.abs(Number(fxSettings.semitones || 0)) > 0.01 || Number(fxSettings.clarity || 0) > 0.01 || Number(fxSettings.drive || 0) > 0.01 || Number(fxSettings.ring || 0) > 0.01 || Math.abs(Number(fxSettings.gain || 1) - 1) > 0.01;
 }
+function chainActive() { return fxActive() || Math.abs(micVolume - 1) > 0.01; }
 async function ensureFx() {
   if (media.repair) throw Error('Wait for microphone recovery');
   if (media.fx) return media.fx;
@@ -514,9 +532,9 @@ async function ensureFx() {
     let processedTrack;
     try {
     await ctx.resume();
-    await ctx.audioWorklet.addModule('/voice-fx-worklet.js');
-    if (!fxActive() || media.session !== session || sender.track?.readyState !== 'live') throw Error('Call media changed');
-    const node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity, drive: fxSettings.drive || 0, ring: fxSettings.ring || 0 } });
+    await ctx.audioWorklet.addModule('/voice-fx-worklet.js?v=20270102j');
+    if (!chainActive() || media.session !== session || sender.track?.readyState !== 'live') throw Error('Call media changed');
+    const node = new AudioWorkletNode(ctx, 'dysco-fx', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], parameterData: { semitones: fxSettings.semitones, gain: fxSettings.gain, clarity: fxSettings.clarity, drive: fxSettings.drive || 0, ring: fxSettings.ring || 0, mix: fxSettings.mix ?? 0.72, input: micVolume } });
     const originalTrack = sender.track;
     const source = ctx.createMediaStreamSource(new MediaStream([originalTrack]));
     const destination = ctx.createMediaStreamDestination();
@@ -535,13 +553,13 @@ async function ensureFx() {
 }
 function applyFxPreset(name) {
   const presets = {
-    clean: { semitones: 0, gain: 1, clarity: 0.55, drive: 0, ring: 0 },
-    deep: { semitones: -8, gain: 1.6, clarity: 0.3, drive: 0.28, ring: 0 },
-    bright: { semitones: 7, gain: 1.35, clarity: 0.8, drive: 0.12, ring: 0 },
-    robot: { semitones: -4, gain: 1.2, clarity: 0.1, drive: 0.5, ring: 0.85 },
-    monster: { semitones: -15, gain: 2.2, clarity: 0.2, drive: 0.78, ring: 0.18 },
-    alien: { semitones: 12, gain: 1.8, clarity: 0.45, drive: 0.55, ring: 0.95 },
-    reset: { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0 }
+    clean: { semitones: 0, gain: 1, clarity: 0.55, drive: 0, ring: 0, mix: 0.7 },
+    deep: { semitones: -8, gain: 1.6, clarity: 0.3, drive: 0.28, ring: 0, mix: 0.62 },
+    bright: { semitones: 7, gain: 1.35, clarity: 0.8, drive: 0.12, ring: 0, mix: 0.6 },
+    robot: { semitones: -4, gain: 1.2, clarity: 0.1, drive: 0.5, ring: 0.85, mix: 0.7 },
+    monster: { semitones: -15, gain: 2.2, clarity: 0.2, drive: 0.78, ring: 0.18, mix: 0.66 },
+    alien: { semitones: 12, gain: 1.8, clarity: 0.45, drive: 0.55, ring: 0.95, mix: 0.68 },
+    reset: { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0, mix: 1 }
   };
   const preset = presets[name];
   if (!preset) return;
@@ -555,10 +573,10 @@ async function applyFxSettings() {
   if (!media.session) { updateCallView(); return; }
   try {
     if (media.repair) throw Error('Wait for microphone recovery');
-    if (!fxActive() && !media.fx && !media.fxLoading) return;
+    if (!chainActive() && !media.fx && !media.fxLoading) return;
     const fx = await ensureFx();
     if (fx !== media.fx) return;
-    if (!fxActive()) {
+    if (!chainActive()) {
       const original = fx.originalTrack;
       original.enabled = !muted && !held;
       await fx.sender.replaceTrack(original);
@@ -573,6 +591,8 @@ async function applyFxSettings() {
     fx.node.parameters.get('clarity').value = fxSettings.clarity;
     fx.node.parameters.get('drive').value = fxSettings.drive || 0;
     fx.node.parameters.get('ring').value = fxSettings.ring || 0;
+    fx.node.parameters.get('mix').value = fxSettings.mix ?? 0.72;
+    fx.node.parameters.get('input').value = micVolume;
     if (fx.ctx.state !== 'running') await fx.ctx.resume();
     const sender = localSender();
     if (sender?.track) sender.track.enabled = !muted && !held;
@@ -775,6 +795,7 @@ function renderCnam(key, name) {
 }
 function requestCnam(key) {
   cnamTimer = null;
+  if (!cnamEnabled) { setCnamChip('none', 'cnam off'); return; }
   if (hasCnam(key)) { renderCnam(key, cachedCnam(key)); return; }
   if (!cnamPending.has(key)) {
     const task = api(`/cnam?number=${encodeURIComponent(key)}`)
@@ -806,6 +827,7 @@ function onCallerChanged() {
   if (current) return;
   const key = cnamKey();
   if (!key) return;
+  if (!cnamEnabled) { setCnamChip('none', 'cnam off'); return; }
   if (hasCnam(key)) { renderCnam(key, cachedCnam(key)); return; }
   markCnamScanning(true);
   cnamTimer = setTimeout(() => requestCnam(key), 300);
@@ -814,6 +836,7 @@ function resumeCnam() {
   stopCnamCycle();
   const key = cnamKey();
   if (!key) { clearCnamOverlay(); return; }
+  if (!cnamEnabled) { clearCnamOverlay(); setCnamChip('none', 'cnam off'); return; }
   if (hasCnam(key)) { renderCnam(key, cachedCnam(key)); return; }
   markCnamScanning(true);
   clearTimeout(cnamTimer);
@@ -947,6 +970,7 @@ function render() {
   updateSide();
   if (tab === 'dialer' && current) ensureScope();
   else if (scope) { scope.destroy(); scope = null; }
+  applyAudioPrefs();
   updateCallView();
   updateReturnDock();
   ensureTimerLoop();
@@ -1177,10 +1201,10 @@ function callScreen() {
       </div>
     </div>
     <div class="panel">
-      <div class="between iris-head"><h2>IRIS · Remote voice analysis</h2><span class="chip cyan signal-live-chip">WAITING</span></div>
-      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live remote voice level and pitch variation"></canvas>
-      <div class="iris-readouts"><div><small>Remote level</small><b id="iris-level">—</b></div><div><small>Pitch</small><b class="iris-pitch">—</b></div><div><small>Pitch change</small><b class="iris-jitter">—</b></div></div>
-      <div class="iris-control"><span id="iris-status" class="small muted">Waiting for remote voice</span></div>
+      <div class="between iris-head"><h2>IRIS · Outgoing FX monitor</h2><span class="chip cyan signal-live-chip">DRY</span></div>
+      <canvas id="scope" class="scope iris-scope" width="720" height="320" aria-label="Live outgoing voice and effect monitor"></canvas>
+      <div class="iris-readouts"><div><small>Input level</small><b id="iris-level">—</b></div><div><small>FX pitch</small><b class="iris-pitch">—</b></div><div><small>Wet mix</small><b class="iris-jitter">—</b></div></div>
+      <div class="iris-control"><span id="iris-status" class="small muted">Waiting for outgoing voice</span></div>
       <div class="between network-heading"><h2>Connection quality</h2><span id="network-quality" class="chip muted">Awaiting telemetry</span></div>
       <div class="scope-metrics scope-metrics-six">
         <div class="panel metric"><div class="overline">Packets in</div><strong id="metric-energy">—</strong><small>Received audio</small></div>
@@ -1207,6 +1231,7 @@ function callScreen() {
         <label>Clarity <input id="fx-clarity" type="range" min="0" max="1" step="0.05" value="${fxSettings.clarity}"></label>
         <label>Drive <input id="fx-drive" type="range" min="0" max="1" step="0.01" value="${fxSettings.drive||0}"></label>
         <label>Ring <input id="fx-ring" type="range" min="0" max="1" step="0.01" value="${fxSettings.ring||0}"></label>
+        <label>Wet / dry <input id="fx-mix" type="range" min="0" max="1" step="0.01" value="${fxSettings.mix??0.72}"></label>
       </div>` : ''}</div>` : ''}
         ${c.state === 'review' ? `<div class="notice" style="margin-top:10px">Settlement under operator review. Support will reconcile this call.</div>` : ''}
         <button class="danger wide" data-action="end" id="end" ${busy || c.state === 'ending' || c.state === 'review' ? 'disabled' : ''}>${active ? 'END CALL' : 'CANCEL / END'}</button>
@@ -1258,10 +1283,11 @@ function updateIrisReadouts() {
   const reading=scope?.canMeasure() ? scope.reading : null;
   const show=(selector,value)=>{const el=document.querySelector(selector);if(el)el.textContent=value;};
   show('#iris-level',reading?`${reading.dbfs.toFixed(1)} dBFS`:'—');
-  show('.iris-pitch',reading?.pitch!=null?`${reading.pitch} Hz`:'—');
-  show('.iris-jitter',reading&&scope.variation!=null?`${scope.variation.toFixed(1)}%`:'—');
-  show('#iris-status',reading?(reading.clipping?'Remote voice clipping detected':'Remote voice · acoustic data only'):'Waiting for remote voice');
-  show('.signal-live-chip',reading?'REMOTE LIVE':'WAITING');
+  const shift=Number(fxSettings.semitones||0);
+  show('.iris-pitch',`${shift>0?'+':''}${shift.toFixed(1)} st`);
+  show('.iris-jitter',`${Math.round(Math.max(0,Math.min(1,Number(fxSettings.mix??0.72)))*100)}% wet`);
+  show('#iris-status',!fxActive()?'Outgoing voice · dry':reading?'Outgoing voice · effect monitor':'Waiting for outgoing voice');
+  show('.signal-live-chip',fxActive()?'FX LIVE':'DRY');
 }
 function updateReturnDock(){
   const el=$('call-return');if(!el)return;
@@ -1869,7 +1895,7 @@ async function startCall() {
       setLabel('Requesting line…');
     }
     media.ending = false;
-    fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0 };
+    fxSettings = { semitones: 0, gain: 1, clarity: 0, drive: 0, ring: 0, mix: 0.72 };
     fxOpen = false;
     media.packets = watchPackets();
     media.earlyAudio = false;
@@ -2723,6 +2749,13 @@ function profileView() {
         </div>
       </div>
       <div class="panel" style="margin-top:14px">
+        <h2>Calling options</h2>
+        <div class="pref-row"><label for="pref-mic">Microphone volume</label><input id="pref-mic" type="range" min="0" max="2" step="0.05" value="${micVolume}"><output id="pref-mic-out">${Math.round(micVolume*100)}%</output></div>
+        <div class="pref-row"><label for="pref-speaker">Speaker volume</label><input id="pref-speaker" type="range" min="0" max="1" step="0.05" value="${speakerVolume}"><output id="pref-speaker-out">${Math.round(speakerVolume*100)}%</output></div>
+        <label class="listrow between pref-toggle"><span><b>CNAM caller lookup</b><small class="muted">Resolve names for destination numbers when available.</small></span><input id="pref-cnam" type="checkbox" ${cnamEnabled?'checked':''}></label>
+        <p class="mini-note">These settings stay on this device. Volume changes apply to the next call; speaker volume also applies live.</p>
+      </div>
+      <div class="panel" style="margin-top:14px">
         <div class="between"><h2>Call recordings</h2><span class="muted" style="font-size:11px">last 3 kept unless saved</span></div>
         ${recordings.length ? recordings.map(r => `<div class="listrow rec-row">
           <div class="rec-head">
@@ -2795,10 +2828,34 @@ function bindRendered() {
     if (clarity) clarity.oninput = e => { fxSettings.clarity = Number(e.target.value); if (fxSettings.clarity > 0 && !fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
     if (drive) drive.oninput = e => { fxSettings.drive = Number(e.target.value); if (!fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
     if (ring) ring.oninput = e => { fxSettings.ring = Number(e.target.value); if (!fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
+    const mix = $('fx-mix');
+    if (mix) mix.oninput = e => { fxSettings.mix = Number(e.target.value); if (!fxOpen) { fxOpen = true; dtmfOpen = false; } applyFxSettings().catch(() => {}); };
   }
 }
 
 /* ---------------- events ---------------- */
+document.addEventListener('input', e => {
+  if (e.target.id === 'pref-mic') {
+    micVolume = Math.max(0, Math.min(2, Number(e.target.value) || 0));
+    const out = $('pref-mic-out'); if (out) out.textContent = Math.round(micVolume * 100) + '%';
+    saveAudioPrefs();
+    if (media.session) applyFxSettings().catch(() => {});
+  }
+  if (e.target.id === 'pref-speaker') {
+    speakerVolume = Math.max(0, Math.min(1, Number(e.target.value) || 0));
+    const out = $('pref-speaker-out'); if (out) out.textContent = Math.round(speakerVolume * 100) + '%';
+    saveAudioPrefs();
+    applyAudioPrefs();
+  }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'pref-cnam') {
+    cnamEnabled = Boolean(e.target.checked);
+    saveAudioPrefs();
+    if (!cnamEnabled) { stopCnamCycle(); clearCnamOverlay(); setCnamChip('none', 'cnam off'); }
+    else onCallerChanged();
+  }
+});
 document.addEventListener('click', async e => {
   const dialInput = e.target.closest('.dial-input');
   if (dialInput) {

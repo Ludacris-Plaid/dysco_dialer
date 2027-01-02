@@ -613,3 +613,13 @@ body.call-page.call-enter #end{animation:callPanelIn .4s .12s cubic-bezier(.2,.7
   body.call-page.call-enter .active-call>.panel,
   body.call-page.call-enter #end{animation:none!important}
 }
+
+/* Profile calling preferences */
+.pref-row{display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:center;margin:12px 0 4px}
+.pref-row label{font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+.pref-row input[type=range]{grid-column:1/-1;width:100%;min-width:0}
+.pref-row output{font:11px var(--mono);color:#d9c9ff;text-align:right;min-width:44px}
+.pref-toggle{padding:10px 0;border-top:1px solid #2c2838;gap:12px;align-items:center}
+.pref-toggle span{display:grid;gap:3px;min-width:0}
+.pref-toggle small{font-size:10px;line-height:1.35}
+.pref-toggle input[type=checkbox]{width:44px;height:24px;accent-color:#b98aff;flex:0 0 auto}
