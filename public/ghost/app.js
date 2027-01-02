@@ -2157,7 +2157,7 @@ function statsView() {
     return { label: d.toLocaleDateString(undefined, { weekday: 'short' }), count: list.filter(c => new Date(c.created_at).toDateString() === d.toDateString()).length };
   });
   const max = Math.max(1, ...values.map(v => v.count));
-  return head('Call stats', 'Personal analytics and complete call history', btn('Send CSV', 'export', 'subtle csv-export-btn'))
+  return head('Call stats', 'Personal analytics and complete call history', btn('Send CSV', 'export', 'subtle csv-export-btn', 'style="margin-left:auto"'))
     + `<div class="formrow" style="margin-bottom:15px">
          <input id="filter" placeholder="Search number or status" value="${esc(filter)}" aria-label="Search call history">
          <select id="range" aria-label="Date range">${[['all', 'All time'], ['7', 'Last 7 days'], ['30', 'Last 30 days']].map(([v, l]) => `<option value="${v}" ${range === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
